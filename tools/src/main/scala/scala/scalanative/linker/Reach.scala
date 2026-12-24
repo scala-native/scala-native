@@ -120,8 +120,9 @@ private[linker] class Reach(
     else
       new ReachabilityAnalysis.Failure(
         defns = defns.toSeq,
-        unreachable = unreachable.values.toSeq,
-        unsupportedFeatures = unsupported.values.toSeq,
+        // In symbol order: the maps iterate in hash order
+        unreachable = unreachable.values.toSeq.sortBy(_.name),
+        unsupportedFeatures = unsupported.toSeq.sortBy(_._1).map(_._2),
         foundServiceProviders = foundServiceProviders
       )
   }
@@ -318,6 +319,8 @@ private[linker] class Reach(
       /*  Check methods that were marked to not have any defined targets yet when processing loop.
        *  At this stage they should define at least 1 target, or should be marked as a missing symbol.
        */
+      // Appending to `todo` per method would copy the whole list each time
+      val delayedTargets = List.newBuilder[nir.Global]
       delayedMethods.foreach {
         case DelayedMethod(top, sig, position) =>
           def addMissing() = this.addMissing(top.member(sig))
@@ -330,10 +333,11 @@ private[linker] class Reach(
             if (targets.isEmpty && wasAllocated) {
               addMissing()
             } else {
-              todo ++= targets
+              delayedTargets ++= targets
             }
           }
       }
+      todo ++= delayedTargets.result()
 
       delayedMethods.clear()
       process()

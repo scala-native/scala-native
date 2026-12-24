@@ -89,4 +89,20 @@ class ThreadLocalTest extends JSR166Test {
       assertSame(tl.get(), "foo")
     }
   }
+
+  @Test def setReplacesAndInsertsAmongManyThreadLocals(): Unit = {
+    val locals = Array.fill(300)(new ThreadLocal[Integer])
+    for (round <- 0 until 4) {
+      for (i <- locals.indices) {
+        // Dropped thread locals leave entries for cleaning up behind
+        new ThreadLocal[Integer].set(-1)
+        if ((i + round) % 3 == 0) locals(i).remove()
+        locals(i).set(i * 10 + round)
+        locals(i).set(i * 10 + round + 1)
+      }
+      if (round % 2 == 0) System.gc()
+      for (i <- locals.indices)
+        assertEquals(i * 10 + round + 1, locals(i).get().intValue)
+    }
+  }
 }

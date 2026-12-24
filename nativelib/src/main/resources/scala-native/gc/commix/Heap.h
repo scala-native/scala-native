@@ -36,6 +36,8 @@ typedef struct {
     atomic_bool growAfterCollection;
     // The timestamp when the GC collection has started
     size_t gcCollectionStart_ns;
+    // When the current collection was requested
+    uint64_t collectionRequest_ns;
     struct {
         semaphore_t startWorkers;
         semaphore_t startMaster;

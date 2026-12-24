@@ -20,8 +20,8 @@ final class Sig(val mangle: String) {
       case other: Sig => other.mangle == mangle
       case _          => false
     })
-  override final lazy val hashCode: Int =
-    mangle.##
+  override final def hashCode: Int =
+    mangle.hashCode
   override final def toString: String =
     mangle
   final lazy val unmangled: Sig.Unmangled = Unmangle.unmangleSig(mangle)

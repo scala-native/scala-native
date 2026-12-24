@@ -109,14 +109,21 @@ final class WindowsDosFileAttributeView(path: Path, options: Array[LinkOption])
   private lazy val attributes: DosFileAttributes = Zone.acquire {
     implicit z: Zone =>
       val fileInfo = alloc[ByHandleFileInformation]()
+      var isSymlink = false
 
       val hasFileInfo = withFileOpen(
         pathAbs,
         access = FILE_READ_ATTRIBUTES,
         attributes = fileOpeningFlags
       ) { handle =>
-        if (FileApi.GetFileInformationByHandle(handle, fileInfo)) true
-        else {
+        if (FileApi.GetFileInformationByHandle(handle, fileInfo)) {
+          if ((fileInfo.fileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+            val res = FileApi.isSymbolicLink(handle)
+            if (res < 0) throw WindowsException.onPath(pathAbs)
+            isSymlink = res != 0
+          }
+          true
+        } else {
           val error = GetLastError()
           if (FileApi.GetFileType(handle) != FILE_TYPE_CHAR)
             throw WindowsException.onPathWithLastEror(pathAbs, error)
@@ -153,12 +160,13 @@ final class WindowsDosFileAttributeView(path: Path, options: Array[LinkOption])
         def fileKey(): Object = dosFileKey
         def size(): Long = fileSize.toLong
 
-        // to replace with checking reparse tag
-        def isSymbolicLink(): Boolean = hasAttrSet(FILE_ATTRIBUTE_REPARSE_POINT)
+        def isSymbolicLink(): Boolean = isSymlink
         def isDirectory(): Boolean =
           !isSymbolicLink() && hasAttrSet(FILE_ATTRIBUTE_DIRECTORY)
+        // Like the JDK, a junction is both a directory and other
         def isOther(): Boolean =
-          !isSymbolicLink() && hasAttrSet(FILE_ATTRIBUTE_DEVICE)
+          !isSymbolicLink() &&
+            hasAttrSet(FILE_ATTRIBUTE_DEVICE | FILE_ATTRIBUTE_REPARSE_POINT)
         def isRegularFile(): Boolean = {
           !isSymbolicLink() &&
           !isDirectory() &&

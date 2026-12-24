@@ -238,7 +238,7 @@ bool Heap_Collect(Heap *heap, bool allowHeapGrowth, bool clearSoftReferences) {
     MutatorThread *mutatorThread = currentMutatorThread;
     // Stopping the other mutators and finishing the previous sweep are part
     // of the pause.
-    Stats_RecordTime(Stats_OrNull(heap->stats), request_ns);
+    uint64_t request_ns = Time_current_nanos();
 #ifdef SCALANATIVE_MULTITHREADING_ENABLED
     if (!Synchronizer_acquire())
         return false;
@@ -268,6 +268,7 @@ bool Heap_Collect(Heap *heap, bool allowHeapGrowth, bool clearSoftReferences) {
     // Stored before the phase change, so the sweeping thread sees it.
     atomic_store_explicit(&heap->growAfterCollection, allowHeapGrowth,
                           memory_order_release);
+    heap->collectionRequest_ns = request_ns;
     heap->gcCollectionStart_ns = Time_current_nanos();
     Stats *stats = Stats_OrNull(heap->stats);
     Stats_CollectionStarted(stats);
@@ -328,7 +329,14 @@ bool Heap_shouldGrow(Heap *heap) {
     // Growing does not shorten marking; skip it while the heap is mostly free
     bool markTooLong = timeInMark >= heap->maxMarkTimeRatio * timeTotal &&
                        freeLines < heap->maxFreeRatio * totalLines;
-    return markTooLong || freeLines < heap->minFreeRatio * totalLines ||
+
+    // With little alive the mark is short, but the rest of the pause is not
+    uint64_t timeInPause =
+        heap->mark.currentEnd_ns - heap->collectionRequest_ns;
+    bool pauseTooLong = heap->heapSize < EARLY_GROWTH_THRESHOLD &&
+                        timeInPause >= heap->maxMarkTimeRatio * timeTotal;
+    return markTooLong || pauseTooLong ||
+           freeLines < heap->minFreeRatio * totalLines ||
            (unavailableBlockCount > blockCount * MAX_UNAVAILABLE_RATIO &&
             freeLines <
                 totalLines * MIN_FREE_RATIO_TO_DEFER_UNAVAILABLE_GROWTH);
