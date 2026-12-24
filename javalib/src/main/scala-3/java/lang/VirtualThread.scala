@@ -63,10 +63,23 @@ private[java] final class VirtualThread(
 
   @volatile private[lang] var boundary: Boundary | Null = compiletime.uninitialized
 
+  /** True only while executing on this VT's captured delimcc stack inside `boundary` (false in `onSuspend` callbacks,
+   *  `consumeResume`, and `RunLoop` mount/unmount). Prevents nested `Continuations.suspend` after leaving the stack.
+   */
+  @volatile private var onContinuationStack: scala.Boolean = false
+
   private inline def currentBoundaryOrThrow(op: String): Boundary =
     val current = boundary
     if current == null then throw new IllegalStateException(s"Missing continuation boundary during $op")
     current.asInstanceOf[Boundary] // No .nn on Scala 3.1
+
+  @alwaysinline private def suspendOnContinuationStack(
+      label: Boundary
+  )(onSuspend: Continuation => Unit): Unit = {
+    onContinuationStack = false
+    try Continuations.suspend[Unit](onSuspend)(using label)
+    finally onContinuationStack = true
+  }
 
   @volatile private[java] var resumeExecution: Continuation | Null = compiletime.uninitialized
   private val resumeLock = new {}
@@ -140,8 +153,12 @@ private[java] final class VirtualThread(
     s == State.Parking || s == State.Parked
       || s == State.TimedParking || s == State.TimedParked
       || s == State.Yielding || s == State.Yielded
-      || s == State.Blocking || s == State.Blocked
+      || isMonitorSuspendState(s)
+
+  @inline private def isMonitorSuspendState(s: VirtualThread.State): Boolean =
+    s == State.Blocking || s == State.Blocked
       || s == State.TimedBlocked
+      || s == State.MonitorBlocking || s == State.MonitorBlocked
 
   // ---------------------------------------------------------------------------
   // LockSupport-style parking (park permit)
@@ -245,10 +262,13 @@ private[java] final class VirtualThread(
       unit
     )
 
-    timeoutLock.synchronized {
-      if (timeoutGeneration == timeoutToken && !task.isDone()) timeoutTask = task
-      else if (!task.isDone()) task.cancel()
+    val cancelNow = timeoutLock.synchronized {
+      if (timeoutGeneration == timeoutToken && !task.isDone()) {
+        timeoutTask = task
+        false
+      } else !task.isDone()
     }
+    if (cancelNow) task.cancel()
   }
 
   // Lightweight locks held by this virtual thread; they stay with it while it is unmounted or changes carriers.
@@ -308,8 +328,9 @@ private[java] final class VirtualThread(
   ): Unit = {
     // Resolve the boundary first, so a failure does not leave the state Blocked.
     val label = currentBoundaryOrThrow("blockForMonitorWait")
+    setBlockPermit(false)
     state = if (nanos == 0) State.Blocked else State.TimedBlocked
-    Continuations.suspend[Unit] { resume =>
+    suspendOnContinuationStack(label) { resume =>
       val generation = publishResume(resume)
       setResume(resume, generation)
       currentWaitResume = resume
@@ -325,7 +346,7 @@ private[java] final class VirtualThread(
       // interrupt() sets the flag and looks for the continuation under this
       // lock, so either it finds this one or the flag is set here
       if (interruptLock.synchronized(interruptedState)) unblock(resume, generation)
-    }(using label)
+    }
     currentWaitResume = null
     currentWaitResumeGeneration = 0L
     state = State.Running
@@ -337,15 +358,14 @@ private[java] final class VirtualThread(
   override protected def doBlockForMonitorEnter(
       setResume: SetResumeContinuation
   ): Unit = {
-    // Consume any pre-armed blockPermit before suspending; contended monitor
-    // enter synchronizes wakeups via WaiterNode.enterResume + seq_cst Dekker check.
-    if (getAndSetBlockPermit(false)) return
+    val label = currentBoundaryOrThrow("blockForMonitorEnter")
+    setBlockPermit(false)
     state = State.MonitorBlocking
-    Continuations.suspend[Unit] { resume =>
+    suspendOnContinuationStack(label) { resume =>
       val generation = publishResume(resume)
       setResume(resume, generation)
       compareAndSetState(State.MonitorBlocking, State.MonitorBlocked)
-    }(using currentBoundaryOrThrow("blockForMonitorEnter"))
+    }
     state = State.Running
   }
 
@@ -374,26 +394,34 @@ private[java] final class VirtualThread(
    *    generation paired with `resume` (stale wakeups are ignored)
    */
   private[java] def unblock(resume: () => Unit, generation: Long): Unit = {
-    if (!isActiveResume(resume, generation)) {
-      return
+    var shouldSchedule = false
+    var cancelTimed = false
+    // Validate (resume, generation) and transition state atomically under
+    // resumeLock so a duplicate unblock cannot outlive consumeResume() and
+    // spuriously CAS a subsequent suspension's state.
+    resumeLock.synchronized {
+      if (isActiveResume(resume, generation)) {
+        var s = state
+        var done = false
+        while (!done) {
+          if (s == State.Blocking || s == State.Blocked ||
+              s == State.TimedBlocked || s == State.MonitorBlocked ||
+              s == State.MonitorBlocking) {
+            if (compareAndSetState(s, State.Unblocked)) {
+              cancelTimed = (s == State.TimedBlocked)
+              getAndSetBlockPermit(true)
+              shouldSchedule = true
+              done = true
+            } else s = state
+          } else if (s == State.Unblocked) {
+            shouldSchedule = true
+            done = true
+          } else done = true
+        }
+      }
     }
-    var s = state
-    var done = false
-    while (!done) {
-      if (s == State.Blocking || s == State.Blocked ||
-          s == State.TimedBlocked || s == State.MonitorBlocked ||
-          s == State.MonitorBlocking) {
-        if (compareAndSetState(s, State.Unblocked)) {
-          if (s == State.TimedBlocked) cancelTimeoutTask(generation)
-          getAndSetBlockPermit(true)
-          requestRun()
-          done = true
-        } else s = state
-      } else if (s == State.Unblocked) {
-        requestRun()
-        done = true
-      } else done = true
-    }
+    if (cancelTimed) cancelTimeoutTask(generation)
+    if (shouldSchedule) requestRun()
   }
 
   /** Called by the monitor when notifying a VT (wait) or when a VT acquires after block (enter). Routes through
@@ -483,10 +511,12 @@ private[java] final class VirtualThread(
   // analogous to pinning around scheduler submission.
   @volatile private var pinnedForSubmit: scala.Boolean = false
 
-  // Without a boundary (the run loop between mount and boundary entry) the VT
-  // cannot suspend, so it has to block its carrier like a platform thread.
+  // Without an active enclosing continuation stack (between mount and
+  // boundary/continue entry, or inside an `onSuspend` callback after leaving
+  // the continuation stack) the VT cannot suspend, so it blocks its carrier.
   override def isPinned: scala.Boolean =
-    pinnedForSubmit || (boundary == null) || super.isPinned
+    pinnedForSubmit || !onContinuationStack || (boundary == null) ||
+      (state != State.Running) || super.isPinned
 
   /** Timed `LockSupport.parkNanos` for this VT: may yield the continuation or pin the native carrier when already
    *  inside scheduler submission or nested suspension.
@@ -510,6 +540,7 @@ private[java] final class VirtualThread(
         state = State.Running
 
       case State.Running =>
+        val label = currentBoundaryOrThrow("parkNanos")
         state = State.TimedParking
         // Close race with unpark that can arrive after initial permit check
         // but before we publish parking state and suspend.
@@ -517,7 +548,7 @@ private[java] final class VirtualThread(
           state = State.Running
           return
         }
-        Continuations.suspend[Unit] { resumeContinuation =>
+        suspendOnContinuationStack(label) { resumeContinuation =>
           val generation = publishResume(resumeContinuation)
           deferTimeout(nanos, TimeUnit.NANOSECONDS, generation) {
             unpark(lazily = false) // timed park wakeup: use normal submit
@@ -526,8 +557,16 @@ private[java] final class VirtualThread(
           // Move into parked state only if no concurrent unpark already moved
           // us to Unparked while suspension was being established.
           compareAndSetState(State.TimedParking, State.TimedParked)
-        }(using currentBoundaryOrThrow("parkNanos"))
+        }
         state = State.Running
+
+      case s if isMonitorSuspendState(s) =>
+        // Keep monitor block states visible to concurrent notify/exit unblock,
+        // while re-checking parkPermit so concurrent unpark() wakes the carrier.
+        signalDeferredWork()
+        if (!getAndSetParkPermit(false))
+          NativeThread.currentNativeThread.parkNanos(nanos)
+        setParkPermit(false)
 
       case s if isRecursiveSuspendState(s) =>
         // recursive park during suspension
@@ -558,6 +597,7 @@ private[java] final class VirtualThread(
         state = State.Running
 
       case State.Running =>
+        val label = currentBoundaryOrThrow("park")
         state = State.Parking
         // Close race with unpark that can arrive after initial permit check
         // but before we publish parking state and suspend.
@@ -565,13 +605,21 @@ private[java] final class VirtualThread(
           state = State.Running
           return
         }
-        Continuations.suspend[Unit] { resumeContinuation =>
+        suspendOnContinuationStack(label) { resumeContinuation =>
           publishResume(resumeContinuation)
           // Move into parked state only if no concurrent unpark already moved
           // us to Unparked while suspension was being established.
           compareAndSetState(State.Parking, State.Parked)
-        }(using currentBoundaryOrThrow("park"))
+        }
         state = State.Running
+
+      case s if isMonitorSuspendState(s) =>
+        // Keep monitor block states visible to concurrent notify/exit unblock,
+        // while re-checking parkPermit so concurrent unpark() wakes the carrier.
+        signalDeferredWork()
+        if (!getAndSetParkPermit(false))
+          NativeThread.currentNativeThread.park()
+        setParkPermit(false)
 
       case s if isRecursiveSuspendState(s) =>
         // recursive park during suspension, need to pin carrier thread
@@ -636,6 +684,10 @@ private[java] final class VirtualThread(
             s = state // re-read after CAS failure
           }
         case State.Pinned | State.TimedPinned =>
+          val carrier = carrierThread
+          if (carrier != null) LockSupport.unpark(carrier)
+          done = true
+        case s if isMonitorSuspendState(s) =>
           val carrier = carrierThread
           if (carrier != null) LockSupport.unpark(carrier)
           done = true
@@ -932,9 +984,9 @@ private[java] final class VirtualThread(
         // Avoid unmounting on yield: if the VT currently owns a monitor, a
         // suspended yield can starve contenders.
         yieldCarrier()
-      case State.Blocking | State.Blocked | State.TimedBlocked =>
-        // Recursive yield while suspending for Object.wait: keep the state,
-        // Pinned would hide it from notify/unblock and lose the wakeup.
+      case s if isMonitorSuspendState(s) =>
+        // Recursive yield while suspending for monitor wait/enter: keep the
+        // state, Pinned would hide it from notify/unblock and lose the wakeup.
         yieldCarrier()
       case s if isRecursiveSuspendState(s) =>
         // Recursive yield while suspension is in progress must not suspend again.
@@ -1190,13 +1242,17 @@ object VirtualThread {
               if (initialState == State.Started) {
                 Continuations.boundary[Unit] {
                   vt.boundary = summon[Boundary]
+                  vt.onContinuationStack = true
                   try {
                     // Initial invocation of the task, might suspend
                     val t = vt.task
                     if (t != null) t.run()
                     // We get here only when whole fiber is completed
                     vt.afterDone()
-                  } finally vt.boundary = null
+                  } finally {
+                    vt.onContinuationStack = false
+                    vt.boundary = null
+                  }
                 }
               } else {
                 // Consume continuation and resume, might suspend
@@ -1209,9 +1265,11 @@ object VirtualThread {
               }
             } catch {
               case ex: Throwable =>
+                vt.onContinuationStack = false
                 vt.getUncaughtExceptionHandler().uncaughtException(vt, ex)
                 vt.afterDone()
             } finally {
+              vt.onContinuationStack = false
               // Post-yield on carrier: reconcile parked state with permit.
               val s = vt.state
               // Park path: Parked/TimedParked (LockSupport.park) + parkPermit; skip when resumeExecution null (wait).

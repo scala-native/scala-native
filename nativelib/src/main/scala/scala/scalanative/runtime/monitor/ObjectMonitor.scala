@@ -88,10 +88,12 @@ private[monitor] class ObjectMonitor(obj: Object)
   @volatile private var activeWaiterThread: Thread = _
 
   /** Entry-list waiter that failed to acquire for longer than
-   *  StarvationThresholdNanos. The next exit transfers ownership directly to it
-   *  instead of releasing the monitor, so it cannot be barged again.
+   *  StarvationThresholdNanos. Platform threads and pinned VTs receive direct
+   *  ownership on exit; unpinned VTs use a release-based handoff guarded by a
+   *  bounded anti-barge lease so single-carrier pools can never deadlock.
    */
   @volatile private var starvingThread: Thread = _
+  @volatile private var starvingLeaseStartNanos: Long = 0L
 
   /** Contenders CAS onto head; successor is tail (FIFO). Only owner manipulates
    *  for succession; wakee unlinks self on acquire.
@@ -139,7 +141,7 @@ private[monitor] class ObjectMonitor(obj: Object)
    *  object, the caller has to start again from the lock word.
    */
   @inline def enter(currentThread: Thread): Boolean = {
-    if (casOwnerThread(expected = null, currentThread)) true
+    if (tryLock(currentThread)) true
     else if ((ownerThread eq currentThread) &&
         NativeThread.currentNativeThread != null) {
       recursion += 1
@@ -282,113 +284,6 @@ private[monitor] class ObjectMonitor(obj: Object)
       currentThread: Thread,
       node: WaiterNode
   ): Boolean = {
-    // Try to lock upon spinning, otherwise park the thread and try again upon wake up.
-    // Virtual threads: suspend (blockForMonitorEnter) so carrier can run other VTs; exit will call scheduleWithResume.
-    def awaitLock(): Unit = {
-      @alwaysinline def tryLockThenSpin() =
-        tryLock(currentThread) || trySpinAndLock(currentThread)
-
-      // With unmounted VTs on the entry list, use timed park with growing
-      // recheck interval (×8, cap 1s) so this thread periodically retries and
-      // can act as successor, avoiding deadlock when carriers are busy with
-      // pinned VTs. Otherwise use a shorter fixed-backoff poll.
-      var recheckIntervalMs = 1L
-      @alwaysinline def MaxRecheckIntervalMs = 1000L
-      var pollInterval = 25000L // ns, 0.025ms
-      @alwaysinline def MaxPollInterval = 1000000L // ns = 1ms
-      var forcedTimedRecheck = node.consumeTimedParkHint()
-
-      val vt = currentThread match {
-        case v: VirtualThread => v
-        case _                => null
-      }
-      // Capture pinning on currentThread (vt.isPinned reads caller TLS).
-      val pinnedVT = vt != null && vt.isPinned
-      node.pinnedVirtualThread = pinnedVT
-      var native = NativeThread.currentNativeThread
-      val waitStart = System.nanoTime()
-      try {
-        while (!(ownerThread eq currentThread) && !isDeflated &&
-            !tryLockThenSpin()) {
-          if ((starvingThread eq null) &&
-              System.nanoTime() - waitStart > StarvationThresholdNanos)
-            casStarvingThread(null, currentThread)
-          if (activeWaiterThread eq null)
-            casActiveWaiterThread(null, currentThread)
-          if (awaitHandoff(currentThread)) ()
-          else if (vt != null && !pinnedVT) {
-            // Restore carrier state before unmounting so the carrier does not
-            // appear BLOCKED while running other virtual threads.
-            val originalCarrier = native
-            val prevCarrierState =
-              if (originalCarrier != null) {
-                val s = originalCarrier.state
-                if (s eq NativeThread.State.WaitingOnMonitorEnter)
-                  originalCarrier.state = NativeThread.State.Running
-                s
-              } else null
-            try {
-              vt.blockForMonitorEnter {
-                (resume: () => Unit, generation: Long) =>
-                  // Publish (resume, generation) atomically in one holder.
-                  node.enterResume = new EnterResume(resume, generation)
-                  atomic_thread_fence(memory_order_seq_cst)
-                  // Dekker check against onExit, handOffToStarving, and
-                  // markDeflated/wakeEntrants; also catches barging when onExit
-                  // already nominated this thread as successorThread.
-                  if (ownerThread == null || isDeflated ||
-                      (ownerThread eq currentThread) ||
-                      (successorThread eq currentThread)) {
-                    vt.scheduleWithResume(resume, generation)
-                  }
-              }
-            } finally {
-              // Re-read currentNativeThread: VT may resume on another carrier.
-              // Only restore prevCarrierState if still on originalCarrier.
-              val resumedCarrier = NativeThread.currentNativeThread
-              native = resumedCarrier
-              if (resumedCarrier != null && prevCarrierState != null &&
-                  (resumedCarrier eq originalCarrier))
-                resumedCarrier.state = prevCarrierState
-              node.enterResume = null
-            }
-          } else if (forcedTimedRecheck || hasUnmountedVThreads()) {
-            if (native != null)
-              native.parkNanos(recheckIntervalMs * 1000000L)
-            else Thread.`yield`()
-            recheckIntervalMs = (recheckIntervalMs * 8) min MaxRecheckIntervalMs
-            forcedTimedRecheck = false
-          } else {
-            recheckIntervalMs = 1L
-            if (native != null) native.parkNanos(pollInterval)
-            else Thread.`yield`()
-            pollInterval = (pollInterval * 4) min MaxPollInterval
-          }
-          clearSuccessorAndFenceBeforeRetry(currentThread)
-        }
-      } finally {
-        node.pinnedVirtualThread = false
-        if (starvingThread eq currentThread) starvingThread = null
-        if (successorThread eq currentThread) successorThread = null
-        if (activeWaiterThread eq currentThread) activeWaiterThread = null
-        atomic_thread_fence(memory_order_seq_cst)
-      }
-    }
-
-    val isVT = currentThread.isInstanceOf[VirtualThread]
-    try {
-      if (!tryLock(currentThread)) awaitLock()
-    } finally {
-      node.pinnedVirtualThread = false
-      if (isVT) decrementUnmountedVThreads()
-    }
-    // Deflated while this thread was queued: nothing is left to maintain
-    if (!(ownerThread eq currentThread)) return false
-
-    // Current thread now owns the monitor; unlink self from the entry list.
-    node.clearTimedParkHint()
-    node.enterResume = null
-
     // Robust unlink: prefer list scan over cached node.prev to avoid stale-link races.
     @tailrec def unlinkSelfFromEntryList(): Unit = {
       val head = entryList
@@ -415,6 +310,143 @@ private[monitor] class ObjectMonitor(obj: Object)
         }
       }
     }
+
+    var wasNominatedOrStarving = false
+
+    // Try to lock upon spinning, otherwise park the thread and try again upon wake up.
+    // Virtual threads: suspend (blockForMonitorEnter) so carrier can run other VTs; exit will call scheduleWithResume.
+    def awaitLock(): Unit = {
+      @alwaysinline def tryLockThenSpin() =
+        tryLock(currentThread) || trySpinAndLock(currentThread)
+
+      // With unmounted VTs on the entry list, use timed park with growing
+      // recheck interval (×8, cap 1s) so this thread periodically retries and
+      // can act as successor, avoiding deadlock when carriers are busy with
+      // pinned VTs. Otherwise use a shorter fixed-backoff poll.
+      var recheckIntervalMs = 1L
+      @alwaysinline def MaxRecheckIntervalMs = 1000L
+      var pollInterval = 25000L // ns, 0.025ms
+      @alwaysinline def MaxPollInterval = 1000000L // ns = 1ms
+      var forcedTimedRecheck = node.consumeTimedParkHint()
+
+      val vt = currentThread match {
+        case v: VirtualThread => v
+        case _                => null
+      }
+      if (vt != null) node.pinnedVirtualThread = vt.isPinned
+      var native = NativeThread.currentNativeThread
+      val waitStart = System.nanoTime()
+      try {
+        while (!(ownerThread eq currentThread) && !isDeflated &&
+            !tryLockThenSpin()) {
+          if ((starvingThread eq null) &&
+              System.nanoTime() - waitStart > StarvationThresholdNanos)
+            casStarvingThread(null, currentThread)
+          if (activeWaiterThread eq null)
+            casActiveWaiterThread(null, currentThread)
+          // Refresh pinning on every iteration so a transient pin on an earlier
+          // iteration never leaves node.pinnedVirtualThread sticky before unmount.
+          val unpinnedVT =
+            if (vt != null) {
+              val currentlyPinned = vt.isPinned
+              node.pinnedVirtualThread = currentlyPinned
+              !currentlyPinned
+            } else false
+          if (awaitHandoff(currentThread, unpinnedVT)) ()
+          else if (unpinnedVT) {
+            // Restore carrier state before unmounting so the carrier does not
+            // appear BLOCKED while running other virtual threads.
+            val originalCarrier = native
+            val prevCarrierState =
+              if (originalCarrier != null) {
+                val s = originalCarrier.state
+                if (s eq NativeThread.State.WaitingOnMonitorEnter)
+                  originalCarrier.state = NativeThread.State.Running
+                s
+              } else null
+            try {
+              vt.blockForMonitorEnter {
+                (resume: () => Unit, generation: Long) =>
+                  // Publish (resume, generation) atomically in one holder.
+                  node.enterResume = new EnterResume(resume, generation)
+                  atomic_thread_fence(memory_order_seq_cst)
+                  // Dekker check against onExit, handOffToStarving, and
+                  // markDeflated/wakeEntrants; also catches barging when onExit
+                  // already nominated this thread as successorThread.
+                  if (((ownerThread eq null) &&
+                        canAcquireUnderStarvationLease(currentThread)) ||
+                      isDeflated ||
+                      (ownerThread eq currentThread) ||
+                      (successorThread eq currentThread)) {
+                    scheduleResumeSafely(vt, currentThread, resume, generation)
+                  }
+              }
+            } finally {
+              // Re-read currentNativeThread: VT may resume on another carrier.
+              // Only restore prevCarrierState if still on originalCarrier.
+              val resumedCarrier = NativeThread.currentNativeThread
+              native = resumedCarrier
+              if (resumedCarrier != null && prevCarrierState != null &&
+                  (resumedCarrier eq originalCarrier))
+                resumedCarrier.state = prevCarrierState
+              node.enterResume = null
+            }
+          } else if (forcedTimedRecheck || hasUnmountedVThreads()) {
+            val parkMs =
+              if (starvingLeaseStartNanos != 0L) 1L else recheckIntervalMs
+            if (native != null)
+              native.parkNanos(parkMs * 1000000L)
+            else Thread.`yield`()
+            if (starvingLeaseStartNanos == 0L)
+              recheckIntervalMs =
+                (recheckIntervalMs * 8) min MaxRecheckIntervalMs
+            forcedTimedRecheck = false
+          } else {
+            recheckIntervalMs = 1L
+            if (native != null) native.parkNanos(pollInterval)
+            else Thread.`yield`()
+            pollInterval = (pollInterval * 4) min MaxPollInterval
+          }
+          clearSuccessorAndFenceBeforeRetry(currentThread)
+        }
+      } finally {
+        node.pinnedVirtualThread = false
+        val wasStarving = starvingThread eq currentThread
+        if (wasStarving) {
+          starvingLeaseStartNanos = 0L
+          starvingThread = null
+        }
+        val wasSuccessor = successorThread eq currentThread
+        if (wasSuccessor) successorThread = null
+        if (activeWaiterThread eq currentThread) activeWaiterThread = null
+        wasNominatedOrStarving = wasStarving || wasSuccessor
+        atomic_thread_fence(memory_order_seq_cst)
+      }
+    }
+
+    val isVT = currentThread.isInstanceOf[VirtualThread]
+    var acquired = false
+    try {
+      if (!tryLock(currentThread)) awaitLock()
+      acquired = ownerThread eq currentThread
+    } finally {
+      node.pinnedVirtualThread = false
+      node.enterResume = null
+      if (isVT) decrementUnmountedVThreads()
+      if (!acquired && !isDeflated) {
+        unlinkSelfFromEntryList()
+        node.next = null
+        node.prev = null
+        if (wasNominatedOrStarving) {
+          wakeFallbackEntrant(currentThread)
+        }
+      }
+    }
+    // Deflated while this thread was queued: nothing is left to maintain
+    if (!acquired) return false
+
+    // Current thread now owns the monitor; unlink self from the entry list.
+    node.clearTimedParkHint()
     unlinkSelfFromEntryList()
     node.next = null
     node.prev = null
@@ -426,11 +458,19 @@ private[monitor] class ObjectMonitor(obj: Object)
   }
 
   // The starving waiter spins briefly so a handoff does not wait for unpark.
-  private def awaitHandoff(currentThread: Thread): Boolean =
+  // Unpinned VTs receive release-based handoffs (ownerThread == null), so let
+  // them claim ownership immediately during the spin window as well.
+  private def awaitHandoff(
+      currentThread: Thread,
+      unpinnedVT: Boolean
+  ): Boolean =
     (starvingThread eq currentThread) && {
       val deadline = System.nanoTime() + StarvingSpinNanos
       while (!(ownerThread eq currentThread) &&
-          System.nanoTime() < deadline) NativeThread.onSpinWait()
+          !(unpinnedVT && (ownerThread eq null) && tryLock(currentThread)) &&
+          (System.nanoTime() - deadline < 0L)) {
+        NativeThread.onSpinWait()
+      }
       ownerThread eq currentThread
     }
 
@@ -476,7 +516,7 @@ private[monitor] class ObjectMonitor(obj: Object)
         node.resumeForWaitGeneration = 0L
         wakedThread match {
           case vt: VirtualThread =>
-            vt.scheduleWithResume(resume, resumeGeneration)
+            scheduleResumeSafely(vt, wakedThread, resume, resumeGeneration)
           case _ => LockSupport.unpark(wakedThread)
         }
       } else {
@@ -498,39 +538,32 @@ private[monitor] class ObjectMonitor(obj: Object)
         transformToDLL(cur.next, cur)
       }
 
-    // Direct handoff: the monitor is never observed free, so no barging.
-    // Re-checked on every iteration, a waiter may start starving after a
-    // release and re-acquire below.
+    // Starvation handoff: platform threads and pinned VTs receive direct
+    // ownership so no barging thread can intervene; unpinned VTs never receive
+    // ownership while unmounted (a carrier task or pinned VT arriving later on
+    // a single-carrier pool would deadlock waiting for the unmounted owner) and
+    // instead use release-based onExit guarded by a bounded anti-barge lease.
     @alwaysinline def handOffToStarving(): Boolean = {
       val starving = starvingThread
       starving != null && {
         starving match {
-          case vt: VirtualThread =>
+          case _: VirtualThread =>
             var cur = entryList
             var found: WaiterNode = null
-            var carrierBlockedHere = false
-            while (cur != null) {
-              val t = cur.thread
-              if (t eq starving) found = cur
-              else if (cur.pinnedVirtualThread ||
-                  vt.scheduler.isCarrierThread(t)) {
-                carrierBlockedHere = true
-              }
+            while (cur != null && (found eq null)) {
+              if (cur.thread eq starving) found = cur
               cur = cur.next
             }
             if (found == null) {
+              starvingLeaseStartNanos = 0L
               starvingThread = null
               false
-            } else if (!found.pinnedVirtualThread && carrierBlockedHere) {
-              // Avoid transferring ownerThread directly to an unmounted VT
-              // while a carrier is blocked on this monitor, otherwise a
-              // single-carrier pool cannot mount `starving` to release it.
-              if (successorThread == null) {
-                starvingThread = null
-                onExit(found)
-                true
-              } else false
+            } else if (!found.pinnedVirtualThread) {
+              starvingLeaseStartNanos = System.nanoTime() | 1L
+              onExit(found)
+              true
             } else {
+              starvingLeaseStartNanos = 0L
               starvingThread = null
               successorThread = starving
               atomic_store_intptr(
@@ -543,6 +576,7 @@ private[monitor] class ObjectMonitor(obj: Object)
               true
             }
           case _ =>
+            starvingLeaseStartNanos = 0L
             starvingThread = null
             successorThread = starving
             atomic_store_intptr(
@@ -821,14 +855,44 @@ private[monitor] class ObjectMonitor(obj: Object)
     }
   }
 
-  @alwaysinline private def wakeEnterNode(node: WaiterNode): Unit = {
+  @alwaysinline private def scheduleResumeSafely(
+      vt: VirtualThread,
+      wakedThread: Thread,
+      resume: () => Unit,
+      generation: Long
+  ): Unit =
+    try vt.scheduleWithResume(resume, generation)
+    catch {
+      case _: RuntimeException =>
+        if (starvingThread eq wakedThread) {
+          starvingLeaseStartNanos = 0L
+          starvingThread = null
+        }
+        if (successorThread eq wakedThread) successorThread = null
+        wakeFallbackEntrant(wakedThread)
+    }
+
+  private def tryWakeSingleEnterNode(node: WaiterNode): Boolean = {
     val wakedThread = node.thread
     val er = node.enterResume
     if (er != null) {
       wakedThread match {
         case vt: VirtualThread =>
-          vt.scheduleWithResume(er.resume, er.generation)
-        case _ => LockSupport.unpark(wakedThread)
+          try {
+            vt.scheduleWithResume(er.resume, er.generation)
+            true
+          } catch {
+            case _: RuntimeException =>
+              if (starvingThread eq wakedThread) {
+                starvingLeaseStartNanos = 0L
+                starvingThread = null
+              }
+              if (successorThread eq wakedThread) successorThread = null
+              false
+          }
+        case _ =>
+          LockSupport.unpark(wakedThread)
+          true
       }
     } else {
       wakedThread match {
@@ -839,11 +903,66 @@ private[monitor] class ObjectMonitor(obj: Object)
             val carrier = vt.carrierThread
             if (carrier != null) LockSupport.unpark(carrier)
           }
+          true
         case _ =>
           LockSupport.unpark(wakedThread)
+          true
       }
     }
   }
+
+  /** Iteratively wakes the oldest remaining queued entrant (skipping
+   *  `excluded`) when the monitor is unlocked and has no active successor, so a
+   *  rejected resume or abnormal awaitLock exit never strands waiters.
+   */
+  private def wakeFallbackEntrant(excluded: Thread): Unit = {
+    atomic_thread_fence(memory_order_seq_cst)
+    var skipFromTail = 0
+    var done = false
+    while (!done && !isDeflated && (ownerThread eq null) &&
+        (successorThread eq null)) {
+      val head = entryList
+      var len = 0
+      var cur = head
+      while (cur != null && len < 4096) {
+        len += 1
+        cur = cur.next
+      }
+      val targetIdx = len - 1 - skipFromTail
+      if (targetIdx < 0) {
+        done = true
+      } else {
+        var idx = 0
+        var candidate = head
+        while (candidate != null && idx < targetIdx) {
+          idx += 1
+          candidate = candidate.next
+        }
+        if (candidate == null) {
+          done = true
+        } else if (candidate.thread eq excluded) {
+          skipFromTail += 1
+        } else {
+          val candidateThread = candidate.thread
+          successorThread = candidateThread
+          atomic_thread_fence(memory_order_seq_cst)
+          if (isDeflated || (ownerThread ne null)) {
+            if (successorThread eq candidateThread) successorThread = null
+            done = true
+          } else if (tryWakeSingleEnterNode(candidate)) {
+            done = true
+          } else {
+            skipFromTail += 1
+          }
+        }
+      }
+    }
+  }
+
+  @alwaysinline private def wakeEnterNode(node: WaiterNode): Unit =
+    if (!tryWakeSingleEnterNode(node)) {
+      wakeFallbackEntrant(node.thread)
+    }
 
   @alwaysinline private def wakePlatformWaiter(thread: Thread): Unit = {
     val threadToUnpark = thread match {
@@ -974,8 +1093,43 @@ private[monitor] class ObjectMonitor(obj: Object)
     } else false
   }
 
-  @alwaysinline private def tryLock(thread: Thread) =
-    casOwnerThread(expected = null, value = thread)
+  @alwaysinline private def canAcquireUnderStarvationLease(
+      thread: Thread
+  ): Boolean = {
+    val leaseStart = starvingLeaseStartNanos
+    (leaseStart == 0L) || canAcquireUnderStarvationLeaseSlow(thread, leaseStart)
+  }
+
+  @noinline private def canAcquireUnderStarvationLeaseSlow(
+      thread: Thread,
+      leaseStart: Long
+  ): Boolean = {
+    val starving = starvingThread
+    if (starving == null) {
+      starvingLeaseStartNanos = 0L
+      true
+    } else if (thread eq starving) {
+      true
+    } else if (System.nanoTime() - leaseStart >= StarvationLeaseNanos) {
+      starvingLeaseStartNanos = 0L
+      true
+    } else {
+      // Allow carriers and pinned VTs to acquire a free monitor immediately so
+      // a carrier task is never delayed from freeing the carrier for `starving`.
+      thread match {
+        case vt: VirtualThread => vt.isPinned
+        case _                 =>
+          starving match {
+            case svt: VirtualThread => svt.scheduler.isCarrierThread(thread)
+            case _                  => false
+          }
+      }
+    }
+  }
+
+  @alwaysinline private def tryLock(thread: Thread): Boolean =
+    canAcquireUnderStarvationLease(thread) &&
+      casOwnerThread(expected = null, value = thread)
 
   // Adds to waitList implemented as cyclic sequence
   @inline private def addToWaitList(node: WaiterNode) = waitQueue match {
@@ -1023,6 +1177,7 @@ private object ObjectMonitor {
   /** How long an entry-list waiter may lose to barging threads. */
   final val StarvationThresholdNanos = 1000000L
   final val StarvingSpinNanos = 50000L
+  final val StarvationLeaseNanos = 2000000L
 
   /** How long a monitor stays inflated after it was last contended: well above
    *  the longest sleep of a thread polling a lightweight lock, also with coarse

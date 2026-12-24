@@ -333,4 +333,271 @@ class VirtualThreadMonitorEnterStateTest {
       poolB.shutdownNow()
     }
   }
+
+  @Test
+  def singleCarrierPlatformTaskAfterStarvationHandoffDoesNotDeadlock(): Unit = {
+    AssumesHelper.assumeSupportsVirtualThreads()
+
+    val lock = new Object
+    val singlePool = Executors.newSingleThreadExecutor { (r: Runnable) =>
+      val t = new Thread(r, "vt-starve-single-carrier")
+      t.setDaemon(true)
+      t
+    }
+    val injectPlatformContender = new AtomicBoolean(false)
+    val platformContenderAcquired = new AtomicBoolean(false)
+    val starvingVtAcquired = new AtomicBoolean(false)
+
+    // Deliberately do NOT override isCarrierThread so we verify that even a
+    // custom single-carrier scheduler without carrier tagging cannot deadlock.
+    val scheduler = new VirtualThreadScheduler {
+      def execute(task: Runnable): Unit = {
+        if (injectPlatformContender.compareAndSet(true, false)) {
+          singlePool.execute(() => {
+            lock.synchronized {
+              platformContenderAcquired.set(true)
+            }
+          })
+        }
+        singlePool.execute(task)
+      }
+      def schedule(
+          task: Runnable,
+          delay: Long,
+          unit: TimeUnit
+      ): VirtualThreadScheduler.Cancellable =
+        throw new UnsupportedOperationException()
+    }
+
+    val holderInflated = new CountDownLatch(1)
+    val releaseFirstHold = new CountDownLatch(1)
+    val holderReentered = new CountDownLatch(1)
+    val releaseSecondHold = new CountDownLatch(1)
+    val vtStarted = new CountDownLatch(1)
+    val carrierPaused = new CountDownLatch(1)
+    val resumeCarrier = new CountDownLatch(1)
+
+    val holder = new Thread(() => {
+      lock.synchronized {
+        lock.wait(1)
+        holderInflated.countDown()
+        assertTrue(releaseFirstHold.await(Timeout, TimeUnit.SECONDS))
+      }
+      // Re-acquire immediately while the sole carrier is paused so vt loses
+      // this barge race on wakeup (>1ms after waitStart) and sets starvingThread.
+      lock.synchronized {
+        holderReentered.countDown()
+        assertTrue(releaseSecondHold.await(Timeout, TimeUnit.SECONDS))
+      }
+    })
+    holder.setDaemon(true)
+    holder.start()
+    assertTrue(holderInflated.await(Timeout, TimeUnit.SECONDS))
+
+    val previous = VirtualThread.defaultScheduler
+    val vt =
+      try {
+        VirtualThread.setDefaultScheduler(scheduler)
+        Thread
+          .ofVirtual()
+          .unstarted(() => {
+            vtStarted.countDown()
+            lock.synchronized {
+              starvingVtAcquired.set(true)
+            }
+          })
+      } finally VirtualThread.setDefaultScheduler(previous)
+
+    try {
+      vt.start()
+      assertTrue(vtStarted.await(Timeout, TimeUnit.SECONDS))
+      val blockedDeadline =
+        System.nanoTime() + TimeUnit.SECONDS.toNanos(Timeout)
+      while (vt.getState() != Thread.State.BLOCKED &&
+          System.nanoTime() < blockedDeadline) {
+        Thread.sleep(2)
+      }
+      assertEquals(Thread.State.BLOCKED, vt.getState())
+
+      // Exceed StarvationThresholdNanos (1ms), then force vt to wake once and
+      // re-enter awaitLock's loop while holder holds lock again so vt executes
+      // casStarvingThread(null, vt) before suspending a second time.
+      Thread.sleep(5)
+      singlePool.execute(() => {
+        carrierPaused.countDown()
+        assertTrue(resumeCarrier.await(Timeout, TimeUnit.SECONDS))
+      })
+      assertTrue(carrierPaused.await(Timeout, TimeUnit.SECONDS))
+      releaseFirstHold.countDown()
+      assertTrue(holderReentered.await(Timeout, TimeUnit.SECONDS))
+      resumeCarrier.countDown()
+
+      // Drain singlePool with a barrier task: once it completes, vt's retry
+      // task has run after >5ms, set starvingThread = vt, and unmounted again.
+      val retryCompletedOnCarrier = new CountDownLatch(1)
+      singlePool.execute(() => retryCompletedOnCarrier.countDown())
+      assertTrue(retryCompletedOnCarrier.await(Timeout, TimeUnit.SECONDS))
+      assertEquals(Thread.State.BLOCKED, vt.getState())
+
+      // Queue a platform task contending on `lock` ahead of vt's resume task
+      // on the sole carrier right when `holder` performs handOffToStarving().
+      injectPlatformContender.set(true)
+      releaseSecondHold.countDown()
+
+      vt.join(TimeUnit.SECONDS.toMillis(Timeout))
+      holder.join(TimeUnit.SECONDS.toMillis(Timeout))
+
+      assertTrue(
+        "platform task on sole carrier deadlocked behind unmounted owner",
+        platformContenderAcquired.get()
+      )
+      assertTrue(
+        "starving virtual thread never acquired monitor after handoff",
+        starvingVtAcquired.get()
+      )
+    } finally {
+      releaseFirstHold.countDown()
+      resumeCarrier.countDown()
+      releaseSecondHold.countDown()
+      singlePool.shutdownNow()
+    }
+  }
+
+  @Test
+  def waitSuspendCallbackWithContendedInflatedInterruptLockDoesNotAbort()
+      : Unit = {
+    AssumesHelper.assumeSupportsVirtualThreads()
+
+    val lock = new Object
+    // Armed only right before vt.interrupt(), never consumed by vt.start().
+    val armInterruptLockHold = new AtomicBoolean(false)
+    val carrierPool = Executors.newFixedThreadPool(
+      2,
+      (r: Runnable) => {
+        val t = new Thread(r, "vt-int-carrier")
+        t.setDaemon(true)
+        t
+      }
+    )
+    val timerPool = Executors.newSingleThreadScheduledExecutor {
+      (r: Runnable) =>
+        val t = new Thread(r, "vt-int-timer")
+        t.setDaemon(true)
+        t
+    }
+
+    val scheduler = new VirtualThreadScheduler {
+      def execute(task: Runnable): Unit = {
+        carrierPool.execute(task)
+        // When interrupt() calls unblock() -> requestRun() -> execute() while
+        // holding vt.interruptLock, hold interruptLock for 20ms so the resumed
+        // carrier's vt.mount() contends on vt.interruptLock and inflates it to
+        // an ObjectMonitor on exitContended.
+        if (armInterruptLockHold.compareAndSet(true, false)) {
+          Thread.sleep(20)
+        }
+      }
+      def schedule(
+          task: Runnable,
+          delay: Long,
+          unit: TimeUnit
+      ): VirtualThreadScheduler.Cancellable = {
+        val f = timerPool.schedule((() => execute(task)): Runnable, delay, unit)
+        new VirtualThreadScheduler.Cancellable {
+          def cancel(): Boolean = f.cancel(false)
+          def isDone(): Boolean = f.isDone()
+        }
+      }
+    }
+
+    val firstWaitEntered = new CountDownLatch(1)
+    val firstWaitInterrupted = new CountDownLatch(1)
+    val rounds = 40
+    val completed = new AtomicBoolean(false)
+    val failure = new AtomicReference[java.lang.Throwable]()
+
+    val previous = VirtualThread.defaultScheduler
+    val vt =
+      try {
+        VirtualThread.setDefaultScheduler(scheduler)
+        Thread
+          .ofVirtual()
+          .unstarted(() => {
+            try {
+              lock.synchronized {
+                firstWaitEntered.countDown()
+                try lock.wait()
+                catch { case _: InterruptedException => () }
+                firstWaitInterrupted.countDown()
+
+                // vt.interruptLock is now an inflated ObjectMonitor; contend on
+                // it repeatedly while entering doBlockForMonitorWait's callback.
+                var i = 0
+                while (i < rounds) {
+                  Thread.interrupted()
+                  try lock.wait(2)
+                  catch { case _: InterruptedException => () }
+                  i += 1
+                }
+              }
+              completed.set(true)
+            } catch {
+              case t: java.lang.Throwable =>
+                failure.compareAndSet(null, t)
+                ()
+            }
+          })
+      } finally VirtualThread.setDefaultScheduler(previous)
+
+    val stopInterruptors = new AtomicBoolean(false)
+    val interruptors = (0 until 3).map { idx =>
+      val t = new Thread(
+        () => {
+          while (!stopInterruptors.get()) {
+            vt.interrupt()
+            Thread.`yield`()
+          }
+        },
+        s"vt-interruptor-$idx"
+      )
+      t.setDaemon(true)
+      t
+    }
+
+    try {
+      vt.start()
+      assertTrue(firstWaitEntered.await(Timeout, TimeUnit.SECONDS))
+      val waitDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(Timeout)
+      while (vt.getState() != Thread.State.WAITING &&
+          System.nanoTime() < waitDeadline) {
+        Thread.sleep(2)
+      }
+      assertEquals(Thread.State.WAITING, vt.getState())
+
+      // Arm now so only vt.interrupt() (holding vt.interruptLock) pauses in execute().
+      armInterruptLockHold.set(true)
+      vt.interrupt()
+      assertFalse(
+        "vt.interrupt() did not enter execute() while holding interruptLock",
+        armInterruptLockHold.get()
+      )
+      assertTrue(firstWaitInterrupted.await(Timeout, TimeUnit.SECONDS))
+
+      interruptors.foreach(_.start())
+      vt.join(TimeUnit.SECONDS.toMillis(Timeout))
+      stopInterruptors.set(true)
+      interruptors.foreach(_.join(TimeUnit.SECONDS.toMillis(Timeout)))
+
+      val err = failure.get()
+      if (err != null) throw new AssertionError("virtual thread failed", err)
+      assertTrue(
+        "VT did not finish repeated wait() under contended interruptLock",
+        completed.get()
+      )
+    } finally {
+      stopInterruptors.set(true)
+      carrierPool.shutdownNow()
+      timerPool.shutdownNow()
+    }
+  }
 }
