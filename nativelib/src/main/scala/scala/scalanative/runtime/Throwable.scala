@@ -20,11 +20,10 @@ abstract class Throwable @noinline protected (
     Throwable.exceptionWrapperFfi.sizeOfExceptionWrapper match {
       case 0    => null // unused
       case size =>
-        // Not null only when we use custom exception handling without C++
-        // struct ExceptionWrapper { Throwable, _UnwindException }
-        val blob = BlobArray.alloc(size)
-        Intrinsics.storeObject(blob.atRawUnsafe(0), this)
-        blob
+        // Not null only when we use custom exception handling without C++.
+        // Room for an aligned struct ExceptionWrapper, see eh.c: the throw
+        // sets its fields
+        BlobArray.alloc(size)
     }
 
   if (writableStackTrace)

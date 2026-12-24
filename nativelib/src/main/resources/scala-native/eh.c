@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <string.h>
 #include "string_constants.h"
 #include "unwind.h"
@@ -221,11 +222,22 @@ void *scalanative_current_exception(void) {
 extern OnCatchHandler scalanative_Throwable_onCatchHandler(Exception exception);
 extern char *scalanative_Throwable_describe(Exception exception,
                                             int withStackTrace);
-extern ExceptionWrapper *
-scalanative_Throwable_exceptionWrapper(Exception exception);
+// Start of the byte array a Throwable reserves for its wrapper, or NULL
+extern void *scalanative_Throwable_exceptionWrapper(Exception exception);
 
+/* The array data may be aligned to only 8 bytes (4 on 32-bit targets),
+ * depending on the object header, less than _Unwind_Exception requires:
+ * reserve room to align the wrapper within it. */
 size_t scalanative_Throwable_sizeOfExceptionWrapper() {
-    return sizeof(ExceptionWrapper);
+    return sizeof(ExceptionWrapper) + _Alignof(ExceptionWrapper) - 1;
+}
+
+static inline ExceptionWrapper *embeddedExceptionWrapper(Exception obj) {
+    uintptr_t storage = (uintptr_t)scalanative_Throwable_exceptionWrapper(obj);
+    if (storage == 0)
+        return NULL;
+    uintptr_t mask = _Alignof(ExceptionWrapper) - 1;
+    return (ExceptionWrapper *)((storage + mask) & ~mask);
 }
 
 static void Exception_cleanup(Exception *self) {
@@ -481,7 +493,7 @@ _Unwind_Reason_Code scalanative_personality(int version, _Unwind_Action actions,
 // A Throwable can be thrown concurrently (e.g. shared ControlThrowable), only
 // one throw at a time may use its embedded unwind header.
 static ExceptionWrapper *acquireExceptionWrapper(Exception obj) {
-    ExceptionWrapper *wrapper = scalanative_Throwable_exceptionWrapper(obj);
+    ExceptionWrapper *wrapper = embeddedExceptionWrapper(obj);
     if (wrapper == NULL)
         return &fallbackExceptionWrapper;
     if (tryClaimWrapper(wrapper)) {
@@ -730,7 +742,7 @@ Exception scalanative_enter_cleanup(_Unwind_Exception *unwindException,
 __attribute__((noreturn)) void
 scalanative_rethrow(Exception obj, _Unwind_Exception *unwindException,
                     void *frame) {
-    ExceptionWrapper *embedded = scalanative_Throwable_exceptionWrapper(obj);
+    ExceptionWrapper *embedded = embeddedExceptionWrapper(obj);
     if (embedded == NULL || unwindException != &embedded->unwindException ||
         !atomic_compare_exchange_strong_explicit(
             &embedded->cleanupFrame, &frame, NULL, memory_order_relaxed,

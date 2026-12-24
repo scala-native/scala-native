@@ -23,14 +23,20 @@ class ProcessHandleTestOnJDK9 {
     assumeSupportsSubprocesses()
   }
 
+  // Runs until stopped. On Unix it has finished exec: until then NetBSD hides
+  // its start time and loses signals sent to it, which the JDK does not handle.
   private def sleeper(): Process = {
     val cmd =
       if (isWindows) Seq("ping", "-n", "60", "127.0.0.1")
-      else Seq("sleep", "60")
+      else Seq(shellCommand, "-c", "echo ready; read line")
     val proc = processForCommand(cmd: _*).start()
+    if (!isWindows) assertEquals("ready", firstLine(proc))
     assertTrue(proc.isAlive())
     proc
   }
+
+  private def firstLine(proc: Process): String =
+    new BufferedReader(new InputStreamReader(proc.getInputStream())).readLine()
 
   private def stop(proc: Process): Unit = {
     proc.destroyForcibly()
@@ -130,6 +136,22 @@ class ProcessHandleTestOnJDK9 {
     } finally stop(proc)
   }
 
+  @Test def destroyRightAfterStart(): Unit = {
+    assumeSubprocesses()
+    assumeFalse("needs sleep", isWindows)
+    assumeFalse(
+      "The JDK loses signals sent during exec on NetBSD",
+      isNetBSD && executingInJVM
+    )
+    for (_ <- 0 until 10) {
+      val proc = processForCommand("sleep", "60").start()
+      try {
+        proc.destroyForcibly()
+        assertTrue(proc.waitFor(30, TimeUnit.SECONDS))
+      } finally stop(proc)
+    }
+  }
+
   // Exited but possibly not yet reaped
   @Test def destroyExitedChild(): Unit = {
     assumeSupportsSubprocesses()
@@ -153,16 +175,17 @@ class ProcessHandleTestOnJDK9 {
   @Test def grandchild(): Unit = {
     assumeSubprocesses()
     assumeFalse("needs sh", isWindows)
+    assumeFalse(
+      "The NetBSD JDK does not tell when `sleep` has finished exec",
+      isNetBSD && executingInJVM
+    )
     val proc = new ProcessBuilder(
       shellCommand,
       "-c",
       "sleep 60 & echo $!; wait"
     ).start()
     try {
-      val line = new BufferedReader(
-        new InputStreamReader(proc.getInputStream())
-      ).readLine()
-      val pid = line.trim.toLong
+      val pid = firstLine(proc).trim.toLong
       val handle = ProcessHandle.of(pid).orElse(null)
       assertNotNull(s"grandchild $pid", handle)
       assertEquals(proc.toHandle(), handle.parent().orElse(null))

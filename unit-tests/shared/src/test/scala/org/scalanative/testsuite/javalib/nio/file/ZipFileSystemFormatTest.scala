@@ -345,15 +345,22 @@ class ZipFileSystemFormatTest {
   }
 
   @Test def offsetsAbove4GiB(): Unit = withTempDir { dir =>
-    // A sparse file: the hole costs no disk space on APFS, ext4 or tmpfs
+    // A sparse file: the hole costs no disk space on APFS, ext4 or Linux tmpfs
     assumeFalse("no sparse files by default on NTFS", isWindows)
     val at = 5L << 30
     val big = Seq(
       file("x.txt", "after the hole").copy(zip64 = true),
       file("y.txt", "second", method = Stored).copy(zip64 = true)
     )
-    val path =
-      writeAt(dir.resolve("big.zip"), at, bytes(big, recordedBase = at))
+    val archive = bytes(big, recordedBase = at)
+    val path = dir.resolve("big.zip")
+    try writeAt(path, at, archive)
+    catch {
+      // NetBSD tmpfs counts sparse files at full size
+      case e: IOException
+          if String.valueOf(e.getMessage).contains("No space left") =>
+        assumeTrue("no space for a 5 GiB sparse file", false)
+    }
     withFs(path) { fs =>
       assertEquals("after the hole", readString(fs.getPath("/x.txt")))
       assertEquals("second", readString(fs.getPath("/y.txt")))
