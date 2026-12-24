@@ -1057,7 +1057,8 @@ private[scalanative] object Lower {
     }
 
     private def shouldGenerateStackOverflowChecks(defn: nir.Defn.Define): Boolean = {
-      if (!defn.name.sig.isMethod) false
+      val sig = defn.name.sig
+      if (!sig.isMethod && !sig.isDuplicate) false
       else {
         val owner = defn.name.top
         val ownerName = defn.name.top.id
@@ -1073,9 +1074,16 @@ private[scalanative] object Lower {
               ownerName == "java.lang.AbstractStringBuilder" ||
               ownerName == "java.lang.System$"
             }
-        !shouldSkip && meta.analysis.references.isSelfRecursive(defn.name)
+        !shouldSkip && isSelfRecursive(defn.name)
       }
     }
+
+    // Copies of a method specialized by the optimizer recurse as it does
+    private def isSelfRecursive(name: nir.Global.Member): Boolean =
+      meta.analysis.references.isSelfRecursive(name) || (name.sig.unmangled match {
+        case nir.Sig.Duplicate(of, _) => isSelfRecursive(nir.Global.Member(name.owner, of))
+        case _                        => false
+      })
 
     // Cached function
     private object shouldGenerateGCYieldPoints {
