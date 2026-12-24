@@ -690,6 +690,12 @@ class LinktimeConditionsSpec extends OptimizerSpec {
     val matchesName = boxCls.member(
       nir.Sig.Method("matches", Seq(nir.Rt.Object, nir.Type.Bool))
     )
+    @scala.annotation.tailrec
+    def methodIdOf(sig: nir.Sig.Unmangled): Option[String] = sig match {
+      case nir.Sig.Method(id, _, _) => Some(id)
+      case nir.Sig.Duplicate(of, _) => methodIdOf(of.unmangled)
+      case _                        => None
+    }
     def hasBoxMethod(
         result: ReachabilityAnalysis.Result,
         methodId: String
@@ -698,10 +704,7 @@ class LinktimeConditionsSpec extends OptimizerSpec {
         case d: nir.Defn.Define =>
           d.name match {
             case nir.Global.Member(`boxCls`, sig) =>
-              sig.unmangled match {
-                case nir.Sig.Method(id, _, _) => id == methodId
-                case _                        => false
-              }
+              methodIdOf(sig.unmangled).contains(methodId)
             case _ => false
           }
         case _ => false
@@ -732,6 +735,14 @@ class LinktimeConditionsSpec extends OptimizerSpec {
       optimizeWithProps(sources: _*)("flagA" -> false, "flagB" -> flagB) {
         (_, result) =>
           assertTrue(result.isSuccessful)
+          assertTrue(
+            "live Box.matches must remain after optimize",
+            hasBoxMethod(result, "matches")
+          )
+          assertTrue(
+            "live linktime branch helper must remain after optimize",
+            hasBoxMethod(result, if (flagB) "flagBBranch" else "readVal")
+          )
           assertFalse(
             "dead linktime branch must remain pruned after optimize",
             hasBoxMethod(result, if (flagB) "readVal" else "flagBBranch")
@@ -744,6 +755,90 @@ class LinktimeConditionsSpec extends OptimizerSpec {
               case _ => false
             }
           )
+      }
+    }
+  }
+
+  // Under Scala 3 closure lifting, non-capturing 0-arg SAM lambdas emit a
+  // static 0-arg NIR Define (ty.args.isEmpty) carrying isLinktimeResolved.
+  @Test def zeroArgRuntimeLambdaWithLinktimeBranchSurvivesOptimize(): Unit = {
+    val sources = Seq(
+      "props.scala" ->
+        """|package scala.scalanative
+           |
+           |object props {
+           |  @scalanative.unsafe.resolvedAtLinktime("flagA")
+           |  def flagA: Boolean = scala.scalanative.unsafe.resolved
+           |}
+           |""".stripMargin,
+      "main.scala" ->
+        """|import java.util.function.BooleanSupplier
+           |import scala.scalanative.props
+           |
+           |object Main {
+           |  @noinline def eval(s: BooleanSupplier): Boolean = s.getAsBoolean()
+           |  def main(args: Array[String]): Unit = {
+           |    val s: BooleanSupplier = () =>
+           |      if (props.flagA) ("a": AnyRef) eq ("b": AnyRef)
+           |      else false
+           |    println(eval(s))
+           |  }
+           |}
+           |""".stripMargin
+    )
+
+    def hasStringRefComp(result: ReachabilityAnalysis.Result): Boolean =
+      result.defns.exists {
+        case d: nir.Defn.Define if d.name.top.id.startsWith("Main") =>
+          d.insts.exists {
+            case nir.Inst.Let(
+                  _,
+                  nir.Op.Comp(
+                    _,
+                    _,
+                    nir.Val.String("a"),
+                    nir.Val.String("b")
+                  ),
+                  _
+                ) =>
+              true
+            case _ => false
+          }
+        case _ => false
+      }
+
+    for (flagA <- Seq(false, true)) {
+      linkWithProps(sources: _*)("flagA" -> flagA) { (_, result) =>
+        assertTrue(result.isSuccessful)
+        assertFalse(
+          "Main definitions must clear isLinktimeResolved after partial evaluation",
+          result.defns.exists {
+            case d: nir.Defn.Define if d.name.top.id.startsWith("Main") =>
+              d.attrs.isLinktimeResolved
+            case _ => false
+          }
+        )
+        assertEquals(flagA, hasStringRefComp(result))
+        assertFalse(
+          "no LinktimeIf may remain after link",
+          result.defns.exists {
+            case d: nir.Defn.Define =>
+              d.insts.exists(_.isInstanceOf[nir.Inst.LinktimeIf])
+            case _ => false
+          }
+        )
+      }
+
+      optimizeWithProps(sources: _*)("flagA" -> flagA) { (_, result) =>
+        assertTrue(result.isSuccessful)
+        assertFalse(
+          "no LinktimeIf may remain after optimize",
+          result.defns.exists {
+            case d: nir.Defn.Define =>
+              d.insts.exists(_.isInstanceOf[nir.Inst.LinktimeIf])
+            case _ => false
+          }
+        )
       }
     }
   }
