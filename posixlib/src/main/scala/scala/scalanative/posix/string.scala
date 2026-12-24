@@ -55,7 +55,13 @@ import scala.scalanative.unsafe._
   /** CX */
   def strerror_l(errnum: CInt, locale: locale_t): CString = extern
 
+  /* glibc exports the GNU strerror_r, which returns a char pointer and
+   * need not fill buf, under the plain symbol name. Bridge through C to
+   * reach the POSIX variant everywhere.
+   */
   /** CX */
+  @name("scalanative_strerror_r")
+  @define("__SCALANATIVE_POSIX_STRING")
   def strerror_r(errnum: CInt, buf: CString, buflen: size_t): CInt = extern
 
   /** CX - The Open Group Base Specifications Issue 8 */
