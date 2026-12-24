@@ -513,7 +513,14 @@ private final class FileTreeWalker(
   def walk(): Unit = {
     val spliter = this.spliterator()
 
-    while (spliter.tryAdvance(p => ())) {} // loop to invoke side effects
+    try while (spliter.tryAdvance(p => ())) {} // loop to invoke side effects
+    catch {
+      case exc: Throwable =>
+        try close()
+        catch { case e: Throwable => exc.addSuppressed(e) }
+        throw exc
+    }
+    close() // TERMINATE leaves directories open
   }
 
   /* Porcelain Support methods

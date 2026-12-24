@@ -492,8 +492,6 @@ object Files {
           val limit = 8192 // a guess of appropriate size, 2 * usual page size
           val buffer = new Array[Byte](limit).at(0)
 
-          errno = 0 // clearing is probably redundant but be defensive
-
           var doneRead = false
 
           while (!doneRead) {
@@ -509,8 +507,12 @@ object Files {
             } else {
               // Be robust to partial writes.
               var nRemaining = nRead
-              while ((nRemaining > 0) && errno == 0) {
-                val nWritten = unistd.write(outFd, buffer, nRemaining.toCSize)
+              while (nRemaining > 0) {
+                val nWritten = unistd.write(
+                  outFd,
+                  buffer + (nRead - nRemaining),
+                  nRemaining.toCSize
+                )
                 if (nWritten < 0) {
                   val msg = LibcExt.strError()
                   throw new IOException(
@@ -547,9 +549,20 @@ object Files {
           try transferTo(inFd, outFd)
           catch {
             case ex: IOException =>
+              unistd.close(outFd)
               unistd.unlink(cTarget) // leave no garbage
               throw ex
-          } finally unistd.close(outFd)
+          }
+
+          /* A delayed write error may be reported only here. Never retry, the
+           * descriptor may be closed already. EINTR is a failure as well: it
+           * is not known if everything was written.
+           */
+          if (unistd.close(outFd) != 0) {
+            val err = errno
+            unistd.unlink(cTarget)
+            throw UnixException(target.toString, err)
+          }
         } finally unistd.close(inFd)
       }
   }

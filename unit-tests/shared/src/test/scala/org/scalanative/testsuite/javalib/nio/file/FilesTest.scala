@@ -2085,6 +2085,55 @@ class FilesTest {
     }
   }
 
+  @Test def walkFileTreeClosesDirectoriesWhenStopped(): Unit = {
+    def stopAt(event: String, terminate: Boolean) =
+      new SimpleFileVisitor[Path] {
+        private def on(current: String, path: Path): FileVisitResult =
+          if (s"$current ${path.getFileName()}" != event)
+            FileVisitResult.CONTINUE
+          else if (terminate) FileVisitResult.TERMINATE
+          else throw new IOException(event)
+
+        override def preVisitDirectory(p: Path, attrs: BasicFileAttributes) =
+          on("pre", p)
+        override def visitFile(p: Path, attrs: BasicFileAttributes) =
+          on("file", p)
+        override def postVisitDirectory(p: Path, exc: IOException) =
+          on("post", p)
+      }
+
+    for {
+      event <- Seq("pre sub", "file leaf", "post sub")
+      terminate <- Seq(false, true)
+    } withTemporaryDirectory { dirFile =>
+      val dir = dirFile.toPath().toRealPath()
+      val parent = dir.resolve("parent")
+      val start = parent.resolve("start")
+      val sub = Files.createDirectories(start.resolve("sub"))
+      Files.write(sub.resolve("leaf"), Array[Byte](1))
+
+      val visitor = stopAt(event, terminate)
+      if (terminate) Files.walkFileTree(start, visitor)
+      else {
+        val exc = assertThrows(
+          classOf[IOException],
+          Files.walkFileTree(start, visitor)
+        )
+        assertEquals(event, exc.getMessage())
+      }
+
+      if (Platform.isLinux) {
+        val open = new File("/proc/self/fd").listFiles().toSeq.flatMap { fd =>
+          try Some(Files.readSymbolicLink(fd.toPath()))
+          catch { case _: IOException => None }
+        }
+        assertEquals(event, Nil, open.filter(_.startsWith(parent)).toList)
+      }
+      // Windows refuses this while a directory below is open
+      Files.move(parent, dir.resolve("moved"))
+    }
+  }
+
   @Test def filesWalkUnreadableDirectory(): Unit = {
     assumeFalse("POSIX permissions", isWindows)
     withTemporaryDirectory { dirFile =>
