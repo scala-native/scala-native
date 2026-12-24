@@ -44,7 +44,17 @@ class File(_path: String) extends Serializable with Comparable[File] {
 
   if (_path == null) throw new NullPointerException()
   private val path: String = fixSlashes(_path)
-  private[io] val properPath: String = File.properPath(path)
+  // Resolved on first use: a relative path needs the working directory,
+  // a system call most File instances never have a use for.
+  @volatile private var _properPath: String = _
+  private[io] def properPath: String = {
+    var result = _properPath
+    if (result == null) {
+      result = File.properPath(path)
+      _properPath = result
+    }
+    result
+  }
 
   def this(parent: String, child: String) =
     this(
