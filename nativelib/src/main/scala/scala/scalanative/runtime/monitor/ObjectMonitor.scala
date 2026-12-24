@@ -4,7 +4,7 @@ import java.lang.Thread
 import java.lang.ref.WeakReference
 import java.util.concurrent.locks.LockSupport
 
-import scala.annotation.{nowarn, switch, tailrec}
+import scala.annotation.{nowarn, tailrec}
 
 import scala.scalanative.annotation.alwaysinline
 import scala.scalanative.meta.LinktimeInfo
@@ -267,8 +267,8 @@ private[monitor] class ObjectMonitor(obj: Object)
     val node = new WaiterNode(currentThread, WaiterNode.InEnterQueue)
     val isVT = currentThread match {
       case vt: VirtualThread =>
-        // Publish before CAS onto entryList so wakeEnterNode / handOffToStarving
-        // never read caller-local TLS or miss a pinned contender.
+        // Publish before CAS onto entryList, so that the exiting owner never
+        // misses a pinned contender.
         node.pinnedVirtualThread = vt.isPinned
         true
       case _ => false
@@ -284,7 +284,18 @@ private[monitor] class ObjectMonitor(obj: Object)
       return true
     }
 
-    enterMonitor(currentThread, node)
+    try enterMonitor(currentThread, node)
+    catch {
+      case ex: Throwable =>
+        // Handed over before the failure: the caller will not release it
+        if (ownerThread eq currentThread)
+          try exitMonitor(currentThread)
+          catch {
+            case secondary: Throwable =>
+              if (secondary ne ex) ex.addSuppressed(secondary)
+          }
+        throw ex
+    }
   }
 
   /** Pops any leading Cancelled tombstones from entryList head. Must only be
@@ -306,6 +317,10 @@ private[monitor] class ObjectMonitor(obj: Object)
     } else head
   }
 
+  /** Acquires the monitor through `node`, already on the entry list. False when
+   *  the monitor was deflated. After a failure the current thread owns the
+   *  monitor if it was handed over in the meantime.
+   */
   private def enterMonitor(
       currentThread: Thread,
       node: WaiterNode
@@ -505,47 +520,44 @@ private[monitor] class ObjectMonitor(obj: Object)
       }
     }
 
-    var acquired = false
-    var primaryFailure: Throwable = null
-    try {
-      if (!tryLock(currentThread)) awaitLock()
-      acquired = ownerThread eq currentThread
-    } catch {
-      case ex: Throwable =>
-        acquired = ownerThread eq currentThread
-        primaryFailure = ex
-        throw ex
-    } finally {
-      node.pinnedVirtualThread = false
-      node.enterResume = null
-      decrementUnmountedOnce()
-      if (!acquired) {
-        node.state = WaiterNode.Cancelled
-        atomic_thread_fence(memory_order_seq_cst)
-        if (!isDeflated && wasNominatedOrStarving) {
-          try wakeFallbackEntrant(currentThread)
-          catch {
-            case ex: Throwable =>
-              if (primaryFailure != null) {
-                if (primaryFailure ne ex) primaryFailure.addSuppressed(ex)
-              } else throw ex
-          }
+    var failure: Throwable = null
+    try if (!tryLock(currentThread)) awaitLock()
+    catch { case ex: Throwable => failure = ex }
+    node.pinnedVirtualThread = false
+    node.enterResume = null
+    decrementUnmountedOnce()
+
+    val acquired = (ownerThread eq currentThread) ||
+      !node.casState(WaiterNode.InEnterQueue, WaiterNode.Cancelled)
+    if (acquired) {
+      // Granted by an owner which is about to store this thread as the next one
+      while (ownerThread ne currentThread) NativeThread.onSpinWait()
+
+      // Current thread now owns the monitor; unlink self from the entry list.
+      node.clearTimedParkHint()
+      unlinkSelfFromEntryList()
+      node.next = null
+      node.prev = null
+
+      if (successorThread eq currentThread) successorThread = null
+      node.state = WaiterNode.Active
+      atomic_thread_fence(memory_order_seq_cst)
+    } else {
+      // Deflated while this thread was queued, or awaitLock failed. An owner may
+      // have nominated this thread until its node was cancelled.
+      atomic_thread_fence(memory_order_seq_cst)
+      val wasNominated = (successorThread eq currentThread) &&
+        casSuccessorThread(currentThread, null)
+      if (!isDeflated && (wasNominated || wasNominatedOrStarving))
+        try wakeFallbackEntrant(currentThread)
+        catch {
+          case ex: Throwable =>
+            if (failure == null) failure = ex
+            else if (failure ne ex) failure.addSuppressed(ex)
         }
-      }
     }
-    // Deflated while this thread was queued: nothing is left to maintain
-    if (!acquired) return false
-
-    // Current thread now owns the monitor; unlink self from the entry list.
-    node.clearTimedParkHint()
-    unlinkSelfFromEntryList()
-    node.next = null
-    node.prev = null
-
-    if (successorThread eq currentThread) successorThread = null
-    node.state = WaiterNode.Active
-    atomic_thread_fence(memory_order_seq_cst)
-    true
+    if (failure != null) throw failure
+    acquired
   }
 
   // The starving waiter spins briefly so a handoff does not wait for unpark.
@@ -656,6 +668,15 @@ private[monitor] class ObjectMonitor(obj: Object)
                 onExit(found)
                 true
               }
+            case _
+                if !found.casState(
+                  WaiterNode.InEnterQueue,
+                  WaiterNode.Granted
+                ) =>
+              // Failed to enter in the meantime
+              starvingLeaseStartNanos = 0L
+              starvingThread = null
+              false
             case _ =>
               starvingLeaseStartNanos = 0L
               starvingThread = null
@@ -838,16 +859,32 @@ private[monitor] class ObjectMonitor(obj: Object)
     // assert(nativeThread.thread eq currentThread)
     if (nativeThread != null)
       nativeThread.state = NativeThread.State.WaitingOnMonitorEnter
+    // The caller is still inside its synchronized block, so this thread has to
+    // own the monitor again before a failure is thrown.
+    var reentered = false
+    var compensationSuppressed = false
     try {
-      (node.state: @switch) match {
-        case WaiterNode.Active | WaiterNode.Cancelled =>
-          enter(currentThread)
-        case WaiterNode.InEnterQueue =>
-          enterMonitor(currentThread, node)
-        case _ =>
-          throw new IllegalMonitorStateException("internal state of thread")
-      }
+      while (!reentered)
+        try {
+          if (node.state == WaiterNode.InEnterQueue)
+            enterMonitor(currentThread, node)
+          else enter(currentThread)
+          reentered = true
+        } catch {
+          case ex: Throwable =>
+            if (blockFailure == null) blockFailure = ex
+            reentered = ownerThread eq currentThread
+            // A pinned VT fails when its scheduler does not let it park the
+            // carrier: park without asking, otherwise it might fail forever.
+            if (!reentered && !suspendsWhileWaiting && nativeThread != null &&
+                !nativeThread.carrierCompensationSuppressed) {
+              nativeThread.carrierCompensationSuppressed = true
+              compensationSuppressed = true
+            }
+        }
     } finally {
+      if (compensationSuppressed)
+        nativeThread.carrierCompensationSuppressed = false
       val resumedCarrier = NativeThread.currentNativeThread
       if (resumedCarrier != null && stateToRestore != null &&
           (resumedCarrier eq nativeThread))
@@ -1426,12 +1463,13 @@ private object ObjectMonitor {
   object WaiterNode {
 
     /** Current state and expected placement of the node in the queues */
-    type NodeState = Short
+    type NodeState = Int
     final val Active = 0x00 // Monitor owner
     final val InArriveQueue = 0x01
     final val InEnterQueue = 0x02
     final val Waiting = 0x04
     final val Cancelled = 0x08
+    final val Granted = 0x10 // Owner made it the next owner, it cannot cancel
   }
 
   final class EnterResume(val resume: () => Unit, val generation: Long)
@@ -1443,6 +1481,19 @@ private object ObjectMonitor {
       @volatile var next: WaiterNode = null,
       @volatile var prev: WaiterNode = null
   ) {
+
+    def casState(
+        expected: WaiterNode.NodeState,
+        value: WaiterNode.NodeState
+    ): Boolean = {
+      val expectedPtr = stackalloc[Int]()
+      storeInt(expectedPtr, expected)
+      atomic_compare_exchange_int(
+        classFieldRawPtr(this, "state"),
+        expectedPtr,
+        value
+      )
+    }
 
     /** Set by VT blockForMonitorWait so notify can schedule the VT without
      *  parking the carrier.

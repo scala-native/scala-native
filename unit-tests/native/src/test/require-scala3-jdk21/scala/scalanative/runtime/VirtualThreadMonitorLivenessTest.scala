@@ -1,6 +1,8 @@
 package scala.scalanative.runtime
 
-import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger}
+import java.util.concurrent.atomic.{
+  AtomicBoolean, AtomicInteger, AtomicReference
+}
 import java.util.concurrent.{
   ConcurrentLinkedQueue, CountDownLatch, ExecutorService, Executors,
   RejectedExecutionException, TimeUnit
@@ -87,6 +89,118 @@ class VirtualThreadMonitorLivenessTest {
       join(interrupter)
       join(waiter)
       assertTrue(interrupted.get())
+    } finally scheduler.shutdown()
+  }
+
+  /** A starving thread that parks its carrier is handed the monitor while it is
+   *  parked. When it fails there, it has to release the monitor.
+   */
+  @Test def failedEnterReleasesHandedOffMonitor(): Unit = {
+    AssumesHelper.assumeSupportsVirtualThreads()
+
+    val lock = new Object
+    val starvingInPark = new CountDownLatch(1)
+    val handedOff = new CountDownLatch(1)
+    val target = new AtomicReference[Thread]()
+    val firstPark = new AtomicReference[java.lang.Long]()
+    val failed = new AtomicBoolean(false)
+    val scheduler = new SingleCarrierScheduler {
+      override def beginCarrierCompensatedBlock(carrier: Thread): Boolean = {
+        if (carrier eq target.get()) {
+          val now = System.nanoTime()
+          firstPark.compareAndSet(null, now)
+          if (now - firstPark.get() > TimeUnit.MILLISECONDS.toNanos(20) &&
+              target.compareAndSet(carrier, null)) {
+            starvingInPark.countDown()
+            await(handedOff)
+            throw new IllegalStateException("injected")
+          }
+        }
+        false
+      }
+    }
+
+    try {
+      val starving = scheduler.newThread { () =>
+        // Inside a native callback the thread parks its carrier
+        val scope = ManagedScopeTestHelper.enterManagedAutomatic()
+        try {
+          target.set(NativeThread.currentNativeThread.thread)
+          lock.synchronized {}
+        } catch {
+          case ex: IllegalStateException if ex.getMessage() == "injected" =>
+            failed.set(true)
+        } finally ManagedScopeTestHelper.leaveManaged(scope)
+      }
+      lock.synchronized {
+        inflate(lock)
+        starving.start()
+        await(starvingInPark)
+      }
+      handedOff.countDown()
+      join(starving)
+      assertTrue(failed.get())
+
+      val next = platformThread(() => lock.synchronized {})
+      next.start()
+      join(next)
+    } finally {
+      handedOff.countDown()
+      scheduler.shutdown()
+    }
+  }
+
+  /** `Object.wait` has to own the monitor again, however it ends. */
+  @Test def failedReentryAfterWaitOwnsMonitor(): Unit = {
+    AssumesHelper.assumeSupportsVirtualThreads()
+
+    val lock = new Object
+    val injected = new CountDownLatch(1)
+    val target = new AtomicReference[Thread]()
+    @volatile var armed = false
+    val failed = new AtomicBoolean(false)
+    val scheduler = new SingleCarrierScheduler {
+      // Fails for as long as it is asked
+      override def beginCarrierCompensatedBlock(carrier: Thread): Boolean =
+        if (armed && (carrier eq target.get())) {
+          injected.countDown()
+          throw new IllegalStateException("injected")
+        } else false
+    }
+
+    try {
+      val waiter = scheduler.newThread { () =>
+        // Inside a native callback the thread parks its carrier
+        val scope = ManagedScopeTestHelper.enterManagedAutomatic()
+        try {
+          target.set(NativeThread.currentNativeThread.thread)
+          lock.synchronized {
+            try lock.wait(500)
+            catch {
+              case ex: IllegalStateException if ex.getMessage() == "injected" =>
+                armed = false
+                // Throws when this thread is not the owner
+                lock.notify()
+                failed.set(true)
+            }
+          }
+        } finally ManagedScopeTestHelper.leaveManaged(scope)
+      }
+      waiter.start()
+      awaitState(waiter, Thread.State.TIMED_WAITING)
+      lock.synchronized {
+        scheduler.settle()
+        armed = true
+        // The wait times out and the waiter blocks to enter again
+        await(injected)
+        scheduler.settle()
+      }
+      join(waiter)
+      assertTrue(failed.get())
+
+      val next = platformThread(() => lock.synchronized {})
+      next.start()
+      join(next)
     } finally scheduler.shutdown()
   }
 
