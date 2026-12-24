@@ -595,43 +595,39 @@ class LoweringTest extends CodeGenSpec {
            |
            |object Main {
            |  @noinline def closeFd(fd: Int): Int = unistd.close(fd)
-           |  def main(args: Array[String]): Unit = {
-           |    if (args.length > 100) println(closeFd(-1))
-           |  }
+           |  @noinline def posixCloseFd(fd: Int): Int = unistd.posix_close(fd, 0)
+           |  def main(args: Array[String]): Unit =
+           |    println(closeFd(args.length) + posixCloseFd(args.length))
            |}""".stripMargin
     ),
     setupConfig =
       _.withMultithreading(true).withTargetTriple("x86_64-unknown-linux-gnu")
   ) { defns =>
-    import scala.scalanative.nir
-    val closeDecl = defns.collectFirst {
-      case d: nir.Defn.Declare
-          if d.name.show.contains("unistd") &&
-            d.name.show.contains("close") =>
-        d
-    }
-    assertTrue("Missing unistd.close declaration", closeDecl.isDefined)
-    assertTrue(
-      s"Expected unistd.close to have @blocking attr, got: ${closeDecl.get.attrs}",
-      closeDecl.get.attrs.isBlocking
-    )
-
-    val closeFd = defns
-      .collectFirst {
-        case d: nir.Defn.Define if d.name.show.contains("closeFd") => d
+    val unistd = nir.Global.Top("scala.scalanative.posix.unistd$")
+    for ((method, symbol) <- Seq(
+          "closeFd" -> "close",
+          "posixCloseFd" -> "posix_close"
+        )) {
+      val extern = unistd.member(nir.Sig.Extern(symbol))
+      val insts = mainMethod(defns, method, Seq(nir.Type.Int, nir.Type.Int))
+      val sequence = insts.collect {
+        case inst if isCallTo(inst, extern) => symbol
+        case nir.Inst.Let(
+              _,
+              nir.Op.Call(_, Lower.GCSetMutatorThreadState, args),
+              _
+            ) =>
+          args match {
+            case Seq(nir.Val.Int(0)) => "managed"
+            case Seq(nir.Val.Int(1)) => "unmanaged"
+            case _                   => s"unknown state $args"
+          }
       }
-      .getOrElse(throw new AssertionError("Missing Main.closeFd definition"))
-    val stateTransitions = closeFd.insts.collect {
-      case nir.Inst.Let(
-            _,
-            nir.Op.Call(_, Lower.GCSetMutatorThreadState, _),
-            _
-          ) =>
-        true
+      assertEquals(
+        s"GC thread state must be unmanaged only while calling $symbol",
+        Seq("unmanaged", symbol, "managed"),
+        sequence
+      )
     }
-    assertTrue(
-      s"Expected GC thread state transitions around unistd.close in:\n${closeFd.show}",
-      stateTransitions.size >= 2
-    )
   }
 }
