@@ -704,16 +704,24 @@ private[java] final class VirtualThread(
             s = state // re-read after CAS failure
           }
         case State.Pinned | State.TimedPinned =>
-          val carrier = carrierThread
-          if (carrier != null) LockSupport.unpark(carrier)
+          unparkCarrier()
           done = true
         case s if isMonitorSuspendState(s) =>
-          val carrier = carrierThread
-          if (carrier != null) LockSupport.unpark(carrier)
+          unparkCarrier()
           done = true
         case _ =>
           done = true
       }
+    }
+  }
+
+  /** Under `interruptLock`, as `unmount` is: a carrier this thread has left must not be given a permit, which would end
+   *  a later park of its own.
+   */
+  private def unparkCarrier(): Unit = pinned {
+    interruptLock.synchronized {
+      val carrier = carrierThread
+      if (carrier != null) LockSupport.unpark(carrier)
     }
   }
 
