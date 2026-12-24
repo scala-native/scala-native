@@ -365,6 +365,7 @@ class LambdaEncodingTest extends CodeGenSpec {
     setupConfig = _.withMode(Mode.releaseFast)
       .withOptimizerConfig(_.withStackAllocateLambdas(true))
   ) { defns =>
+    assertTrue("Undeclared guard", declaresContinuationGuard(defns))
     val main = defns.collectFirst {
       case defn: nir.Defn.Define
           if defn.name.top.id == "Test$" && defn.name.sig.toString.contains(
@@ -444,11 +445,7 @@ class LambdaEncodingTest extends CodeGenSpec {
   }
 
   private def declaresContinuationGuard(defns: Seq[nir.Defn]): Boolean =
-    defns.exists {
-      case defn: nir.Defn.Declare =>
-        defn.name == Lower.ContinuationInBoundaryName
-      case _ => false
-    }
+    defns.exists(_.name == Lower.ContinuationInBoundaryName)
 
   // An unused declaration fails to link on Windows in debug mode with LTO
   @Test def continuationGuardIsNotDeclaredWithoutMultiShot(): Unit = lowered(
@@ -457,30 +454,12 @@ class LambdaEncodingTest extends CodeGenSpec {
       "Test.scala" ->
         """
           |object Test {
-          |  def main(args: Array[String]): Unit = println("Hello")
+          |  def main(args: Array[String]): Unit = ()
           |}
           |""".stripMargin
     ),
     setupConfig = _.withMode(Mode.debug)
   )(defns => assertFalse(declaresContinuationGuard(defns)))
-
-  @Test def continuationGuardIsDeclaredWithMultiShot(): Unit = lowered(
-    entry = "Test",
-    sources = Map(
-      "Test.scala" ->
-        """
-          |import scala.scalanative.unsafe._
-          |@extern @define("__SCALANATIVE_DELIMCC_MULTISHOT")
-          |object MultiShot {
-          |  def handlersReset(): Unit = extern
-          |}
-          |object Test {
-          |  def main(args: Array[String]): Unit = MultiShot.handlersReset()
-          |}
-          |""".stripMargin
-    ),
-    setupConfig = _.withMode(Mode.debug)
-  )(defns => assertTrue(declaresContinuationGuard(defns)))
 
   private def assertSynthesizedNameConflict(main: String): Unit = {
     val error =

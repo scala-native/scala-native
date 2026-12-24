@@ -3114,8 +3114,6 @@ private[scalanative] object Lower {
     def externDecl(name: nir.Global.Member, signature: nir.Type.Function) = nir.Defn.Declare(nir.Attrs.None.withIsExtern(true), name, signature)
     buf += externDecl(allocSmallName, allocSig)
     buf += externDecl(largeAllocName, allocSig)
-    // Defined only with multi-shot continuations. In unoptimized LTO bitcode
-    // lld-link reports even an unused declaration as an undefined symbol.
     if (meta.usesMultiShotContinuations)
       buf += externDecl(ContinuationInBoundaryName, ContinuationInBoundarySig)
     buf += externDecl(dyndispatchName, dyndispatchSig)
