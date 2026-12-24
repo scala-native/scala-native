@@ -527,7 +527,15 @@ class IdentityHashMapTest extends MapTest {
     assertFalse(identityMap(new Object -> v).equals(sorted))
   }
 
+  private def assumeConditionalOperationsCompareByReference(): Unit =
+    assumeFalse(
+      "earlier JDKs compare the values with equals, see JDK-8178355",
+      executingInJVMOnLowerThanJDK(20)
+    )
+
   @Test def conditionalRemoveComparesByReference(): Unit = {
+    assumeConditionalOperationsCompareByReference()
+
     val k = new Object
     val m = identityMap(k -> equalA, equalA -> null)
     assertFalse(m.remove(k, equalB))
@@ -540,6 +548,8 @@ class IdentityHashMapTest extends MapTest {
   }
 
   @Test def conditionalReplaceComparesByReference(): Unit = {
+    assumeConditionalOperationsCompareByReference()
+
     val (k, v) = (new Object, new Object)
     val m = identityMap(k -> equalA, equalA -> null)
     assertFalse(m.replace(k, equalB, v))
@@ -724,11 +734,14 @@ class IdentityHashMapTest extends MapTest {
           Array[AnyRef](k)
         }
       )
-      // Nothing was stored for another key
-      m.forEach { (k, v) =>
-        v match {
-          case v: Array[AnyRef] => assertSame(name, k, v(0))
-          case _                => assertTrue(name, (v eq k) || (v eq equalA))
+      // Nothing was stored for another key. The JVM sometimes does that before
+      // it throws, when the callback removed the current key.
+      if (!executingInJVM) {
+        m.forEach { (k, v) =>
+          v match {
+            case v: Array[AnyRef] => assertSame(name, k, v(0))
+            case _                => assertTrue(name, (v eq k) || (v eq equalA))
+          }
         }
       }
     }
@@ -752,7 +765,8 @@ class IdentityHashMapTest extends MapTest {
     assertMappings(m, mappings.map { case (k, _) => (k, k) })
   }
 
-  @Test def onlyInsertionsAllocate(): Unit = {
+  // The number of bytes that this thread allocates during `op`
+  private def allocatedBytes(op: => Unit): Long = {
     val bean = ManagementFactory.getThreadMXBean() match {
       case bean: com.sun.management.ThreadMXBean => bean
       case _                                     => null
@@ -762,6 +776,12 @@ class IdentityHashMapTest extends MapTest {
       (bean ne null) && bean.isThreadAllocatedMemoryEnabled()
     )
     val thread = Thread.currentThread().getId()
+    val before = bean.getThreadAllocatedBytes(thread)
+    op
+    bean.getThreadAllocatedBytes(thread) - before
+  }
+
+  @Test def onlyInsertionsAllocate(): Unit = {
     val count = 10000
     val keys = Array.fill[AnyRef](count)(new Object)
     val missing = Array.fill[AnyRef](count)(new Object)
@@ -769,14 +789,14 @@ class IdentityHashMapTest extends MapTest {
     keys.foreach(k => m.put(k, k))
 
     def assertAllocatesNothing(name: String)(op: AnyRef => Unit): Unit = {
-      val before = bean.getThreadAllocatedBytes(thread)
-      var i = 0
-      while (i < count) {
-        op(keys(i))
-        op(missing(i))
-        i += 1
+      val allocated = allocatedBytes {
+        var i = 0
+        while (i < count) {
+          op(keys(i))
+          op(missing(i))
+          i += 1
+        }
       }
-      val allocated = bean.getThreadAllocatedBytes(thread) - before
       // Less than a byte per call: leaves room for the measurement itself
       assertTrue(s"$name allocated $allocated bytes", allocated < count)
     }
@@ -788,6 +808,18 @@ class IdentityHashMapTest extends MapTest {
     assertAllocatesNothing("remove(key, value)")(m.remove(_, equalA))
     assertAllocatesNothing("remove")(m.remove(_))
     assertTrue(m.isEmpty())
+  }
+
+  @Test def insertionsAllocateLittle(): Unit = {
+    val count = 10000
+    val keys = Array.fill[AnyRef](count)(new Object)
+    val allocated = allocatedBytes {
+      val m = new IdentityHashMap[AnyRef, AnyRef]()
+      keys.foreach(k => m.put(k, k))
+    }
+    // A rough bound: leaves room for bigger object headers, but not for a
+    // table with several times more slots than mappings
+    assertTrue(s"allocated $allocated bytes", allocated < 100 * count)
   }
 
   @Test def removedMappingsAreCollectable(): Unit = {
@@ -838,6 +870,46 @@ class IdentityHashMapTest extends MapTest {
       assertTrue(m.isEmpty())
       assertFalse(view(m).removeAll(view(m)))
     }
+  }
+
+  @Test def bulkRemovalUsesTheEqualityOfASmallerArgument(): Unit = {
+    val (k1, k2) = (new Object, new Object)
+    val m = identityMap(equalA -> k1, k1 -> k1, k2 -> k2)
+    assertTrue(m.keySet().removeAll(Collections.singletonList(equalB)))
+    assertMappings(m, Seq(k1 -> k1, k2 -> k2))
+  }
+
+  @Test def viewsRemoveThroughTheRemoveMethodOfTheMap(): Unit = {
+    val (k1, k2, k3) = (new Object, new Object, new Object)
+    var calls = 0
+    val m = new IdentityHashMap[AnyRef, AnyRef]() {
+      override def remove(key: Any): AnyRef = {
+        calls += 1
+        super.remove(key)
+      }
+    }
+    fill[IdentityHashMap[AnyRef, AnyRef]](m)(k1 -> k1, k2 -> k2, k3 -> k3)
+
+    assertTrue(m.keySet().remove(k1))
+    assertEquals(1, calls)
+    assertMappings(m, Seq(k2 -> k2, k3 -> k3))
+
+    assertTrue(m.entrySet().remove(SIE(k2, k2)))
+    // The entry set of the JVM doesn't call it
+    if (!executingInJVM) assertEquals(2, calls)
+    assertMappings(m, Seq(k3 -> k3))
+  }
+
+  @Test def clearRemovesEveryMapping(): Unit = {
+    val mappings = distinctMappings(1000)
+    val m = identityMap(mappings: _*)
+    m.clear()
+    assertMappings(m, Nil)
+    for ((k, _) <- mappings) {
+      assertFalse(m.containsKey(k))
+      assertNull(m.get(k))
+    }
+    assertMappings(fill(m)(mappings: _*), mappings)
   }
 
   @Test def cloneIsIndependent(): Unit = {

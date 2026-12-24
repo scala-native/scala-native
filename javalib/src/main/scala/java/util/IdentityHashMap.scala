@@ -28,7 +28,7 @@ class IdentityHashMap[K, V](expectedMaxSize: Int)
 
   private var contentSize: Int = 0
 
-  /** Number of insertions and removals, checked by the iterators. */
+  /** Counts insertions, removals and calls of clear(), for the iterators. */
   private var modCount: Int = 0
 
   def this() =
@@ -55,11 +55,11 @@ class IdentityHashMap[K, V](expectedMaxSize: Int)
     findNode(key) ne null
 
   override def containsValue(value: Any): Boolean =
-    values().iterator().scalaOps.exists(same(_, value))
+    new Values().iterator().scalaOps.exists(same(_, value))
 
   // Compares by reference with every kind of map, as on the JVM
   override def equals(o: Any): Boolean = o match {
-    case o: Map[_, _] => entrySet().equals(o.entrySet())
+    case o: Map[_, _] => (o eq this) || entrySet().equals(o.entrySet())
     case _            => false
   }
 
@@ -266,7 +266,7 @@ class IdentityHashMap[K, V](expectedMaxSize: Int)
   }
 
   private final class KeySet extends AbstractSet[K] with View[K] {
-    def iterator(): Iterator[K] =
+    def iterator(): ju.Iterator[K] =
       new NodeIterator[K] {
         protected def extract(node: Node[K, V]): K = node.key
       }
@@ -274,8 +274,13 @@ class IdentityHashMap[K, V](expectedMaxSize: Int)
     override def contains(o: Any): Boolean =
       containsKey(o)
 
-    override def remove(o: Any): Boolean =
-      removeNode(findNode(o))
+    // Through the map's remove(key), which a subclass may override
+    override def remove(o: Any): Boolean = {
+      val hasKey = contains(o)
+      if (hasKey)
+        self.remove(o)
+      hasKey
+    }
 
     override def hashCode(): Int =
       iterator().scalaOps.foldLeft(0)((prev, key) => prev + identityHash(key))
@@ -284,7 +289,7 @@ class IdentityHashMap[K, V](expectedMaxSize: Int)
   private final class EntrySet
       extends AbstractSet[Map.Entry[K, V]]
       with View[Map.Entry[K, V]] {
-    def iterator(): Iterator[Map.Entry[K, V]] =
+    def iterator(): ju.Iterator[Map.Entry[K, V]] =
       new NodeIterator[Map.Entry[K, V]] {
         protected def extract(node: Node[K, V]): Map.Entry[K, V] = node
       }
@@ -295,8 +300,11 @@ class IdentityHashMap[K, V](expectedMaxSize: Int)
     }
 
     override def remove(o: Any): Boolean = o match {
-      case o: Map.Entry[_, _] => self.remove(o.getKey(), o.getValue())
-      case _                  => false
+      case o: Map.Entry[_, _] if contains(o) =>
+        self.remove(o.getKey())
+        true
+      case _ =>
+        false
     }
   }
 }
@@ -314,8 +322,9 @@ object IdentityHashMap {
 
   /* Identity hash codes are addresses: the lowest bits don't vary, and objects
    * allocated in a row are evenly spaced. Multiplying by 2^32 divided by the
-   * golden ratio spreads such sequences evenly over the highest bits (Knuth,
-   * The Art of Computer Programming, volume 3, section 6.4).
+   * golden ratio spreads most such sequences well over the highest bits (Knuth,
+   * The Art of Computer Programming, volume 3, section 6.4). A few distances
+   * remain bad for some table sizes, for example 144 bytes for 8 buckets.
    */
   private def bucketFor(key: Any, tableSize: Int): Int =
     (identityHash(key) * 0x9e3779b9) >>>
