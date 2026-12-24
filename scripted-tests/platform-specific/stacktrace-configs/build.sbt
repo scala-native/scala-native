@@ -52,7 +52,19 @@ runStackTraceTest := {
         !config.sourceLevelDebuggingConfig.generateFunctionSourcePositions)
       "module-offsets"
     else "symbols"
-  val result = Process(bin.getAbsolutePath, None, "FRAME_NAMES" -> names).!
+  val declaration = """ def (\w+)\(""".r.unanchored
+  val methodLines = (Compile / sources).value
+    .filter(_.getName == "Main.scala")
+    .flatMap(IO.readLines(_))
+    .zipWithIndex
+    .collect { case (declaration(name), idx) => s"$name=${idx + 1}" }
+    .mkString(",")
+  val result = Process(
+    bin.getAbsolutePath,
+    None,
+    "FRAME_NAMES" -> names,
+    "METHOD_LINES" -> methodLines
+  ).!
   if (result != 0) {
     throw new RuntimeException(
       s"Stack trace test failed with exit code $result"

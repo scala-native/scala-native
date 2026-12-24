@@ -114,13 +114,20 @@ object Main {
       s"Expected methods missing: ${missing.mkString(", ")}$trace"
     )
     if (LinktimeInfo.sourceLevelDebuging.generateFunctionSourcePositions) {
-      val unpositioned = ourMethods.filterNot { e =>
+      // Frames are positioned at the declaration of their method
+      val declaredAt = System
+        .getenv("METHOD_LINES")
+        .split(',')
+        .map(_.split('='))
+        .map { case Array(name, line) => name -> line.toInt }
+        .toMap
+      val mispositioned = ourMethods.filterNot { e =>
         e.getFileName != null && e.getFileName.endsWith("Main.scala") &&
-        e.getLineNumber > 0
+        declaredAt.get(e.getMethodName).forall(_ == e.getLineNumber)
       }
       assert(
-        unpositioned.isEmpty,
-        s"Expected file and line in: ${unpositioned.mkString(", ")}"
+        mispositioned.isEmpty,
+        s"Wrong file or line in: ${mispositioned.mkString(", ")}, expected $declaredAt"
       )
     }
     // The C entry point is <none>.main

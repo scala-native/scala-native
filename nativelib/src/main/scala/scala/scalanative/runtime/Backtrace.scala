@@ -64,8 +64,8 @@ private[runtime] object Backtrace {
           Position(
             linkageName,
             filename,
-            subprogram.line + 1
-          ) // line number in DWARF is 0-based
+            subprogram.line
+          )
         }
         position.getOrElse(Position.empty)
       case None =>
