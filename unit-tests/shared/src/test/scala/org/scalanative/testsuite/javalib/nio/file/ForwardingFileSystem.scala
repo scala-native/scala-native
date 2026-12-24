@@ -1,6 +1,6 @@
 package org.scalanative.testsuite.javalib.nio.file
 
-import java.io.{File, IOException}
+import java.io.{File, FilterOutputStream, IOException, OutputStream}
 import java.net.URI
 import java.nio.channels.SeekableByteChannel
 import java.nio.file._
@@ -21,6 +21,10 @@ final class ForwardingFileSystemProvider(base: Path)
 
   @volatile var accessDenied: Path = null
   @volatile var failListingAfterFirstEntry: Path = null
+
+  /** Thrown when an output stream or a directory stream has been closed. */
+  @volatile var closeFailure: IOException = null
+  @volatile var openDirectories = 0
 
   /** Thrown for every directory to create, whether it exists or not. */
   @volatile var creationFailure: Exception = null
@@ -57,6 +61,17 @@ final class ForwardingFileSystemProvider(base: Path)
     Files.newByteChannel(unwrap(path), options, attrs: _*)
   }
 
+  override def newOutputStream(
+      path: Path,
+      options: OpenOption*
+  ): OutputStream =
+    new FilterOutputStream(Files.newOutputStream(unwrap(path), options: _*)) {
+      override def close(): Unit = {
+        out.close()
+        if (closeFailure != null) throw closeFailure
+      }
+    }
+
   def newDirectoryStream(
       dir: Path,
       filter: DirectoryStream.Filter[_ >: Path]
@@ -66,8 +81,15 @@ final class ForwardingFileSystemProvider(base: Path)
       failListingAfterFirstEntry != null &&
         dir.toAbsolutePath() == failListingAfterFirstEntry
     val underlying = Files.newDirectoryStream(unwrap(dir))
+    openDirectories += 1
     new DirectoryStream[Path] {
-      def close(): Unit = underlying.close()
+      private var closed = false
+      def close(): Unit = if (!closed) {
+        closed = true
+        openDirectories -= 1
+        underlying.close()
+        if (closeFailure != null) throw closeFailure
+      }
       def iterator(): JIterator[Path] = new JIterator[Path] {
         private val it = underlying.iterator()
         private var returned = 0

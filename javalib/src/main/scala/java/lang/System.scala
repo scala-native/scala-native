@@ -286,7 +286,7 @@ object System {
 // Extract mutable fields to custom object allowing to skip allocations of unused features
 private object Streams {
   import FileDescriptor.{err => stderr, in => stdin, out => stdout}
-  var in: InputStream = new FileInputStream(stdin)
+  var in: InputStream = new StdinInputStream(new FileInputStream(stdin))
   var out: PrintStream = new PrintStream(outputStream(stdout))
   var err: PrintStream = new PrintStream(outputStream(stderr))
 
@@ -297,6 +297,27 @@ private object Streams {
         new WindowsConsoleOutputStream(fd.handle, file)
       else file
     } else file
+  }
+}
+
+// Buffered: FileInputStream.read() is a system call per byte. Unlike a plain
+// BufferedInputStream, a read returns what a single read of the descriptor
+// brings instead of waiting for the whole request, as interactive input needs.
+private final class StdinInputStream(in: InputStream)
+    extends BufferedInputStream(in) {
+  override def read(
+      b: Array[scala.Byte],
+      off: scala.Int,
+      len: scala.Int
+  ): scala.Int = synchronized {
+    if (off < 0 || len < 0 || len > b.length - off)
+      throw new IndexOutOfBoundsException
+    val refill = len > 0 && pos >= count
+    if (refill && super.read() < 0) -1
+    else {
+      if (refill) pos -= 1 // read() refilled the buffer; put its byte back
+      super.read(b, off, Math.min(len, count - pos))
+    }
   }
 }
 

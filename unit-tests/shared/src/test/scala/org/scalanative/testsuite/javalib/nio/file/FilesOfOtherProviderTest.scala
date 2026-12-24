@@ -1,6 +1,6 @@
 package org.scalanative.testsuite.javalib.nio.file
 
-import java.io.{IOException, UncheckedIOException}
+import java.io._
 import java.nio.channels.FileChannel
 import java.nio.file._
 import java.nio.file.attribute.{BasicFileAttributes, FileAttribute}
@@ -268,6 +268,76 @@ class FilesOfOtherProviderTest {
       )
     )
     assertFalse(Files.exists(base.resolve("a.txt")))
+  }
+
+  @Test def failedCloseLeavesNoTarget(): Unit = {
+    val source = Files.write(base.resolve("source"), Array[Byte](1))
+    val target = path("/target")
+    provider.closeFailure = new IOException("close")
+    val copies = Seq[() => Any](
+      () => Files.copy(source, target),
+      () => Files.move(source, target),
+      () => Files.copy(new ByteArrayInputStream(Array[Byte](1)), target)
+    )
+    copies.foreach { copy =>
+      assertSame(
+        provider.closeFailure,
+        assertThrows(classOf[IOException], copy())
+      )
+      assertTrue(Files.exists(source))
+      // The JVM may leave it
+      assertEquals(executingInJVM, Files.exists(target))
+      Files.deleteIfExists(target)
+    }
+  }
+
+  @Test def closeFindingAnotherFileKeepsIt(): Unit = {
+    val source = Files.write(base.resolve("source"), Array[Byte](1))
+    provider.closeFailure = new FileAlreadyExistsException("/target")
+    assertThrows(
+      classOf[FileAlreadyExistsException],
+      Files.copy(source, path("/target"))
+    )
+    assertTrue(Files.exists(base.resolve("target")))
+  }
+
+  @Test def failedCloseDoesNotHideTheFailedRead(): Unit = {
+    provider.closeFailure = new IOException("close")
+    val failure = new IOException("read")
+    val in = new InputStream {
+      def read(): Int = throw failure
+    }
+    val thrown =
+      assertThrows(classOf[IOException], Files.copy(in, path("/target")))
+    assertSame(failure, thrown)
+    assertEquals(
+      List(provider.closeFailure),
+      thrown.getSuppressed().toList
+    )
+  }
+
+  @Test def failedCloseDoesNotHideTheFailureOfAVisitor(): Unit = {
+    Files.createDirectories(base.resolve("a/b"))
+    Files.write(base.resolve("a/b/file"), Array[Byte](1))
+    provider.closeFailure = new IOException("close")
+
+    for (stopAt <- Seq("/a", "/a/b", "/a/b/file")) {
+      val failure = new IOException(stopAt)
+      val visitor = new SimpleFileVisitor[Path] {
+        private def on(p: Path): FileVisitResult =
+          if (p.toString == stopAt) throw failure
+          else FileVisitResult.CONTINUE
+        override def preVisitDirectory(p: Path, attrs: BasicFileAttributes) =
+          on(p)
+        override def visitFile(p: Path, attrs: BasicFileAttributes) = on(p)
+      }
+      val thrown = assertThrows(
+        classOf[IOException],
+        Files.walkFileTree(path("/a"), visitor)
+      )
+      assertSame(failure, thrown)
+      assertEquals(stopAt, 0, provider.openDirectories)
+    }
   }
 
   @Test def copyFromOtherProvider(): Unit = {

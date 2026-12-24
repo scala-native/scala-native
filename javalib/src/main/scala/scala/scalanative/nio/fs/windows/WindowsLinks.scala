@@ -11,7 +11,7 @@ import scala.scalanative.windows.FileApiOps._
 import scala.scalanative.windows.HandleApiExt.INVALID_HANDLE_VALUE
 import scala.scalanative.windows._
 
-private[windows] object WindowsLinks {
+private[fs] object WindowsLinks {
 
   def openFlags(options: Array[LinkOption]): DWord =
     if (options.contains(LinkOption.NOFOLLOW_LINKS))
@@ -25,9 +25,12 @@ private[windows] object WindowsLinks {
     val handle = FindFirstFileW(toWindowsPath(path.toString), data)
     val isSymlink = handle != INVALID_HANDLE_VALUE && {
       FindClose(handle)
-      (data.fileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0.toUInt &&
-        data.reserved0 == IO_REPARSE_TAG_SYMLINK
+      isSymbolicLink(data)
     }
     if (isSymlink) path.toRealPath(Array.empty) else path
   }
+
+  def isSymbolicLink(data: Ptr[Win32FindDataW]): Boolean =
+    (data.fileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0.toUInt &&
+      data.reserved0 == IO_REPARSE_TAG_SYMLINK
 }
