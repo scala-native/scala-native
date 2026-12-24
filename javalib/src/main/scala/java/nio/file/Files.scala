@@ -151,6 +151,14 @@ object Files {
     result
   }
 
+  private def requireEmpty(dir: Path): Unit = {
+    val entries = newDirectoryStream(dir)
+    closing(entries) {
+      if (entries.iterator().hasNext())
+        throw new DirectoryNotEmptyException(dir.toString)
+    }
+  }
+
   /* Copy between file systems of two providers: neither of them knows the
    * other, so only what the public API offers can be used.
    */
@@ -271,13 +279,7 @@ object Files {
       // Moved as an empty directory. Like the JVM, refuse a dangling one.
       if (!exists(source, Array.empty))
         throw new AccessDeniedException(source.toString)
-    } else if (attrs.isDirectory()) {
-      val entries = newDirectoryStream(source)
-      closing(entries) {
-        if (entries.iterator().hasNext())
-          throw new DirectoryNotEmptyException(source.toString)
-      }
-    }
+    } else if (attrs.isDirectory()) requireEmpty(source)
     copyAcrossProviders(source, target, copyOptions)
     // Paths of two providers may name the same file, now the moved one
     if (!sameFileKey(source, target, Array(LinkOption.NOFOLLOW_LINKS)))
@@ -670,9 +672,11 @@ object Files {
           newAttrView.setPermissions(attrs.permissions())
         case (attrs: DosFileAttributes, newAttrView: DosFileAttributeView) =>
           newAttrView.setArchive(attrs.isArchive())
-          newAttrView.setHidden(attrs.isHidden())
-          newAttrView.setReadOnly(attrs.isReadOnly())
-          newAttrView.setSystem(attrs.isSystem())
+          if (!attrs.isRegularFile()) { // else kept by windowsCopyFile
+            newAttrView.setHidden(attrs.isHidden())
+            newAttrView.setReadOnly(attrs.isReadOnly())
+            newAttrView.setSystem(attrs.isSystem())
+          }
         case _ => ??? // ignore
       }
       newAttrView.setTimes(
@@ -1611,87 +1615,67 @@ object Files {
         def rename(): CInt =
           if (stdio.rename(sourceCString, targetCString) == 0) 0 else errno
 
-        def onSameDevice(): Boolean = {
-          import scala.scalanative.posix.sys.statOps.statOps
-          val sourceStat, targetStat = alloc[stat.stat]()
-          stat.lstat(sourceCString, sourceStat) == 0 &&
-            stat.lstat(targetCString, targetStat) == 0 &&
-            sourceStat.st_dev == targetStat.st_dev
-        }
-
-        /* rename(2) replaces a directory only with a directory. A system may
-         * report that instead of EXDEV.
-         */
-        var err = rename()
-        if ((err == ENOTDIR || err == EISDIR) &&
-            !atomicMove && replaceExisting) {
-          if (onSameDevice()) {
-            Files.delete(target) // will detect & throw if target is not empty.
-            err = rename()
-          } else if (exists(target, Array(LinkOption.NOFOLLOW_LINKS)))
-            err = EXDEV
-        }
-
-        if (err == EXDEV && !atomicMove)
-          moveAcrossFileSystems(source, target, replaceExisting)
-        else if (err != 0) {
+        def fail(err: CInt): Nothing =
           if (atomicMove && err == EXDEV)
             throw new AtomicMoveNotSupportedException(
               sourceAbs,
               targetAbs,
               "Unable to move file to a different file system"
             )
-          // POSIX rename permits either ENOTEMPTY or EEXIST when the
-          // target is a non-empty directory. glibc returns ENOTEMPTY;
-          // musl returns EEXIST. Normalise EEXIST to ENOTEMPTY so the
-          // JDK-compatible DirectoryNotEmptyException is raised
-          // instead of FileAlreadyExistsException.
-          throw UnixException(
-            target.toString,
-            if (err == EEXIST) ENOTEMPTY else err
-          )
+          else
+            // POSIX rename permits either ENOTEMPTY or EEXIST when the
+            // target is a non-empty directory. glibc returns ENOTEMPTY;
+            // musl returns EEXIST. Normalise EEXIST to ENOTEMPTY so the
+            // JDK-compatible DirectoryNotEmptyException is raised
+            // instead of FileAlreadyExistsException.
+            throw UnixException(
+              target.toString,
+              if (err == EEXIST) ENOTEMPTY else err
+            )
+
+        def renameOrCopy(): Unit = {
+          val err = rename()
+          if (err == EXDEV && !atomicMove) moveByCopy(source, target)
+          else if (err != 0) fail(err)
         }
+
+        // rename(2) replaces a directory only with a directory
+        val err = rename()
+        if (err == EXDEV || err == ENOTDIR || err == EISDIR) {
+          if (!atomicMove && replaceExisting &&
+              exists(target, Array(LinkOption.NOFOLLOW_LINKS)))
+            replacing(target)(renameOrCopy())
+          else if (err == EXDEV) renameOrCopy()
+          else fail(err)
+        } else if (err != 0) fail(err)
       }
     }
 
-  /* Copies the source, then deletes it. An existing target is kept under
-   * another name until the source is gone, and restored after a failure.
+  /* Keeps the target under another name until the body, which creates a new
+   * one, succeeds. Restores it after a failure.
    */
-  private def moveAcrossFileSystems(
-      source: Path,
-      target: Path,
-      replaceExisting: Boolean
-  ): Unit = {
-    val noFollow = Array(LinkOption.NOFOLLOW_LINKS)
-
-    def requireEmpty(dir: Path): Unit = {
-      val entries = newDirectoryStream(dir)
-      closing(entries) {
-        if (entries.iterator().hasNext())
-          throw new DirectoryNotEmptyException(dir.toString)
-      }
+  private def replacing(target: Path)(body: => Unit): Unit = {
+    if (isDirectory(target, Array(LinkOption.NOFOLLOW_LINKS)))
+      requireEmpty(target)
+    val backup = moveAside(target)
+    try body
+    catch {
+      case ex: Throwable => cleanUpAndThrow(ex)(unixRename(backup, target))
     }
+    delete(backup)
+  }
 
-    val replaced = replaceExisting && exists(target, noFollow)
-    if (replaced && isDirectory(target, noFollow)) requireEmpty(target)
-    if (isDirectory(source, noFollow)) {
+  private def moveByCopy(source: Path, target: Path): Unit = {
+    if (isDirectory(source, Array(LinkOption.NOFOLLOW_LINKS))) {
       // Like rename(2) of a directory to another parent
       if (!isWritable(source)) throw new AccessDeniedException(source.toString)
       requireEmpty(source)
     }
-
-    val backup = if (replaced) moveAside(target) else null
-    try {
-      unixCopyForMove(source, target)
-      try deleteIfExists(source): Unit
-      catch {
-        case ex: Throwable => cleanUpAndThrow(ex)(delete(target))
-      }
-    } catch {
-      case ex: Throwable if backup != null =>
-        cleanUpAndThrow(ex)(unixRename(backup, target))
+    unixCopyForMove(source, target)
+    try deleteIfExists(source): Unit
+    catch {
+      case ex: Throwable => cleanUpAndThrow(ex)(delete(target))
     }
-    if (backup != null) delete(backup)
   }
 
   // Renames to an unused name in the same directory
@@ -1721,6 +1705,7 @@ object Files {
       if (stat.lstat(toCString(source.toString), attrs) != 0)
         throw UnixException(source.toString, errno)
       val mode = attrs.st_mode
+      val isDir = stat.S_ISDIR(mode) != 0
 
       def check(result: CInt): Unit =
         if (result != 0) throw UnixException(target.toString, errno)
@@ -1728,14 +1713,9 @@ object Files {
       def copyAttributes(fd: CInt): Unit = {
         // Only a privileged user can keep a foreign owner
         val ownerKept = unistd.fchown(fd, attrs.st_uid, attrs.st_gid) == 0
-        val setIdBits = stat.S_ISUID | stat.S_ISGID
-        val permissions = mode & 0xfff.toUInt // 07777
-        check(
-          stat.fchmod(
-            fd,
-            if (ownerKept) permissions else permissions & ~setIdBits
-          )
-        )
+        // 07777, or 01777 without the set-user-ID and set-group-ID bits
+        val modeMask = if (ownerKept) 0xfff.toUInt else 0x3ff.toUInt
+        check(stat.fchmod(fd, mode & modeMask))
         val times = alloc[time.timespec](2)
         times(0) = attrs.st_atim
         times(1) = attrs.st_mtim
@@ -1745,10 +1725,10 @@ object Files {
       if (stat.S_ISLNK(mode) != 0) {
         createSymbolicLink(target, readSymbolicLink(source), Array.empty)
         unistd.lchown(cTarget, attrs.st_uid, attrs.st_gid): Unit
-      } else if (stat.S_ISDIR(mode) != 0 || stat.S_ISFIFO(mode) != 0) {
+      } else if (isDir || stat.S_ISFIFO(mode) != 0) {
         val ownerOnly = 0x1c0.toUInt // 0700
         check(
-          if (stat.S_ISDIR(mode) != 0) stat.mkdir(cTarget, ownerOnly)
+          if (isDir) stat.mkdir(cTarget, ownerOnly)
           else stat.mkfifo(cTarget, ownerOnly)
         )
         try {
@@ -1756,7 +1736,7 @@ object Files {
             cTarget,
             fcntl.O_RDONLY | fcntl.O_NOFOLLOW | fcntl.O_NONBLOCK
           )
-          if (fd == -1) check(fd)
+          if (fd == -1) throw UnixException(target.toString, errno)
           try copyAttributes(fd)
           finally unistd.close(fd)
         } catch {

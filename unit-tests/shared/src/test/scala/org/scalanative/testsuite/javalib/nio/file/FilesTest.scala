@@ -2637,6 +2637,30 @@ class FilesTest {
     }
   }
 
+  @Test def filesMoveFailingToReplaceKeepsTarget(): Unit = {
+    assumeFalse("POSIX permissions", isWindows)
+    withTemporaryDirectory { dirFile =>
+      val dir = dirFile.toPath()
+      val source = Files.createDirectory(dir.resolve("source"))
+      val target = Files.createDirectory(dir.resolve("d")).resolve("target")
+      Files.write(target, Array[Byte](2))
+      // A directory which can't be written can't get another parent
+      Files.setPosixFilePermissions(
+        source,
+        PosixFilePermissions.fromString("r-xr-xr-x")
+      )
+      assumeFalse("permissions are ignored", Files.isWritable(source))
+      assertThrows(
+        classOf[AccessDeniedException],
+        Files.move(source, target, REPLACE_EXISTING)
+      )
+      assertTrue(Files.exists(source))
+      // The JVM deletes the target first
+      if (!Platform.executingInJVM)
+        assertArrayEquals(Array[Byte](2), Files.readAllBytes(target))
+    }
+  }
+
   @Test def filesMoveAtomicallyMovesFiles(): Unit = {
     withTemporaryDirectory { dirFile =>
       val dir = dirFile.toPath()

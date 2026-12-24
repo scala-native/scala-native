@@ -54,7 +54,8 @@ class FilesCopyWindowsAttributesTest {
     path
   }
 
-  private val replaceOptions: Seq[(Option[Boolean], Array[CopyOption])] =
+  // The existing target, Some(isDirectory), and the options
+  private val copyCases: Seq[(Option[Boolean], Array[CopyOption])] =
     Seq(
       None -> Array[CopyOption](),
       None -> Array[CopyOption](COPY_ATTRIBUTES),
@@ -67,7 +68,7 @@ class FilesCopyWindowsAttributesTest {
 
   private def forAllCopies(sourceIsDirectory: Boolean)(
       check: (Path, Array[CopyOption]) => Unit
-  ): Unit = replaceOptions.foreach {
+  ): Unit = copyCases.foreach {
     case (targetIsDirectory, options) =>
       withTempDir { dir =>
         val source = createEntry(dir.resolve("source"), sourceIsDirectory)
