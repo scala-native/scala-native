@@ -34,7 +34,7 @@ testDlopen := {
     case f: File                   => f
     case ref: xsbti.VirtualFileRef => conv.toPath(ref).toFile
   }
-  val host = target.value / (if (isWindows) "dlopen.exe" else "dlopen.out")
+  val host = target.value / "dlopen.exe"
   val main = baseDirectory.value / "src" / "main" / "c" / "main.c"
   val compile =
     Seq(Discover.clang().toString, main.getPath, "-o", host.getPath) ++
