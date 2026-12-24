@@ -206,7 +206,7 @@ class ThrowToHandlerTest extends OptimizerSpec {
           id
       }: @unchecked
       val uses = cas.collect {
-        case nir.Inst.Let(_, nir.Op.Store(_, ptr, value, order), _)
+        case nir.Inst.Let(_, nir.Op.Store(_, ptr, value, order, _), _)
             if local(ptr).contains(slot) =>
           if (order.isEmpty && value == nir.Val.Null) "zero"
           else if (order.nonEmpty && local(value).contains(taken)) "expected"

@@ -39,6 +39,9 @@ object Show {
   def apply(v: nir.MemoryOrder): String = {
     val b = newBuilder; b.onMemoryOrder(v); b.toString
   }
+  def apply(v: nir.MemoryAccess): String = {
+    val b = newBuilder; b.onMemoryAccess(v); b.toString
+  }
 
   type DefnString = (Global, String)
 
@@ -235,7 +238,7 @@ object Show {
         str("(")
         rep(args, sep = ", ")(onVal)
         str(")")
-      case Op.Load(ty, ptr, memoryOrder) =>
+      case Op.Load(ty, ptr, memoryOrder, access) =>
         val isAtomic = memoryOrder.isDefined
         if (isAtomic) str("atomic ")
         str("load[")
@@ -246,7 +249,8 @@ object Show {
           str(" ")
           onMemoryOrder(_)
         }
-      case Op.Store(ty, ptr, value, memoryOrder) =>
+        onAccess(access)
+      case Op.Store(ty, ptr, value, memoryOrder, access) =>
         val isAtomic = memoryOrder.isDefined
         if (isAtomic) str("atomic ")
         str("store[")
@@ -259,6 +263,7 @@ object Show {
           str(" ")
           onMemoryOrder(_)
         }
+        onAccess(access)
       case Op.Elem(ty, ptr, indexes) =>
         str("elem[")
         onType(ty)
@@ -498,6 +503,16 @@ object Show {
       case Conv.Ptrtoint  => str("ptrtoint")
       case Conv.Inttoptr  => str("inttoptr")
       case Conv.Bitcast   => str("bitcast")
+    }
+
+    private def onAccess(v: MemoryAccess): Unit =
+      if (v != MemoryAccess.Raw) { str(" "); onMemoryAccess(v) }
+
+    def onMemoryAccess(v: MemoryAccess): Unit = v match {
+      case MemoryAccess.Raw          => str("raw")
+      case MemoryAccess.Field        => str("field")
+      case MemoryAccess.ArrayElement => str("arrayelem")
+      case MemoryAccess.ArrayLength  => str("arraylength")
     }
 
     def onMemoryOrder(v: MemoryOrder): Unit = v match {

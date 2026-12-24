@@ -273,11 +273,11 @@ private[interflow] trait Eval { self: Interflow =>
           case _ =>
             result
         }
-      case op @ nir.Op.Load(ty, ptr, _) =>
+      case op @ nir.Op.Load(ty, ptr, _, _) =>
         emit(
           op.copy(ptr = materialize(eval(ptr)))
         )
-      case op @ nir.Op.Store(ty, ptr, value, _) =>
+      case op @ nir.Op.Store(ty, ptr, value, _, _) =>
         emit(
           op.copy(
             ptr = materialize(eval(ptr)),

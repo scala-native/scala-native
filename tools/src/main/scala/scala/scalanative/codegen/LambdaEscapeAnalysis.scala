@@ -412,7 +412,7 @@ private[codegen] object LambdaEscapeAnalysis {
             case nir.Op.Fieldstore(_, _, _, value) => escapeIfUses(value)
             case nir.Op.Arraystore(_, _, _, value) => escapeIfUses(value)
             case nir.Op.Varstore(_, value)         => escapeIfUses(value)
-            case nir.Op.Store(_, _, value, _)      => escapeIfUses(value)
+            case nir.Op.Store(_, _, value, _, _)   => escapeIfUses(value)
             case _                                 => escape()
           }
         case nir.Inst.Ret(v) =>

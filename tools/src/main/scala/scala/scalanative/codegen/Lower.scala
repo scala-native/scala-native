@@ -981,12 +981,12 @@ private[scalanative] object Lower {
       op match {
         // Convert synchronized load(bool) into load(byte)
         // LLVM is not providing synchronization on booleans
-        case nir.Op.Load(nir.Type.Bool, ptr, memoryOrder @ Some(_)) =>
+        case nir.Op.Load(nir.Type.Bool, ptr, memoryOrder @ Some(_), access) =>
           val valueAsByte = fresh()
           genLoadOp(
             buf,
             valueAsByte,
-            nir.Op.Load(nir.Type.Byte, ptr, memoryOrder)
+            nir.Op.Load(nir.Type.Byte, ptr, memoryOrder, access)
           )
           genConvOp(
             buf,
@@ -998,10 +998,10 @@ private[scalanative] object Lower {
             )
           )
 
-        case nir.Op.Load(ty, ptr, memoryOrder) =>
+        case nir.Op.Load(ty, ptr, memoryOrder, access) =>
           buf.let(
             n,
-            nir.Op.Load(ty, genVal(buf, ptr), memoryOrder),
+            nir.Op.Load(ty, genVal(buf, ptr), memoryOrder, access),
             unwind
           )
       }
@@ -1015,7 +1015,7 @@ private[scalanative] object Lower {
       op match {
         // Convert synchronized store(bool) into store(byte)
         // LLVM is not providing synchronization on booleans
-        case nir.Op.Store(nir.Type.Bool, ptr, value, memoryOrder @ Some(_)) =>
+        case nir.Op.Store(nir.Type.Bool, ptr, value, memoryOrder @ Some(_), access) =>
           val valueAsByte = fresh()
           genConvOp(
             buf,
@@ -1029,14 +1029,15 @@ private[scalanative] object Lower {
               nir.Type.Byte,
               ptr,
               nir.Val.Local(valueAsByte, nir.Type.Byte),
-              memoryOrder
+              memoryOrder,
+              access
             )
           )
 
-        case nir.Op.Store(ty, ptr, value, memoryOrder) =>
+        case nir.Op.Store(ty, ptr, value, memoryOrder, access) =>
           buf.let(
             n,
-            nir.Op.Store(ty, genVal(buf, ptr), genVal(buf, value), memoryOrder),
+            nir.Op.Store(ty, genVal(buf, ptr), genVal(buf, value), memoryOrder, access),
             unwind
           )
       }
