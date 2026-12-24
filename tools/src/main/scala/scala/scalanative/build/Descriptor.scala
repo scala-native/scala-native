@@ -17,7 +17,12 @@ private[build] final case class Descriptor(
     cOptions: Seq[String],
     cppOptions: Seq[String],
     perFileOptions: Seq[PerFileOptions]
-)
+) {
+
+  /** Whether this describes the Scala Native library `project`. */
+  def isScalaNative(project: String): Boolean =
+    organization.contains("org.scala-native") && name.contains(project)
+}
 
 private[build] object Descriptor {
 

@@ -2,8 +2,7 @@ package scala.scalanative
 package build
 
 import java.io.File
-import java.nio.charset.StandardCharsets
-import java.nio.file.{Files, Path, StandardCopyOption}
+import java.nio.file.{Files, Path}
 import java.util.Arrays
 import java.util.regex._
 
@@ -48,9 +47,16 @@ private[scalanative] object NativeLib {
       nativeLib: NativeLib
   )(implicit ec: ExecutionContext): Future[Seq[Path]] = {
     val destPath = unpackNativeCode(nativeLib)
-    val paths = findNativePaths(destPath)
     val nativeCodePath = destPath.resolve(nativeCodeDir)
     val descriptor = loadDescriptor(nativeCodePath)
+    val excluded = excludedDirs(config, descriptor)
+    val paths = findNativePaths(destPath).filter { path =>
+      val relative = nativeCodePath
+        .relativize(path)
+        .toString
+        .replace(File.separatorChar, '/')
+      !excluded.exists(relative.startsWith(_))
+    }
     val projConfig =
       configureNativeLibrary(config, analysis, nativeCodePath, descriptor)
     val perFileOptions = descriptor.toSeq.flatMap(_.perFileOptions)
@@ -62,85 +68,28 @@ private[scalanative] object NativeLib {
     val configHash =
       (projConfig.compilerConfig, perFileOptions.map(_.rule)).##.toString()
     val configHashPath = destPath.resolve(compileConfigHashFile)
-    /* The hash file lists, after the hash, the sources skipped as empty with
-     * that config, so that they are not read again until it changes.
-     */
-    val stored = IO.readFully(configHashPath).toList.flatMap(_.split('\n'))
-    val configChanged = stored.headOption.forall(_.trim() != configHash)
-    val knownEmpty = if (configChanged) Set.empty[String] else stored.tail.toSet
+    val configChanged =
+      IO.readFully(configHashPath).forall(_.trim() != configHash)
     /* The objects are about to be overwritten with another config, so the
      * stored hash must not authorize reusing them if this compilation fails.
      * The new hash is written only once every object has been compiled.
      */
     if (configChanged) Files.deleteIfExists(configHashPath)
-    def relative(path: Path) =
-      nativeCodePath.relativize(path).toString.replace(File.separatorChar, '/')
     /* Wait for every compilation, even after one has failed, so that no
      * object is still being written once the result is reported.
      */
     val compilations = paths.map { path =>
       val fileOptions =
         PerFileOptions.optionsFor(perFileOptions, nativeCodePath, path)
-      val objectPath = LLVM.objectPath(path)
-      def compile() = LLVM
+      LLVM
         .compile(projConfig, analysis, path, configChanged, fileOptions)
-        .map(Some(_))
-      val compilation =
-        if (knownEmpty(relative(path))) Future.successful(None)
-        else if (!LLVM.needsCompiling(path, objectPath, configChanged))
-          compile()
-        else
-          Future(isEmptySource(projConfig, analysis, path, fileOptions))
-            .flatMap { empty =>
-              if (!empty) compile()
-              else {
-                /* An object left by another config must not be linked, nor
-                 * the output that it may have been linked into be reused.
-                 * After a config change, as when the sources were replaced,
-                 * that output may remain without the object.
-                 */
-                if (Files.deleteIfExists(objectPath) || configChanged)
-                  Files.deleteIfExists(config.buildPath)
-                config.logger.debug(s"Skipping $path: empty once preprocessed")
-                Future.successful(None)
-              }
-            }
-      compilation.map(path -> _).transform(Success(_))
+        .transform(Success(_))
     }
     Future.sequence(compilations).map { results =>
-      val compiled = results.map(_.get)
-      if (configChanged) {
-        val empty = compiled.collect { case (path, None) => relative(path) }
-        // Written whole or not at all: a truncated list would skip sources
-        val written =
-          configHashPath.resolveSibling(compileConfigHashFile + ".tmp")
-        IO.write(written, (configHash +: empty).mkString("\n"))
-        Files.move(
-          written,
-          configHashPath,
-          StandardCopyOption.REPLACE_EXISTING,
-          StandardCopyOption.ATOMIC_MOVE
-        )
-      }
-      compiled.flatMap(_._2)
+      val objects = results.map(_.get)
+      if (configChanged) IO.write(configHashPath, configHash)
+      objects
     }
-  }
-
-  /** Whether the preprocessor reduces `path` to nothing, see [[SourceGuard]].
-   */
-  private def isEmptySource(
-      config: Config,
-      analysis: ReachabilityAnalysis.Result,
-      path: Path,
-      fileOptions: Seq[String]
-  ): Boolean = {
-    val options =
-      LLVM.compileFlags(path.abs, fileOptions)(config, analysis)
-    val source =
-      new String(Files.readAllBytes(path), StandardCharsets.ISO_8859_1)
-    SourceGuard
-      .macroStates(options, config.targetsWindows)
-      .exists(SourceGuard.isEmpty(source, _))
   }
 
   /** Update the project configuration if a project `Descriptor` is present.
@@ -199,6 +148,35 @@ private[scalanative] object NativeLib {
       .andThen(withProjectDescriptor)
       .apply(initialConfig)
   }
+
+  /** The directories of Scala Native's own libraries that hold no code for the
+   *  target and GC of `config`: each of their sources is wrapped in a guard
+   *  such as `#if defined(SCALANATIVE_GC_COMMIX)` or `#if defined(_WIN32)`, so
+   *  they would compile to empty objects.
+   */
+  private def excludedDirs(
+      config: Config,
+      descriptor: Option[Descriptor]
+  ): Seq[String] = descriptor match {
+    case Some(desc) if desc.isScalaNative("windowslib") =>
+      if (config.targetsWindows) Nil else Seq("")
+    case Some(desc) if desc.gcProject =>
+      val all = gcDirs.values.flatten.toSet
+      val used = gcDirs.getOrElse(config.compilerConfig.gc, all)
+      val otherGCs = all.diff(used).toSeq.sorted
+      otherGCs.map(dir => s"gc/$dir/") ++
+        (if (config.targetsWindows) Nil else Seq("platform/windows/"))
+    case _ => Nil
+  }
+
+  /** The directories under `gc/` with the code of each GC. */
+  private val gcDirs: Map[GC, Set[String]] = Map(
+    GC.none -> Set("none"),
+    GC.boehm -> Set("boehm"),
+    GC.immix -> Set("immix", "immix_commix"),
+    GC.commix -> Set("commix", "immix_commix"),
+    GC.experimental -> Set("experimental")
+  )
 
   private def loadDescriptor(nativeCodePath: Path): Option[Descriptor] =
     findDescriptor(nativeCodePath).map { filepath =>
