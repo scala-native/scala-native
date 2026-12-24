@@ -202,7 +202,7 @@ class Thread private[lang] (
       // Frames of its constructors may be on top
       new Throwable()
         .getStackTrace()
-        .dropWhile(_.getClassName() == "java.lang.Throwable")
+        .dropWhile(_.getClassName == "java.lang.Throwable")
 
   def getState(): State = threadState()
   private[lang] def threadState(): State = {
