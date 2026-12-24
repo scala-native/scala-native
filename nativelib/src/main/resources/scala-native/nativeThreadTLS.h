@@ -43,6 +43,8 @@ typedef struct ThreadInfo {
     /* The guard of stackGuardLow is a Linux guard region (MADV_GUARD_INSTALL),
      * not a protection: closing it discards the pages it covers. */
     bool stackGuardAdvised;
+    /* An open guard region is closed again but for its last page. */
+    bool stackGuardLastPageOpen;
 #ifdef _WIN32
     /* Page armed below a pending stack overflow, see stackOverflowGuards.c. */
     void *lastResortGuard;

@@ -198,6 +198,8 @@ struct Coroutine {
     bool pendingOverflow;
     // ThreadInfo.stackGuardOpen while this stack does not run.
     bool guardOpen;
+    // ThreadInfo.stackGuardLastPageOpen while this stack does not run.
+    bool guardLastPageOpen;
 #ifdef _WIN32
     TebStack teb;
     // ThreadInfo.lastResortGuard while this stack does not run.
@@ -488,9 +490,22 @@ static Coroutine *mapCoroutine(void) {
     return coroutine;
 }
 
+static bool releasePages(Coroutine *coroutine);
+
 static void unmapCoroutine(Coroutine *coroutine) {
-    releaseSlot(coroutine->slot);
-    munmap(coroutine->mapping, STACK_SIZE + resolvePageSize());
+    StackSlot *slot = coroutine->slot;
+    if (munmap(coroutine->mapping, STACK_SIZE + resolvePageSize()) == 0) {
+        releaseSlot(slot);
+        return;
+    }
+    // A stack inside a mapping shared with its neighbours cannot be unmapped
+    // at the limit of mappings: kept for reuse, above the pool's capacity.
+    releasePages(coroutine);
+    lock(&sharedPoolLock);
+    coroutine->returnTo = sharedPool;
+    sharedPool = coroutine;
+    sharedPoolSize++;
+    unlock(&sharedPoolLock);
 }
 
 // Advises the system about the memory of a free stack, except the page of
@@ -609,6 +624,7 @@ static void destroy(ThreadState *thread, Coroutine *coroutine) {
             guardLow, (size_t)(guardEnd - guardLow),
             coroutine->bounds.guardAdvised, true);
         coroutine->guardOpen = false;
+        coroutine->guardLastPageOpen = false;
     }
 #endif
     coroutine->pendingOverflow = false;
@@ -1131,9 +1147,9 @@ static void *scanTop(Coroutine *coroutine) {
     void *low = coroutine->bounds.guardLow;
     if (isInRange(sp, low, coroutine->bounds.bottom))
         return sp;
-    return coroutine->guardOpen ? low
-                                : (void *)((char *)coroutine->bounds.guardPage +
-                                           resolvePageSize());
+    if (!coroutine->guardOpen)
+        return (char *)coroutine->bounds.guardPage + resolvePageSize();
+    return coroutine->guardLastPageOpen ? coroutine->bounds.guardPage : low;
 #endif
 }
 
@@ -1160,6 +1176,7 @@ static ThreadState *arrive(Coroutine *self) {
     scalanative_StackOverflowGuards_setPending(thread->info,
                                                self->pendingOverflow);
     scalanative_StackOverflowGuards_setGuardOpen(thread->info, self->guardOpen);
+    thread->info->stackGuardLastPageOpen = self->guardLastPageOpen;
 #ifdef _WIN32
     thread->info->lastResortGuard = self->lastResortGuard;
 #endif
@@ -1184,6 +1201,7 @@ switchTo(ThreadState *thread, Coroutine *self, Coroutine *target) {
         captureBounds(thread, self);
     self->pendingOverflow = thread->info->pendingStackOverflowException;
     self->guardOpen = thread->info->stackGuardOpen;
+    self->guardLastPageOpen = thread->info->stackGuardLastPageOpen;
     target->from = self;
 #ifdef _WIN32
     self->lastResortGuard = thread->info->lastResortGuard;

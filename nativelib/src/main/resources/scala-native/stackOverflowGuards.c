@@ -184,6 +184,8 @@ int scalanative_StackOverflowGuards_installRegion(void *low, size_t size) {
         if (errno == EINVAL)
             atomic_store_explicit(&guardRegionsRefused, true,
                                   memory_order_relaxed);
+        else // protection does not open what was installed before it failed
+            madvise(low, size, MADV_GUARD_REMOVE);
     }
 #endif
     return mprotect(low, size, PROT_NONE) == 0 ? 0 : -1;
@@ -216,27 +218,44 @@ static bool inStackGuard(ThreadInfo *info, void *addr) {
             isInRange(addr, info->stackGuardLow, info->stackGuardPage));
 }
 
-static void protectStackGuardPage() {
-    if (currentThreadInfo.stackGuardAdvised) {
-        // Closing a guard region discards what it holds: wait until the frames
-        // of this call are clear of it, a later check closes it then.
-        volatile char here;
-        char *guardEnd =
-            (char *)currentThreadInfo.stackGuardPage + resolvePageSize();
-        if ((char *)&here - resolvePageSize() < guardEnd)
-            return;
-    }
-    // Cleared first: next to the guard the frames of this call are inside it.
-    // They fault as soon as it is closed, and the handler opens it again.
-    scalanative_StackOverflowGuards_setGuardOpen(&currentThreadInfo, false);
+static void closeStackGuard(void *low, size_t size) {
     if (scalanative_StackOverflowGuards_protectRegion(
-            stackGuardStart(), stackGuardLength(),
-            currentThreadInfo.stackGuardAdvised, true) == -1) {
+            low, size, currentThreadInfo.stackGuardAdvised, true) == -1) {
         perror(SN_FATAL_ERROR_MSG("StackOverflowHandler guard "
                                   "protection failed"));
         // _exit rather than exit: reachable from the signal handler.
         _exit(EXIT_FAILURE);
     }
+}
+
+static void protectStackGuardPage() {
+    if (currentThreadInfo.stackGuardAdvised) {
+        // Closing a guard region discards what it holds. A later check closes
+        // what is left open here.
+        volatile char here;
+        size_t page = resolvePageSize();
+        char *guardPage = currentThreadInfo.stackGuardPage;
+        char *guardEnd = guardPage + page;
+        // Elsewhere, as on the heap fragment of a multi-shot continuation,
+        // frames of this stack may still be inside the guard.
+        if (!isInRange((void *)&here, guardEnd, currentThreadInfo.stackBottom))
+            return;
+        if ((char *)&here - page < guardEnd) {
+            // The frames of this call can reach into the last page: close the
+            // rest, which is enough to detect the next overflow.
+            char *low = stackGuardStart();
+            if (!currentThreadInfo.stackGuardLastPageOpen && low < guardPage) {
+                closeStackGuard(low, (size_t)(guardPage - low));
+                currentThreadInfo.stackGuardLastPageOpen = true;
+            }
+            return;
+        }
+        currentThreadInfo.stackGuardLastPageOpen = false;
+    }
+    // Cleared first: next to the guard the frames of this call are inside it.
+    // They fault as soon as it is closed, and the handler opens it again.
+    scalanative_StackOverflowGuards_setGuardOpen(&currentThreadInfo, false);
+    closeStackGuard(stackGuardStart(), stackGuardLength());
 }
 static void unprotectStackGuardPage() {
     if (currentThreadInfo.stackGuardPage == NULL)
@@ -249,6 +268,7 @@ static void unprotectStackGuardPage() {
         // _exit rather than exit: reachable from the signal handler.
         _exit(EXIT_FAILURE);
     }
+    currentThreadInfo.stackGuardLastPageOpen = false;
     scalanative_StackOverflowGuards_setGuardOpen(&currentThreadInfo, true);
 }
 
