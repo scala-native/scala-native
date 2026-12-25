@@ -219,7 +219,8 @@ package object unsafe extends unsafe.UnsafePackageCompat {
 
     val size = buf.limit() - off
     val cstr = z.alloc(size + charSize)
-    ffi.memcpy(cstr, buf.array().at(off), size.toUSize)
+    if (size > 0)
+      ffi.memcpy(cstr, buf.array().at(off), size.toUSize): Unit
 
     // Set null termination bytes (z.alloc does not initialize memory)
     val cstrEndRaw = elemRawPtr(cstr.rawptr, size)

@@ -15,12 +15,10 @@ import org.scalanative.testsuite.utils.Platform
 import scala.scalanative.junit.utils.CollectionConverters._
 
 class AclFileAttributeViewTest {
+  import RestrictedFiles._
 
   @Before def onlyWindows(): Unit =
     assumeTrue("ACL views are tested only on Windows", Platform.isWindows)
-
-  private def lookupService =
-    FileSystems.getDefault().getUserPrincipalLookupService()
 
   private def withTempFile[T](fn: Path => T): T = {
     val file = Files.createTempFile("acl-view", ".txt")
@@ -29,9 +27,6 @@ class AclFileAttributeViewTest {
       fn(file)
     } finally Files.deleteIfExists(file)
   }
-
-  private def aclView(path: Path, options: LinkOption*) =
-    Files.getFileAttributeView(path, classOf[AclFileAttributeView], options: _*)
 
   private def entries(path: Path): Seq[AclEntry] =
     aclView(path).getAcl().toScalaSeq
@@ -46,10 +41,6 @@ class AclFileAttributeViewTest {
       }
     )
   }
-
-  // Elevated processes create files owned by BUILTIN\Administrators, a group.
-  private def currentUser =
-    lookupService.lookupPrincipalByName(System.getProperty("user.name"))
 
   @Test def accountNamesIncludeDomain(): Unit = withTempFile { file =>
     val owner = Files.getOwner(file)
@@ -139,6 +130,76 @@ class AclFileAttributeViewTest {
     view.setAcl(acl)
     try assertEquals(ju.Collections.singletonList(allow), view.getAcl())
     finally view.setAcl(original)
+  }
+
+  @Test def noFollowLinksNeedsOnlyAclPermissions(): Unit = withTempTree {
+    (file, _) =>
+      val view = aclView(file, LinkOption.NOFOLLOW_LINKS)
+      val owner = Files.getOwner(file)
+      val acl = allow(AclEntryPermission.READ_ACL)
+
+      def check(): Unit = {
+        view.setAcl(acl)
+        assertEquals(acl, view.getAcl())
+        assertEquals(owner, view.getOwner())
+      }
+
+      check()
+      assertEquals(acl, aclView(file).getAcl())
+      denyListing(file.getParent())
+      check()
+      view.setAcl(
+        allow(AclEntryPermission.READ_ACL, AclEntryPermission.WRITE_OWNER)
+      )
+      view.setOwner(currentUser)
+  }
+
+  @Test def followLinksNeedsReadAttributes(): Unit = withTempTree { (file, _) =>
+    denyListing(file.getParent())
+    val view = aclView(file)
+    val acl = allow(AclEntryPermission.READ_ACL)
+    aclView(file, LinkOption.NOFOLLOW_LINKS).setAcl(acl)
+
+    assertThrows(classOf[AccessDeniedException], view.getAcl())
+    assertThrows(classOf[AccessDeniedException], view.setAcl(acl))
+    assertThrows(classOf[AccessDeniedException], view.getOwner())
+  }
+
+  @Test def symbolicLinkToRestrictedFile(): Unit = withTempLink {
+    (file, link) =>
+      val view = aclView(link)
+      val targetView = aclView(file, LinkOption.NOFOLLOW_LINKS)
+
+      val denied = allow(AclEntryPermission.READ_ACL)
+      targetView.setAcl(denied)
+      for (hidden <- Seq(false, true)) {
+        if (hidden) denyListing(file.getParent())
+        val ex = assertThrows(classOf[AccessDeniedException], view.getAcl())
+        assertEquals(link.toString(), ex.getFile())
+        assertThrows(classOf[AccessDeniedException], view.setAcl(denied))
+        assertThrows(classOf[AccessDeniedException], Files.getOwner(link))
+        assertNotEquals(
+          denied,
+          aclView(link, LinkOption.NOFOLLOW_LINKS).getAcl()
+        )
+      }
+
+      val readable = allow(
+        AclEntryPermission.READ_ACL,
+        AclEntryPermission.READ_ATTRIBUTES,
+        AclEntryPermission.SYNCHRONIZE
+      )
+      targetView.setAcl(readable)
+      assertEquals(readable, view.getAcl())
+  }
+
+  @Test def followsSymbolicLinkInUnlistableDirectory(): Unit = withTempLink {
+    (file, link) =>
+      restrict(link, everything: _*)
+      val acl = allow(allExcept(AclEntryPermission.EXECUTE): _*)
+      aclView(file).setAcl(acl)
+      denyListing(link.getParent())
+      assertEquals(acl, aclView(link).getAcl())
   }
 
   @Test def setAclRejectsForeignPrincipal(): Unit = withTempFile { file =>

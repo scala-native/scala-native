@@ -113,6 +113,22 @@ object Main {
       missing.isEmpty,
       s"Expected methods missing: ${missing.mkString(", ")}$trace"
     )
+    // Frames are positioned at the declaration of their method
+    Option(System.getenv("METHOD_LINES")).foreach { lines =>
+      val declaredAt = lines
+        .split(',')
+        .map(_.split('='))
+        .map { case Array(name, line) => name -> line.toInt }
+        .toMap
+      val mispositioned = ourMethods.filterNot { e =>
+        e.getFileName != null && e.getFileName.endsWith("Main.scala") &&
+        declaredAt.get(e.getMethodName).forall(_ == e.getLineNumber)
+      }
+      assert(
+        mispositioned.isEmpty,
+        s"Wrong file or line in: ${mispositioned.mkString(", ")}, expected $declaredAt"
+      )
+    }
     // The C entry point is <none>.main
     assert(names.contains("<none>.main"), s"Expected C entry point main:$trace")
   }

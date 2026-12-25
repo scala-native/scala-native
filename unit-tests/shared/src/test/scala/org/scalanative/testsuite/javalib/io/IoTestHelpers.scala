@@ -5,6 +5,8 @@ import java.nio.file.Path
 
 import org.junit.Assume.assumeTrue
 
+import org.scalanative.testsuite.utils.Platform
+
 import scala.scalanative.junit.utils.AssumesHelper.assumeSupportsSubprocesses
 
 /* Note on Technical Debt:
@@ -71,6 +73,13 @@ object IoTestHelpers {
       )
     }
   }
+
+  /** Skips the test when the account may not create symbolic links. */
+  def assumeSymbolicLinks(): Unit =
+    assumeTrue(
+      "Symbolic links require admin privileges or Developer Mode on Windows",
+      Platform.canCreateSymbolicLinks
+    )
 
   /** Windows only. Unlike symbolic links, junctions need no privileges. */
   def createJunction(link: Path, target: Path): Unit = {

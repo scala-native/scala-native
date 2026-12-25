@@ -10,13 +10,11 @@ import org.junit.Assume._
 import org.junit.{Before, Test}
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
-import org.scalanative.testsuite.utils.Platform.{
-  canCreateSymbolicLinks, isWindows
-}
+import org.scalanative.testsuite.utils.Platform.isWindows
 
 import scala.scalanative.junit.utils.AssumesHelper.assumeSupportsSubprocesses
 
-import IoTestHelpers.withTemporaryDirectory
+import IoTestHelpers.{assumeSymbolicLinks, withTemporaryDirectory}
 
 /* On Windows the setters only switch the DOS read-only attribute of regular
  * files, they never change the ACL.
@@ -85,6 +83,26 @@ class FileSetPermissionsOnWindowsTest {
       for (_ <- 1 to 2) {
         assertTrue(file.setReadOnly())
         check(file, readOnly = true, canWrite = false)
+      }
+    }
+
+  @Test def otherAttributesArePreserved(): Unit =
+    for {
+      hidden <- booleans
+      archive <- booleans
+    } withFile(directory = false) { file =>
+      val view = dosView(file)
+      view.setHidden(hidden)
+      view.setArchive(archive)
+      val time = 1000000000000L
+      assertTrue(file.setLastModified(time))
+      for (readOnly <- booleans) {
+        assertTrue(file.setWritable(!readOnly))
+        check(file, readOnly, canWrite = !readOnly)
+        val attributes = dosView(file).readAttributes()
+        assertEquals("hidden", hidden, attributes.isHidden())
+        assertEquals("archive", archive, attributes.isArchive())
+        assertEquals("lastModified", time, file.lastModified())
       }
     }
 
@@ -253,7 +271,7 @@ class FileSetPermissionsOnWindowsTest {
   }
 
   @Test def symbolicLinkStandsForItsTarget(): Unit = {
-    assumeTrue("Cannot create symbolic links", canCreateSymbolicLinks)
+    assumeSymbolicLinks()
     assumeSupportsSubprocesses()
     withTemporaryDirectory { dir =>
       import AclEntryPermission._

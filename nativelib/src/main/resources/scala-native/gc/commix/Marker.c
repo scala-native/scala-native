@@ -544,6 +544,7 @@ void Marker_MarkUntilDone(Heap *heap, Stats *stats) {
             thread_yield();
         }
     }
+    assert(Marker_IsMarkDone(heap));
 }
 
 NO_SANITIZE void Marker_markProgramStack(MutatorThread *thread, Heap *heap,
@@ -653,8 +654,10 @@ void Marker_MarkRoots(Heap *heap, Stats *stats) {
 }
 
 bool Marker_IsMarkDone(Heap *heap) {
-    uint32_t emptySize = GreyList_Size(&heap->mark.empty);
+    // Marking only moves packets from empty to foundWeakRefs. Read in the other
+    // order, a packet moved in between would be counted twice.
     uint32_t weakRefSize = GreyList_Size(&heap->mark.foundWeakRefs);
+    uint32_t emptySize = GreyList_Size(&heap->mark.empty);
     uint32_t size = emptySize + weakRefSize;
     return size == heap->mark.total;
 }
