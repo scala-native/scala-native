@@ -52,11 +52,12 @@ class ManagementFactoryTest {
     try {
       assertTrue(running.await(10, TimeUnit.SECONDS))
       val bean = ManagementFactory.getThreadMXBean
-      val listed = bean
-        .getThreadInfo(bean.getAllThreadIds())
-        .filter(_ != null)
-        .map(_.getThreadName())
-      assertEquals(names, listed.filter(names.contains(_)).sorted.toSeq)
+      val ids = bean.getAllThreadIds()
+      // null for threads that ended
+      val listed = ids.zip(bean.getThreadInfo(ids)).filter(_._2 != null)
+      listed.foreach { case (id, info) => assertEquals(id, info.getThreadId()) }
+      val listedNames = listed.map(_._2.getThreadName())
+      assertEquals(names, listedNames.filter(names.contains(_)).sorted.toSeq)
     } finally release.countDown()
     threads.foreach { thread =>
       thread.join(10000)
