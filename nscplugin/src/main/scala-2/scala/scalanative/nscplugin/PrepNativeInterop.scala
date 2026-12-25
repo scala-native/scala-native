@@ -50,15 +50,29 @@ abstract class PrepNativeInterop[G <: Global with Singleton](
     val createReferenceFieldUpdater = newTermName("createReferenceFieldUpdater")
   }
 
+  private lazy val FieldBindingClass = rootMirror.getRequiredClass(
+    "scala.scalanative.runtime.NativeVarHandle.FieldBinding"
+  )
   private lazy val AtomicFieldUpdaterFactory = rootMirror.getRequiredModule(
     "scala.scalanative.runtime.AtomicFieldUpdater"
   )
+  private def atomicFieldUpdaterFactory(name: TermName): Symbol =
+    getDecl(AtomicFieldUpdaterFactory, name).alternatives
+      .find { alt =>
+        alt.info.paramLists.flatten match {
+          case List(param) => param.info.typeSymbol == FieldBindingClass
+          case _           => false
+        }
+      }
+      .getOrElse(
+        abort(s"Missing FieldBinding overload for AtomicFieldUpdater.$name")
+      )
   private lazy val AtomicIntegerFieldUpdaterFactory =
-    getDecl(AtomicFieldUpdaterFactory, nativenme.createIntegerFieldUpdater)
+    atomicFieldUpdaterFactory(nativenme.createIntegerFieldUpdater)
   private lazy val AtomicLongFieldUpdaterFactory =
-    getDecl(AtomicFieldUpdaterFactory, nativenme.createLongFieldUpdater)
+    atomicFieldUpdaterFactory(nativenme.createLongFieldUpdater)
   private lazy val AtomicReferenceFieldUpdaterFactory =
-    getDecl(AtomicFieldUpdaterFactory, nativenme.createReferenceFieldUpdater)
+    atomicFieldUpdaterFactory(nativenme.createReferenceFieldUpdater)
 
   private lazy val TagClass =
     rootMirror.getRequiredClass("scala.scalanative.unsafe.Tag")
@@ -696,19 +710,19 @@ abstract class PrepNativeInterop[G <: Global with Singleton](
             Literal(Constant(fieldName))
           )
         )
-        val binding = Apply(
-          TypeApply(
-            gen.mkAttributedRef(RuntimePackage_fromRawPtr),
-            List(TypeTree(expectedType))
-          ),
-          List(fieldPtr)
-        )
+        val factoryTypeArgs =
+          if (expectedPrimitiveType.isDefined) List(targetType)
+          else List(targetType, expectedType)
+        // The FieldBinding SAM's concrete RawPtr result avoids erased Function1 boxing.
         typer
           .atOwner(currentOwner)
           .typed(
             Apply(
-              gen.mkAttributedRef(factory),
-              List(Function(param :: Nil, binding))
+              TypeApply(
+                gen.mkAttributedRef(factory),
+                factoryTypeArgs.map(TypeTree(_))
+              ),
+              List(Function(param :: Nil, fieldPtr))
             )
           )
       }

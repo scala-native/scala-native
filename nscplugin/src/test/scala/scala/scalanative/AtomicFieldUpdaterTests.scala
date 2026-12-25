@@ -128,6 +128,73 @@ class AtomicFieldUpdaterTests {
       )
     }
 
+  @Test def fieldBindingsReturnRawPointersWithoutBoxing(): Unit =
+    compileAndLoad(
+      "UpdaterBindings.scala" ->
+        """|
+           |import java.util.concurrent.atomic._
+           |class Target {
+           |  @volatile var intValue: Int = 0
+           |  @volatile var longValue: Long = 0L
+           |  @volatile var refValue: String = null
+           |  val ints = AtomicIntegerFieldUpdater.newUpdater(classOf[Target], "intValue")
+           |  val longs = AtomicLongFieldUpdater.newUpdater(classOf[Target], "longValue")
+           |  val refs = AtomicReferenceFieldUpdater.newUpdater(
+           |    classOf[Target], classOf[String], "refValue"
+           |  )
+           |}
+           |""".stripMargin
+    ) { defns =>
+      val FieldBinding =
+        "scala.scalanative.runtime.NativeVarHandle$FieldBinding"
+      val bindings = scala.scalanative.linker
+        .lambdaOps(defns)
+        .collect {
+          case op if op.desc.traits.exists(_.id == FieldBinding) =>
+            op.impl.name
+        }
+        .toSet
+      assertEquals(
+        "one FieldBinding lambda for each updater",
+        3,
+        bindings.size
+      )
+      val methods = defns.collect {
+        case d: Defn.Define if bindings.contains(d.name) => d
+      }
+      assertEquals(3, methods.size)
+      methods.foreach { method =>
+        assertEquals(Type.Ptr, method.ty.ret)
+      }
+      val targetMethods = defns.collect {
+        case d: Defn.Define if d.name.top.id == "Target" => d
+      }
+      val fieldOps = targetMethods.flatMap(_.insts.collect {
+        case Inst.Let(_, Op.Field(_, field), _) => field
+      })
+      assertEquals(
+        "each updater must emit a direct Op.Field raw pointer",
+        3,
+        fieldOps.distinct.size
+      )
+      targetMethods.foreach { method =>
+        assertFalse(
+          s"${method.name.show} must not box the pointer or call fromRawPtr",
+          method.insts.exists {
+            case Inst.Let(_, _: Op.Box, _) => true
+            case Inst.Let(
+                  _,
+                  Op.Call(_, Val.Global(callee: Global.Member, _), _),
+                  _
+                ) =>
+              val name = callee.sig.unmangled.show
+              name.contains("fromRawPtr") || name.contains("boxToPtr")
+            case _ => false
+          }
+        )
+      }
+    }
+
   @Test def rejectsInvalidDeclarations(): Unit = {
     def errorFor(field: String, updater: String) = compilationError(
       s"""|

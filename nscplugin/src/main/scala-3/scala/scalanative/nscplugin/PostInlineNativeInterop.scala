@@ -262,10 +262,10 @@ class PostInlineNativeInterop extends PluginPhase with VarHandleInterop {
 
   }
 
-  /* Rewrites generic java.util.concurrent.atomic.Atomic*FieldUpdater.newUpdater to call to use intrinsic implementaiton:
-   * scala.scalanative.runtime.AtomicFieldUpdater.createIntegerFieldUpdater[T]((atomicFieldTarget: T) =>
-   *   fromRawPtr[Int]:
-   *    Intrinsics.classFieldRawPtr[Test](atomicFieldTarget, "x")
+  /* Rewrites generic java.util.concurrent.atomic.Atomic*FieldUpdater.newUpdater to call the intrinsic implementation:
+   * scala.scalanative.runtime.AtomicFieldUpdater.createIntegerFieldUpdater[T]((atomicFieldTarget: AnyRef) =>
+   *   Intrinsics.classFieldRawPtr[Test](atomicFieldTarget.asInstanceOf[Test], "x"))
+   * using NativeVarHandle.FieldBinding so the SAM returns an unboxed RawPtr instead of a boxed Ptr.
    */
   private def rewriteAtomicFieldUpdater(
       app: Apply,
@@ -382,34 +382,30 @@ class PostInlineNativeInterop extends PluginPhase with VarHandleInterop {
         s"Atomic field updater cannot access field $fieldName: it is private to ${fieldSym.owner.show} but used from ${ctx.owner.enclosingClass.show}"
       )
 
+    val bindingType = defnNir.FieldBindingClass.typeRef
     val lambdaType = MethodType(List(termName("atomicFieldTarget")))(
       _ => List(defn.ObjectType),
-      _ => defn.ObjectType
+      _ => defnNir.RawPtrClass.typeRef
     )
-    val lambda = Lambda(
-      lambdaType,
+    val method = newAnonFun(ctx.owner, lambdaType)
+    val lambda = Closure(
+      method,
       params =>
         Apply(
           TypeApply(
-            ref(defnNir.RuntimePackage_fromRawPtr),
-            List(TypeTree(expectedType))
+            ref(defnNir.Intrinsics_classFieldRawPtr),
+            List(TypeTree(targetType))
           ),
           List(
-            Apply(
-              TypeApply(
-                ref(defnNir.Intrinsics_classFieldRawPtr),
-                List(TypeTree(targetType))
-              ),
-              List(
-                TypeApply(
-                  Select(params.head, nme.asInstanceOf_),
-                  List(TypeTree(targetType))
-                ),
-                Literal(Constant(fieldName))
-              )
-            ).withAttachment(VarHandleInterop.ResolvedField, fieldSym)
+            TypeApply(
+              Select(params.head.head, nme.asInstanceOf_),
+              List(TypeTree(targetType))
+            ),
+            Literal(Constant(fieldName))
           )
-        )
+        ).withAttachment(VarHandleInterop.ResolvedField, fieldSym)
+          .changeOwner(ctx.owner, method),
+      targetType = bindingType
     )
     val factoryTypeArgs =
       if expectedPrimitiveType.isDefined then List(targetType)
