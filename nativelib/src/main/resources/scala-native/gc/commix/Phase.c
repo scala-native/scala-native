@@ -97,6 +97,10 @@ void Phase_Init(Heap *heap, uint32_t initialBlockCount) {
 }
 
 void Phase_StartMark(Heap *heap) {
+    // A GC thread still in the previous nullify phase would take the weak
+    // references found by this mark before their referents are marked
+    while (heap->gcThreads.nullifying > 0)
+        thread_yield();
     heap->mark.currentStart_ns = Time_current_nanos();
     Phase_Set(heap, gc_mark);
     // make sure the gc phase is propagated
