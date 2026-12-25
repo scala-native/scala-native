@@ -35,6 +35,7 @@ abstract class Throwable @noinline protected (
     if (writableStackTrace) this.synchronized {
       // Collect stack trace lazilly (only IP addresses), materialize StackTraceElements on demand
       this.rawStackTrace = StackTrace.currentRawStackTrace()
+      this.stackTrace = null
     }
     this
   }

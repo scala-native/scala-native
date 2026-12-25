@@ -85,4 +85,26 @@ class ThrowableStackTraceTest {
     assertTrue(Unrelated.fillInStackTrace(refilledByUnrelated) > 0)
     assertTop(Unrelated.getClass(), "fillInStackTrace", refilledByUnrelated)
   }
+
+  @Test def fillInStackTraceReplacesTrace(): Unit = {
+    val throwable = newDerived()
+    val previous = throwable.getStackTrace()
+    assertTrue(refill(throwable) > 0)
+    assertTop(companion, "refill", throwable)
+    assertEquals("newDerived", previous.head.getMethodName())
+
+    val custom = new StackTraceElement("Class", "method", "file", 1)
+    for (trace <- Seq(Array(custom), Array.empty[StackTraceElement])) {
+      throwable.setStackTrace(trace)
+      assertEquals(trace.toSeq, throwable.getStackTrace().toSeq)
+      assertTrue(refill(throwable) > 0)
+      assertTop(companion, "refill", throwable)
+    }
+  }
+
+  @Test def fillInStackTraceKeepsNonWritableTraceEmpty(): Unit = {
+    val throwable = new Exception("", null, true, false) {}
+    assertEquals(0, throwable.getStackTrace().length)
+    assertEquals(0, refill(throwable))
+  }
 }
