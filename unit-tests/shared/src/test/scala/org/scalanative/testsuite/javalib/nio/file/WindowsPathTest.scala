@@ -115,8 +115,8 @@ class WindowsPathTest {
 
   @Test def toRealPathOnShare(): Unit = {
     val root = "\\\\localhost\\C$\\"
-    assumeTrue("administrative share", Files.isDirectory(Paths.get(root)))
     val dir = root + "Windows"
+    assumeTrue("administrative share", Files.isDirectory(Paths.get(dir)))
     for {
       (path, real) <- Seq(
         root -> root,
