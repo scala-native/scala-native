@@ -1491,7 +1491,8 @@ private[java] object FileChannelImpl {
     var flagsAndAttributes = FILE_ATTRIBUTE_NORMAL
     if (options.sync || options.dsync)
       flagsAndAttributes |= FILE_FLAG_WRITE_THROUGH
-    if (options.noFollowLinks)
+    // CREATE_NEW must not create the target of a dangling link
+    if (options.noFollowLinks || options.createNew)
       flagsAndAttributes |= FILE_FLAG_OPEN_REPARSE_POINT
     if (deleteOnClose) flagsAndAttributes |= FILE_FLAG_DELETE_ON_CLOSE
 
@@ -1508,9 +1509,12 @@ private[java] object FileChannelImpl {
       val err = ErrorHandlingApi.GetLastError()
       throw {
         if (err == ErrorCodes.ERROR_FILE_EXISTS ||
-            err == ErrorCodes.ERROR_ALREADY_EXISTS)
-          new FileAlreadyExistsException(path)
-        else WindowsException.onPathWithLastEror(path, err)
+            err == ErrorCodes.ERROR_ALREADY_EXISTS) {
+          // A link to a directory
+          if (Files.isDirectoryEntry(toWindowsPath(path)))
+            new AccessDeniedException(path)
+          else new FileAlreadyExistsException(path)
+        } else WindowsException.onPathWithLastEror(path, err)
       }
     }
 

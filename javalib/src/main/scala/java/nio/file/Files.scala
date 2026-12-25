@@ -197,38 +197,75 @@ object Files {
       else if (exists(target, Array.empty))
         throw new FileAlreadyExistsException(target.toString)
 
-    if (attrs.isDirectory()) {
-      replaceTarget()
-      createDirectory(target, Array.empty)
-    } else {
-      val in = newInputStream(source, Array.empty)
-      closing(in) {
-        replaceTarget()
-        // CREATE_NEW: a file that appeared after the check is not replaced
-        val out = newOutputStream(
-          target,
-          Array(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
+    def copyTo(path: Path): Unit = {
+      if (attrs.isDirectory()) {
+        if (path eq target) replaceTarget()
+        createDirectory(path, Array.empty)
+      } else {
+        val in = newInputStream(source, Array.empty)
+        closing(in) {
+          if (path eq target) replaceTarget()
+          // A file that appeared after the check is not replaced
+          foreignCopy(in, path, replaceExisting = false)
+        }
+      }
+
+      if (copyAttributes) {
+        val view = getFileAttributeView(
+          path,
+          classOf[BasicFileAttributeView],
+          Array.empty
         )
-        transferOrDelete(in, out, target)
+        try
+          view.setTimes(
+            attrs.lastModifiedTime(),
+            attrs.lastAccessTime(),
+            attrs.creationTime()
+          )
+        catch {
+          case ex: Throwable => cleanUpAndThrow(ex)(delete(path))
+        }
       }
     }
 
-    if (copyAttributes) {
-      val view = getFileAttributeView(
-        target,
-        classOf[BasicFileAttributeView],
-        Array.empty
-      )
-      try
-        view.setTimes(
-          attrs.lastModifiedTime(),
-          attrs.lastAccessTime(),
-          attrs.creationTime()
-        )
-      catch {
-        case ex: Throwable => cleanUpAndThrow(ex)(delete(target))
+    if (replaceExisting && !isForeign(target) &&
+        exists(target, Array(LinkOption.NOFOLLOW_LINKS))) {
+      // The target is replaced only once the whole copy is next to it
+      requireReplaceable(target)
+      val copy = unusedSibling(target)
+      try {
+        copyTo(copy)
+        try moveImpl(copy, target, replaceExisting = true, atomicMove = false)
+        catch {
+          // An open file is not replaced on Windows, but can be deleted
+          case ex: AccessDeniedException =>
+            if (!isWindows) throw ex
+            delete(target)
+            renamePath(copy, target)
+        }
+      } catch {
+        case ex: Throwable =>
+          val failure = ex match {
+            case ex: AccessDeniedException if ex.getFile() == copy.toString =>
+              new AccessDeniedException(target.toString)
+            case _ => ex
+          }
+          cleanUpAndThrow(failure)(deleteIfExists(copy): Unit)
       }
-    }
+    } else copyTo(target)
+  }
+
+  private def checkMoveOptions(
+      options: Array[CopyOption],
+      betweenProviders: Boolean
+  ): Unit = options.foreach {
+    case REPLACE_EXISTING | ATOMIC_MOVE | LinkOption.NOFOLLOW_LINKS => ()
+    case COPY_ATTRIBUTES if betweenProviders                        => ()
+    case null   => throw new NullPointerException()
+    case option =>
+      throw new UnsupportedOperationException(
+        s"'$option' is not a recognized move option"
+      )
   }
 
   private def moveAcrossProviders(
@@ -243,16 +280,7 @@ object Files {
         target.toString,
         "Atomic move between providers is not supported"
       )
-    options.foreach {
-      case REPLACE_EXISTING | ATOMIC_MOVE | COPY_ATTRIBUTES |
-          LinkOption.NOFOLLOW_LINKS =>
-        ()
-      case null   => throw new NullPointerException()
-      case option =>
-        throw new UnsupportedOperationException(
-          s"'$option' is not a recognized move option"
-        )
-    }
+    checkMoveOptions(options, betweenProviders = true)
     val copyOptions =
       Array[CopyOption](COPY_ATTRIBUTES, LinkOption.NOFOLLOW_LINKS) ++
         options.filter(_ == REPLACE_EXISTING)
@@ -780,7 +808,9 @@ object Files {
     }
 
   def createFile(path: Path, attrs: Array[FileAttribute[_]]): Path = {
-    if (isForeign(path)) {
+    // createNewFileExclusive follows dangling links on Windows
+    val useChannel = if (isWindows) true else isForeign(path)
+    if (useChannel) {
       val options = new HashSet[OpenOption]()
       options.add(StandardOpenOption.CREATE_NEW)
       options.add(StandardOpenOption.WRITE)
@@ -789,13 +819,8 @@ object Files {
     }
 
     val mode = creationMode(attrs, default = 0x1b6) // 0666
-    if (!FileHelpers.createNewFileExclusive(path.toString, mode)) {
-      if (isWindows) Zone.acquire { implicit z =>
-        if (isDirectoryEntry(toWindowsPath(path.toString)))
-          throw new AccessDeniedException(path.toString)
-      }
+    if (!FileHelpers.createNewFileExclusive(path.toString, mode))
       throw new FileAlreadyExistsException(path.toString)
-    }
     path
   }
 
@@ -1034,7 +1059,7 @@ object Files {
     createTempFile(null: File, prefix, suffix, attrs)
 
   // Also true for junctions and symbolic links to directories
-  private def isDirectoryEntry(winPath: CWString): Boolean = {
+  private[java] def isDirectoryEntry(winPath: CWString): Boolean = {
     val attrs = FileApi.GetFileAttributesW(winPath)
     attrs != FileApiExt.INVALID_FILE_ATTRIBUTES &&
       (attrs & FileApiExt.FILE_ATTRIBUTE_DIRECTORY) != 0.toUInt
@@ -1539,7 +1564,8 @@ object Files {
       return target
     }
 
-    lazy val replaceExisting = options.contains(REPLACE_EXISTING)
+    checkMoveOptions(options, betweenProviders = false)
+    val replaceExisting = options.contains(REPLACE_EXISTING)
     val atomicMove = options.contains(ATOMIC_MOVE)
     val noFollow = Array(LinkOption.NOFOLLOW_LINKS)
 
@@ -1547,7 +1573,7 @@ object Files {
       throw new NoSuchFileException(source.toString)
     } else if (atomicMove) {
       /* An atomic move is a single rename(2) / MoveFileEx call, which replaces
-       * an existing target. Every other option is ignored, as on the JVM.
+       * an existing target, also without REPLACE_EXISTING, as on the JVM.
        */
       moveImpl(source, target, replaceExisting = true, atomicMove = true)
     } else {
@@ -1564,7 +1590,7 @@ object Files {
   private def moveImpl(
       source: Path,
       target: Path,
-      replaceExisting: => Boolean,
+      replaceExisting: Boolean,
       atomicMove: Boolean
   ) =
     Zone.acquire { implicit z =>
@@ -1579,10 +1605,6 @@ object Files {
         val sourceCString = toWindowsPath(sourceAbs)
         val targetCString = toWindowsPath(targetAbs)
 
-        // We can not replace directory at all, it must be removed first.
-        if (!atomicMove && replaceExisting && isDirectoryEntry(targetCString))
-          Files.delete(target) // will detect & throw if target is not empty.
-
         val flags =
           if (atomicMove)
             /* No MOVEFILE_COPY_ALLOWED: a copy between volumes is not atomic,
@@ -1596,18 +1618,24 @@ object Files {
               MOVEFILE_WRITE_THROUGH | // Block until actually moved
               replace
           }
-        if (!MoveFileExW(sourceCString, targetCString, flags)) {
-          GetLastError() match {
-            case ErrorCodes.ERROR_SUCCESS                       => ()
-            case ErrorCodes.ERROR_NOT_SAME_DEVICE if atomicMove =>
-              throw new AtomicMoveNotSupportedException(
-                sourceAbs,
-                targetAbs,
-                "Unable to move file to a different volume"
-              )
-            case _ => throw WindowsException.onPath(target.toString())
+        def moveFile(): Unit =
+          if (!MoveFileExW(sourceCString, targetCString, flags)) {
+            GetLastError() match {
+              case ErrorCodes.ERROR_SUCCESS                       => ()
+              case ErrorCodes.ERROR_NOT_SAME_DEVICE if atomicMove =>
+                throw new AtomicMoveNotSupportedException(
+                  sourceAbs,
+                  targetAbs,
+                  "Unable to move file to a different volume"
+                )
+              case _ => throw WindowsException.onPath(target.toString())
+            }
           }
-        }
+
+        // MoveFileEx never replaces a directory
+        if (!atomicMove && replaceExisting && isDirectoryEntry(targetCString))
+          replacing(target)(moveFile())
+        else moveFile()
       } else {
         val sourceCString = toCString(sourceAbs)
         val targetCString = toCString(targetAbs)
@@ -1655,14 +1683,31 @@ object Files {
    * one, succeeds. Restores it after a failure.
    */
   private def replacing(target: Path)(body: => Unit): Unit = {
-    if (isDirectory(target, Array(LinkOption.NOFOLLOW_LINKS)))
-      requireEmpty(target)
-    val backup = moveAside(target)
+    requireReplaceable(target)
+    val backup = unusedSibling(target)
+    renamePath(target, backup)
     try body
     catch {
-      case ex: Throwable => cleanUpAndThrow(ex)(unixRename(backup, target))
+      case ex: Throwable => cleanUpAndThrow(ex)(renamePath(backup, target))
     }
     delete(backup)
+  }
+
+  // Refuses a directory which could not be deleted
+  private def requireReplaceable(target: Path): Unit = {
+    val attrsCls: Class[_ <: BasicFileAttributes] =
+      if (isWindows) classOf[DosFileAttributes]
+      else classOf[BasicFileAttributes]
+    val attrs =
+      readAttributes(target, attrsCls, Array(LinkOption.NOFOLLOW_LINKS))
+    if (attrs.isDirectory()) {
+      attrs match {
+        case dos: DosFileAttributes if dos.isReadOnly() =>
+          throw new AccessDeniedException(target.toString)
+        case _ => ()
+      }
+      if (!isJunction(attrs)) requireEmpty(target)
+    }
   }
 
   private def moveByCopy(source: Path, target: Path): Unit = {
@@ -1678,20 +1723,22 @@ object Files {
     }
   }
 
-  // Renames to an unused name in the same directory
-  private def moveAside(path: Path): Path = {
+  private def unusedSibling(path: Path): Path = {
     val parent = path.toAbsolutePath().getParent()
     createTempPath(parent.toString, ".", ".tmp") { name =>
-      val aside = Path.of(name, Array.empty)
-      val unused = !exists(aside, Array(LinkOption.NOFOLLOW_LINKS))
-      if (unused) unixRename(path, aside)
-      unused
+      !exists(Path.of(name, Array.empty), Array(LinkOption.NOFOLLOW_LINKS))
     }
   }
 
-  private def unixRename(from: Path, to: Path): Unit = Zone.acquire {
+  private def renamePath(from: Path, to: Path): Unit = Zone.acquire {
     implicit z =>
-      if (stdio.rename(toCString(from.toString), toCString(to.toString)) != 0)
+      if (isWindows) {
+        val fromAbs = toWindowsPath(from.toAbsolutePath().toString)
+        val toAbs = toWindowsPath(to.toAbsolutePath().toString)
+        if (!MoveFileExW(fromAbs, toAbs, 0.toUInt))
+          throw WindowsException.onPath(from.toString)
+      } else if (stdio
+            .rename(toCString(from.toString), toCString(to.toString)) != 0)
         throw UnixException(from.toString, errno)
   }
 
