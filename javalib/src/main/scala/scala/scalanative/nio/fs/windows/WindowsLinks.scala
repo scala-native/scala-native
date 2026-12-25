@@ -75,7 +75,6 @@ private[fs] object WindowsLinks {
   def isSymbolicLink(data: Ptr[Win32FindDataW]): Boolean =
     hasReparseTag(data, IO_REPARSE_TAG_SYMLINK)
 
-  /** A symbolic link or a junction. */
   def isLink(data: Ptr[Win32FindDataW]): Boolean =
     isSymbolicLink(data) || hasReparseTag(data, IO_REPARSE_TAG_MOUNT_POINT)
 

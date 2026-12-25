@@ -5,7 +5,6 @@ import java.nio.file.attribute._
 import java.util.WindowsHelperMethods._
 import java.{util => ju}
 
-import scala.scalanative.windows.FileApiExt._
 import scala.scalanative.windows._
 import scalanative.unsafe._
 import scalanative.unsigned._

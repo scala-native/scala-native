@@ -195,8 +195,8 @@ class AclFileAttributeViewTest {
 
   @Test def followsSymbolicLinkInUnlistableDirectory(): Unit = withTempLink {
     (file, link) =>
-      aclView(link, LinkOption.NOFOLLOW_LINKS).setAcl(allow(everything: _*))
-      val acl = allow(everything.filter(_ != AclEntryPermission.EXECUTE): _*)
+      restrict(link, everything: _*)
+      val acl = allow(allExcept(AclEntryPermission.EXECUTE): _*)
       aclView(file).setAcl(acl)
       denyListing(link.getParent())
       assertEquals(acl, aclView(link).getAcl())

@@ -18,9 +18,6 @@ class RestrictedFilesTest {
   @Before def onlyWindows(): Unit =
     assumeTrue("Restricts access using Windows ACLs", Platform.isWindows)
 
-  private def restrict(file: Path, permissions: AclEntryPermission*): Unit =
-    aclView(file, NOFOLLOW_LINKS).setAcl(allow(permissions: _*))
-
   private def userView(path: Path, options: LinkOption*) =
     Files.getFileAttributeView(
       path,
@@ -82,9 +79,9 @@ class RestrictedFilesTest {
         assertEquals("executable", executable, Files.isExecutable(link))
       }
       check(writable = true, executable = true)
-      restrict(file, everything.filter(_ != AclEntryPermission.EXECUTE): _*)
+      restrict(file, allExcept(AclEntryPermission.EXECUTE): _*)
       check(writable = true, executable = false)
-      restrict(file, everything.filter(_ != AclEntryPermission.WRITE_DATA): _*)
+      restrict(file, allExcept(AclEntryPermission.WRITE_DATA): _*)
       check(writable = false, executable = true)
   }
 

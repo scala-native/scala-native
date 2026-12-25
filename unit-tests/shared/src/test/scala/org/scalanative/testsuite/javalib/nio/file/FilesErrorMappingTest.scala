@@ -9,6 +9,7 @@ import org.junit.Assert._
 import org.junit.Assume._
 import org.junit.Test
 
+import org.scalanative.testsuite.javalib.io.IoTestHelpers
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 import org.scalanative.testsuite.utils.Platform
 import org.scalanative.testsuite.utils.Platform.isWindows
@@ -159,6 +160,19 @@ class FilesErrorMappingTest {
       val child = Files.createFile(dir.resolve("file")).resolve("child")
       assertUnspecified(child)(child.toRealPath())
       assertUnspecified(child)(child.toRealPath(LinkOption.NOFOLLOW_LINKS))
+    }
+  }
+
+  @Test def toRealPathOfJunctionToFileOnWindows(): Unit = {
+    assumeTrue(isWindows)
+    withTempDirectory { dir =>
+      val junction = dir.resolve("junction")
+      IoTestHelpers.createJunction(
+        junction,
+        Files.createFile(dir.resolve("file"))
+      )
+      try assertUnspecified(junction)(junction.toRealPath())
+      finally Files.delete(junction)
     }
   }
 

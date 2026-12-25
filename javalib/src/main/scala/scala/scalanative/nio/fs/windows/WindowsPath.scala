@@ -237,8 +237,8 @@ class WindowsPath private[windows] (
         names match {
           case Nil          => parent
           case name :: rest =>
-            val found = toWindowsPath(parent.append(name).toString)
-            val handle = FindFirstFileW(found, data)
+            val lookup = toWindowsPath(parent.append(name).toString)
+            val handle = FindFirstFileW(lookup, data)
             if (handle == INVALID_HANDLE_VALUE) throw WindowsLinks.onPath(file)
             FindClose(handle)
             if (followLinks && WindowsLinks.isLink(data))

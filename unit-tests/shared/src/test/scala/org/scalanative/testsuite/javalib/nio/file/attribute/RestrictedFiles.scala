@@ -33,6 +33,12 @@ object RestrictedFiles {
 
   val everything = AclEntryPermission.values().toSeq
 
+  def allExcept(permission: AclEntryPermission): Seq[AclEntryPermission] =
+    everything.filter(_ != permission)
+
+  def restrict(file: Path, permissions: AclEntryPermission*): Unit =
+    aclView(file, LinkOption.NOFOLLOW_LINKS).setAcl(allow(permissions: _*))
+
   // A file and a free path for a link to it, in separate directories
   def withTempTree(fn: (Path, Path) => Unit): Unit =
     IoTestHelpers.withTemporaryDirectory { root =>
@@ -42,18 +48,14 @@ object RestrictedFiles {
       val link = linkDir.resolve("link")
       try fn(file, link)
       finally {
-        Seq(fileDir, linkDir, file).foreach(
-          aclView(_, LinkOption.NOFOLLOW_LINKS).setAcl(allow(everything: _*))
-        )
+        Seq(fileDir, linkDir, file).foreach(restrict(_, everything: _*))
         Files.deleteIfExists(link)
       }
     }
 
   // Without listing, attributes of the children need their own permission
   def denyListing(dir: Path): Unit =
-    aclView(dir).setAcl(
-      allow(everything.filter(_ != AclEntryPermission.LIST_DIRECTORY): _*)
-    )
+    restrict(dir, allExcept(AclEntryPermission.LIST_DIRECTORY): _*)
 
   def withTempLink(fn: (Path, Path) => Unit): Unit = {
     assumeTrue(
