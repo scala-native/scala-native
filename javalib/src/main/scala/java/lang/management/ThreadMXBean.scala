@@ -123,12 +123,11 @@ object ThreadMXBean {
       NativeThread.Registry.aliveThreadsIterator.scalaOps
         .count(_.thread.isDaemon())
 
-    @annotation.nowarn // Thread.getId is deprecated since JDK 19
     def getAllThreadIds(): Array[Long] = {
       val builder = new mutable.ArrayBuilder.ofLong()
       builder.sizeHint(NativeThread.Registry.aliveThreadsCount)
       NativeThread.Registry.aliveThreadsIterator.scalaOps.foreach(
-        nativeThread => builder += nativeThread.thread.getId()
+        nativeThread => builder += nativeThread.thread.threadId()
       )
       builder.result()
     }

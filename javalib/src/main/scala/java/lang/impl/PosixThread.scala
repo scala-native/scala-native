@@ -33,6 +33,8 @@ private[java] class PosixThread(
 
   override def companion: NativeThread.Companion = PosixThread
 
+  override protected def threadId: scala.Long = thread.threadId()
+
   override def stackSize: scala.Int = NativeThread.calculateStackSize(
     userDefinedStackSize = userDefinedStackSize,
     osDefaultStackSize = PosixThread.defaultOSStackSize

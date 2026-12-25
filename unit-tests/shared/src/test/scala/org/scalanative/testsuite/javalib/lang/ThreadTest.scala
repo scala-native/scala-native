@@ -70,6 +70,43 @@ class ThreadTest {
     assertStartsInThreadTest(own.get())
   }
 
+  private def awaitState(thread: Thread, expected: Thread.State): Unit = {
+    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+    while (thread.getState() != expected && System.nanoTime() < deadline)
+      Thread.sleep(1)
+    assertEquals(expected, thread.getState())
+  }
+
+  @Test def notifiedThreadSharingItsGetIdIsBlocked(): Unit = {
+    assumeMultithreadingIsEnabled()
+
+    class SameIdThread(task: Runnable) extends Thread(task) {
+      setDaemon(true)
+      override def getId(): scala.Long = scala.Long.MaxValue
+    }
+    val lock = new Object
+    val running, release = new CountDownLatch(1)
+    val waiter = new SameIdThread(() => lock.synchronized(lock.wait()))
+    val other = new SameIdThread(() => {
+      running.countDown()
+      release.await()
+    })
+    waiter.start()
+    other.start()
+    try {
+      assertTrue(running.await(10, TimeUnit.SECONDS))
+      awaitState(waiter, Thread.State.WAITING)
+      lock.synchronized {
+        lock.notify()
+        awaitState(waiter, Thread.State.BLOCKED)
+      }
+    } finally release.countDown()
+    waiter.join(10000)
+    other.join(10000)
+    assertFalse(waiter.isAlive())
+    assertFalse(other.isAlive())
+  }
+
   @Test def startWhileHoldingMonitorTakenByGetId(): Unit = {
     assumeMultithreadingIsEnabled()
 

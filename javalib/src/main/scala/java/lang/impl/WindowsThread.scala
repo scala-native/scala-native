@@ -29,6 +29,9 @@ private[java] class WindowsThread(
   import WindowsThread._
 
   override def companion: NativeThread.Companion = WindowsThread
+
+  override protected def threadId: scala.Long = thread.threadId()
+
   override val stackSize: Int =
     NativeThread.calculateStackSize(
       userDefinedStackSize = userDefinedStackSize,

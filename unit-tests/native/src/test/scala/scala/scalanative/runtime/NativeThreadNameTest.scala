@@ -119,6 +119,40 @@ class NativeThreadNameTest {
     assertEquals("renamed", name)
   }
 
+  @Test def renamesCurrentThreadWhenGetIdThrows(): Unit = {
+    assumeNativeNameIsReadable()
+    @volatile var isRunning = false
+    val name = new FutureTask[String](() => {
+      isRunning = true
+      Thread.currentThread().setName("renamed")
+      currentNativeName()
+    })
+    val thread = new Thread(name, "original") {
+      override def getId(): Long =
+        if (isRunning) throw new IllegalStateException() else super.getId()
+    }
+    thread.start()
+    assertEquals("renamed", name.get(60, TimeUnit.SECONDS))
+    thread.join(10000)
+    assertFalse(thread.isAlive())
+  }
+
+  @Test def namesThreadWithGetIdOfMainThread(): Unit = {
+    assumeNativeNameIsReadable()
+    val name = new FutureTask[String](() => currentNativeName())
+    val thread = new Thread(name, "sn-worker") {
+      override def getId(): Long = 0L
+    }
+    // Not the test thread, whose identity a wrong start would replace
+    val started = onThread("starter") {
+      thread.start()
+      name.get(10, TimeUnit.SECONDS)
+    }
+    assertEquals("sn-worker", started)
+    thread.join(10000)
+    assertFalse(thread.isAlive())
+  }
+
   @Test def renamesOtherThread(): Unit = {
     assumeNativeNameIsReadable()
     val running, renamed = new CountDownLatch(1)

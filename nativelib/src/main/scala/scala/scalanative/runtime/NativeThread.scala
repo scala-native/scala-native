@@ -26,6 +26,12 @@ trait NativeThread {
   def companion: NativeThread.Companion
   protected def isExternalThread: Boolean = false
 
+  /** Overridden with the final `Thread.threadId()`, which nativelib cannot use:
+   *  it also compiles with JDKs older than 19. `getId` can be overridden.
+   */
+  @nowarn // Thread.getId is deprecated since JDK 19
+  protected def threadId: scala.Long = thread.getId()
+
   /** The identifier the operating system gives to the thread that runs this
    *  one, 0 until it starts. Debuggers list threads by it, which is how
    *  ScalaNativeLLDBFormatter.py tells which Java thread each of them is.
@@ -196,8 +202,7 @@ trait NativeThread {
     }
 
   @alwaysinline
-  @nowarn // Thread.getId is deprecated since JDK 19
-  protected final def isMainThread = thread.getId() == MainThreadId
+  protected final def isMainThread = threadId == MainThreadId
 
   protected def onTermination(): Unit = if (isMultithreadingEnabled) {
     state = NativeThread.State.Terminated
@@ -362,10 +367,10 @@ object NativeThread {
     private val _aliveThreads = new ConcurrentHashMap[Long, NativeThread]
 
     private[NativeThread] def add(thread: NativeThread): Unit =
-      _aliveThreads.put(thread.thread.getId(): @nowarn, thread)
+      _aliveThreads.put(thread.threadId, thread)
 
     private[NativeThread] def remove(thread: NativeThread): Unit = {
-      _aliveThreads.remove(thread.thread.getId(): @nowarn)
+      _aliveThreads.remove(thread.threadId)
     }
 
     /** Returns `Some` when a thread with the given id is present in the
