@@ -122,13 +122,7 @@ private[linker] trait LinktimeValueResolver { self: Reach =>
     def partiallyEvaluated(): nir.Defn.Define = {
       // Resolve the linktime branches and drop the dead blocks first, so that
       // properties are looked up only in the blocks that are still reachable.
-      val liveInsts = nir.ControlFlow.removeDeadBlocks {
-        defn.insts.map {
-          case inst: nir.Inst.LinktimeIf => resolveLinktimeIf(inst)
-          case inst                      => inst
-        }
-      }
-      val resolvedInsts = liveInsts.map {
+      val resolvedInsts = resolveLinktimeBranches(defn.insts).map {
         case inst @ nir.Inst.Let(
               _,
               ReferencedPropertyOp(propertyName, ty),
@@ -324,6 +318,45 @@ private[linker] trait LinktimeValueResolver { self: Reach =>
     val matchesCondition = resolveCondition(cond)
     if (matchesCondition) nir.Inst.Jump(thenp)
     else nir.Inst.Jump(elsep)
+  }
+
+  /** Resolves the linktime branches and removes the dead blocks. Only the
+   *  selected edge of each branch is followed, so conditions nested in the
+   *  excluded blocks are never looked up.
+   */
+  private def resolveLinktimeBranches(
+      insts: Seq[nir.Inst]
+  )(implicit pos: nir.SourcePosition): Seq[nir.Inst] = {
+    val cfg = nir.ControlFlow.Graph(insts)
+    val liveBlocks = nir.LocalMap.empty[Seq[nir.Inst]]
+    var todo = List(cfg.entry)
+
+    while (todo.nonEmpty) {
+      val block = todo.head
+      todo = todo.tail
+      if (!liveBlocks.contains(block.id)) {
+        block.insts.last match {
+          case branch: nir.Inst.LinktimeIf =>
+            val jump = resolveLinktimeIf(branch)
+            liveBlocks(block.id) = block.insts.init :+ jump
+            block.outEdges.foreach { edge =>
+              val isExcluded = (edge.next eq branch.thenp) ||
+                (edge.next eq branch.elsep)
+              if (!isExcluded) todo ::= edge.to
+            }
+            todo ::= cfg.block(jump.next.id)
+          case _ =>
+            liveBlocks(block.id) = block.insts
+            block.outEdges.foreach(edge => todo ::= edge.to)
+        }
+      }
+    }
+
+    cfg.all.flatMap { block =>
+      if (liveBlocks.contains(block.id))
+        block.label +: liveBlocks(block.id)
+      else Nil
+    }
   }
 
   private def interpretLinktimeDefn(defn: nir.Defn.Define): nir.Val = {

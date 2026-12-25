@@ -831,6 +831,8 @@ class LinktimeConditionsSpec extends OptimizerSpec {
 
       optimizeWithProps(sources: _*)("flagA" -> flagA) { (_, result) =>
         assertTrue(result.isSuccessful)
+        // The comparison is kept as is, it is there only for the taken branch
+        assertEquals(flagA, hasStringRefComp(result))
         assertFalse(
           "no LinktimeIf may remain after optimize",
           result.defns.exists {
@@ -1194,6 +1196,73 @@ class LinktimeConditionsSpec extends OptimizerSpec {
       )
       assertTrue(ex.getMessage, ex.getMessage.contains(s"`$branchProp`"))
     }
+  }
+
+  @Test def nestedLinktimeConditionsResolvedOnlyInLiveBlocks(): Unit = {
+    val sources = Seq(
+      "props.scala" ->
+        """|package scala.scalanative
+           |
+           |object props {
+           |  @scalanative.unsafe.resolvedAtLinktime("outer")
+           |  def outer: Boolean = scala.scalanative.unsafe.resolved
+           |
+           |  @scalanative.unsafe.resolvedAtLinktime("inner")
+           |  def inner: Boolean = scala.scalanative.unsafe.resolved
+           |}
+           |""".stripMargin,
+      "main.scala" ->
+        """|import scala.scalanative.props
+           |
+           |object Main {
+           |  @noinline def select(x: Int): Int =
+           |    if (props.outer) {
+           |      if (props.inner) 11 else 22
+           |    } else x
+           |
+           |  def main(args: Array[String]): Unit = println(select(args.length))
+           |}
+           |""".stripMargin
+    )
+
+    def selected(result: ReachabilityAnalysis.Result): Set[Int] =
+      result.defns
+        .collect {
+          case d: nir.Defn.Define if (d.name match {
+                case nir.Global.Member(nir.Global.Top("Main$"), sig) =>
+                  sig.unmangled match {
+                    case nir.Sig.Method("select", _, _) => true
+                    case _                              => false
+                  }
+                case _ => false
+              }) =>
+            assertFalse(d.insts.exists(_.isInstanceOf[nir.Inst.LinktimeIf]))
+            d.insts.flatMap {
+              case nir.Inst.Ret(nir.Val.Int(v)) => Seq(v)
+              case nir.Inst.Jump(nir.Next.Label(_, Seq(nir.Val.Int(v)))) =>
+                Seq(v)
+              case _ => Nil
+            }
+        }
+        .flatten
+        .toSet
+
+    // The nested condition is in the removed branch, so `inner` is not needed
+    linkWithProps(sources: _*)("outer" -> false) { (_, result) =>
+      assertEquals(Set.empty[Int], selected(result))
+      assertFalse(result.resolvedVals.contains("inner"))
+    }
+    for ((inner, expected) <- Seq(true -> 11, false -> 22))
+      linkWithProps(sources: _*)("outer" -> true, "inner" -> inner) {
+        (_, result) => assertEquals(Set(expected), selected(result))
+      }
+
+    // A nested condition that stays reachable still needs its property
+    val ex = assertThrows(
+      classOf[LinkingException],
+      () => linkWithProps(sources: _*)("outer" -> true) { (_, _) => () }
+    )
+    assertTrue(ex.getMessage, ex.getMessage.contains("`inner`"))
   }
 
   private def shouldContainAll[T](
