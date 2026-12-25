@@ -683,27 +683,37 @@ class LoweringTest extends CodeGenSpec {
             ) && d.name.top.id.endsWith("Impl") =>
           d
       }
+      val mainHotMethods = defns.collect {
+        case d: nir.Defn.Define
+            if d.name.top.id == "Main$" && (d.name.sig.unmangled match {
+              case nir.Sig.Method(name, _, _) =>
+                name == "step" || name.contains("lambda") ||
+                  name.contains("anonfun")
+              case _ => false
+            }) =>
+          d
+      }
       assertTrue(
         "expected lowered AtomicFieldUpdater.*Impl methods",
         updaterImpls.nonEmpty
       )
-      val boxToPtr = nir.Global
-        .Top("scala.scalanative.runtime.Boxes$")
-        .member(
-          nir.Sig.Method(
-            "boxToPtr",
-            Seq(nir.Type.Ptr, nir.Rt.BoxedPtr)
-          )
-        )
-      updaterImpls.foreach { defn =>
+      assertTrue(
+        "expected lowered Main.step / FieldBinding methods",
+        mainHotMethods.nonEmpty
+      )
+      val boxToPtr = Lower.BoxTo(nir.Rt.BoxedPtr)
+      val boxedPtrRtti =
+        nir.Rt.BoxedPtr.name.member(nir.Sig.Generated("type"))
+      (updaterImpls ++ mainHotMethods).foreach { defn =>
         assertFalse(
-          s"${defn.name.show} must not box Ptr on the hot path",
+          s"${defn.name.show} must not allocate or box Ptr on the hot path",
           defn.insts.exists {
-            case nir.Inst.Let(_, _: nir.Op.Box, _) => true
-            case inst if isCallTo(inst, boxToPtr)  => true
-            case nir.Inst.Let(_, nir.Op.Classalloc(c, _), _)
-                if c == nir.Rt.BoxedPtr.name =>
-              true
+            case inst if isCallTo(inst, boxToPtr)            => true
+            case nir.Inst.Let(_, nir.Op.Call(_, _, args), _) =>
+              args.exists {
+                case nir.Val.Global(g, _) => g == boxedPtrRtti
+                case _                    => false
+              }
             case _ => false
           }
         )
