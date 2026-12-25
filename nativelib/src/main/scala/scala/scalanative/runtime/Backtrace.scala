@@ -40,8 +40,10 @@ private[runtime] object Backtrace {
   private[runtime] def loadDebugInfo(executable: String): Option[DebugInfo] =
     if (executable == null) None
     else
-      try readDebugInfo(new File(executable))
-      catch { case NonFatal(_) => None }
+      try {
+        val path = new File(executable)
+        readFile(path)(readDebugInfo(path, _))
+      } catch { case NonFatal(_) => None }
 
   /** @param linkageName
    *    0-terminated, null if not known
@@ -111,8 +113,20 @@ private[runtime] object Backtrace {
   private final val ELF_MAGIC = 0x7f454c46
   private final val MZ_MAGIC = 0x4d5a
 
-  private def readDebugInfo(executable: File): Option[DebugInfo] = {
-    val file = new BinaryFile(executable)
+  /** Closes the file, unless there is a result: that still reads it. */
+  private def readFile[T](path: File)(read: BinaryFile => Option[T]) = {
+    val file = new BinaryFile(path)
+    var result = Option.empty[T]
+    try {
+      result = read(file)
+      result
+    } finally if (result.isEmpty) file.close()
+  }
+
+  private def readDebugInfo(
+      executable: File,
+      file: BinaryFile
+  ): Option[DebugInfo] = {
     val magic = file.readInt()
     file.seek(0)
     val offset = vmoffset.get_vmoffset()
@@ -128,13 +142,14 @@ private[runtime] object Backtrace {
             val dSYM = new File(
               s"${executable}.dSYM/Contents/Resources/DWARF/${executable.getName()}"
             )
-            if (dSYM.exists()) {
-              val dSYMFile = new BinaryFile(dSYM)
-              val dSYMMacho = MachO.parse(dSYMFile)
-              // Validate the macho in dSYM has the same build uuid.
-              if (dSYMMacho.uuid == macho.uuid) readMacho(dSYMFile, dSYMMacho)
-              else None
-            } else None
+            if (dSYM.exists())
+              readFile(dSYM) { dSYMFile =>
+                val dSYMMacho = MachO.parse(dSYMFile)
+                // Validate the macho in dSYM has the same build uuid.
+                if (dSYMMacho.uuid == macho.uuid) readMacho(dSYMFile, dSYMMacho)
+                else None
+              }
+            else None
           }
           .map(new DebugInfo(_, offset, false))
       } else None

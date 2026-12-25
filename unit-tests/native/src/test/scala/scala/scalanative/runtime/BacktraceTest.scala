@@ -1,6 +1,6 @@
 package scala.scalanative.runtime
 
-import java.nio.file.Files
+import java.nio.file.{Files, Paths}
 import java.nio.{ByteBuffer, ByteOrder}
 
 import org.junit.Assert._
@@ -11,8 +11,14 @@ import scala.scalanative.meta.LinktimeInfo
 
 class BacktraceTest {
 
-  /** A PE file with valid headers, whose debug sections all refer to `data` */
-  private def peFile(data: scala.Array[Byte], sectionSize: Int): String = {
+  private val debugSections = Seq(".debug_info", ".debug_abbrev", ".debug_str")
+
+  /** A PE file with valid headers, whose sections all refer to `data` */
+  private def peFile(
+      data: scala.Array[Byte],
+      sectionSize: Int,
+      sectionNames: Seq[String] = debugSections
+  ): String = {
     val sections = 200
     val strings = 320
     val dataStart = 512
@@ -22,13 +28,13 @@ class BacktraceTest {
     image.putShort(0, 0x5a4d.toShort)
     image.putInt(0x3c, 64)
     image.putInt(64, 0x4550)
-    image.putShort(70, 3.toShort) // number of sections
+    image.putShort(70, sectionNames.length.toShort) // number of sections
     image.putInt(76, strings) // symbol table, without symbols
     image.putShort(84, 112.toShort) // size of the optional header
     image.putShort(88, 0x20b.toShort)
 
     var name = 4
-    Seq(".debug_info", ".debug_abbrev", ".debug_str").zipWithIndex.foreach {
+    sectionNames.zipWithIndex.foreach {
       case (sectionName, idx) =>
         val header = sections + idx * 40
         s"/$name".getBytes().zipWithIndex.foreach {
@@ -70,10 +76,12 @@ class BacktraceTest {
 
   @Test def ignoresUnreadableExecutable(): Unit = {
     val headerOnly = Files.createTempFile("backtrace", ".exe")
-    headerOnly.toFile.deleteOnExit()
     Files.write(headerOnly, "MZ??".getBytes())
-    Seq(headerOnly.toString, "does-not-exist", null).foreach { file =>
+    val stripped = peFile(scala.Array.empty, 0, Seq(".text_section"))
+    Seq(headerOnly.toString, stripped, "does-not-exist", null).foreach { file =>
       assertEquals(file, None, Backtrace.loadDebugInfo(file))
     }
+    // Fails on Windows while a file is open
+    Seq(headerOnly, Paths.get(stripped)).foreach(Files.delete(_))
   }
 }
