@@ -141,7 +141,8 @@ trait NativeThread {
   @nowarn("msg=Catching Throwable")
   final def setName(name: String): Unit = {
     val isCurrent = NativeThread.currentNativeThread eq this
-    // External threads belong to the host, the main thread has no handle
+    // External threads belong to the host, the main thread has no
+    // handle on Windows
     if (!isExternalThread && (state ne State.Terminated) &&
         (isCurrent || !isMainThread))
       try setOSThreadName(name, isCurrent)

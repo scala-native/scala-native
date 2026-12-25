@@ -9,6 +9,7 @@
 package org.scalanative.testsuite.javalib.lang
 
 import java.lang._
+import java.util.concurrent.locks.LockSupport
 import java.util.concurrent.{Executors, FutureTask}
 
 import org.junit.Assert._
@@ -121,6 +122,45 @@ class ThreadTest {
     assertEquals(3, thread.getPriority())
     thread.setPriority(2)
     assertEquals(2, thread.getPriority())
+  }
+
+  @Test def setPriorityOfCurrentThread(): Unit = {
+    val thread = Thread.currentThread()
+    val previous = thread.getPriority()
+    try {
+      thread.setPriority(Thread.MIN_PRIORITY)
+      assertEquals(Thread.MIN_PRIORITY, thread.getPriority())
+    } finally thread.setPriority(previous)
+    assertEquals(previous, thread.getPriority())
+  }
+
+  @Test def setPriorityOfTerminatedThread(): Unit = {
+    assumeMultithreadingIsEnabled()
+
+    // glibc unmaps such a stack, which holds the pthread_t, when a thread exits
+    val stackSize = 64L * 1024 * 1024
+    val thread =
+      new Thread(null, () => (), "terminated-priority-test", stackSize)
+    thread.start()
+    thread.join()
+    Thread.sleep(100)
+    thread.setPriority(Thread.MAX_PRIORITY)
+    assertEquals(Thread.State.TERMINATED, thread.getState())
+  }
+
+  @Test def setPriorityDoesNotTakeMonitorOfThread(): Unit = {
+    assumeMultithreadingIsEnabled()
+
+    val target = new Thread(() => LockSupport.park(), "priority-target")
+    target.setDaemon(true)
+    target.start()
+    val setter = new Thread(() => target.setPriority(Thread.MIN_PRIORITY))
+    target.synchronized {
+      setter.start()
+      setter.join(10000)
+      assertFalse(setter.isAlive())
+    }
+    LockSupport.unpark(target)
   }
 
   @Test def defaultThreadFactoryRespectsThreadGroupMaximum(): Unit = {

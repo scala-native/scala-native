@@ -85,8 +85,7 @@ private[java] class PosixThread(
   }
 
   private val handle: pthread_t =
-    if (isMainThread) 0.toUSize // main thread
-    else if (isExternalThread) pthread_self()
+    if (isMainThread || isExternalThread) pthread_self()
     else if (!isMultithreadingEnabled)
       throw new LinkageError(
         "Multithreading support disabled - cannot create new threads"
@@ -120,7 +119,7 @@ private[java] class PosixThread(
 
   override def onTermination(): Unit = {
     if (isMultithreadingEnabled) {
-      terminated = true
+      this.synchronized { terminated = true }
       UnparkGuard.close(unparkGuardAtomic)
       pthread_cond_destroy(condition(0))
       pthread_cond_destroy(condition(1))
@@ -132,11 +131,15 @@ private[java] class PosixThread(
   override def setPriority(
       priority: CInt
   ): Unit = if (isMultithreadingEnabled) {
-    val schedParam = stackalloc[sched_param]()
-    val policy = stackalloc[CInt]()
-    if (0 == pthread_getschedparam(handle, policy, schedParam)) {
-      schedParam.priority = priorityMapping(priority, !policy)
-      pthread_setschedparam(handle, !policy, schedParam)
+    // The handle is not valid after the thread exits
+    this.synchronized {
+      if (terminated) return
+      val schedParam = stackalloc[sched_param]()
+      val policy = stackalloc[CInt]()
+      if (0 == pthread_getschedparam(handle, policy, schedParam)) {
+        schedParam.priority = priorityMapping(priority, !policy)
+        pthread_setschedparam(handle, !policy, schedParam)
+      }
     }
   }
 
