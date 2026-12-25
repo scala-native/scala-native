@@ -82,6 +82,16 @@ class FilesProbeContentTypeTest {
     }
   }
 
+  @Test def acceptsOnlyTokens(): Unit = {
+    val special = "x!#$%&'*+-.^_`{|}~/y!#$%&'*+-.^_`{|}~"
+    withFileNameMap(special)(assertEquals(special, probe("missing.sn-map")))
+    ("()<>@,:\\\"[]?=".toSeq ++ Seq('\u0001', '\u007f', '\u00e9'))
+      .flatMap(c => Seq(s"x${c}y/map", s"x-test/x${c}y"))
+      .foreach { tpe =>
+        withFileNameMap(tpe)(assertNull(tpe, probe("missing.sn-map")))
+      }
+  }
+
   @Test def mimeTypesFiles(): Unit = {
     assumeFalse(isWindows)
     val types = new HashMap[String, String]()

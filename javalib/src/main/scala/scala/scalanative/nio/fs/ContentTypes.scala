@@ -50,8 +50,14 @@ object ContentTypes {
           .trim()
           .toLowerCase()
       val slash = tpe.indexOf('/')
-      val valid = slash > 0 && slash < tpe.length() - 1 &&
-        tpe.indexOf('/', slash + 1) < 0 && !tpe.exists(_.isWhitespace)
+      val valid = slash >= 0 && isToken(tpe.substring(0, slash)) &&
+        isToken(tpe.substring(slash + 1))
       if (valid) tpe else null
+    }
+
+  /** A `token` of RFC 2045: printable ASCII without `tspecials`. */
+  private def isToken(s: String): Boolean =
+    !s.isEmpty() && s.forall { c =>
+      c > ' ' && c < 0x7f && "()<>@,;:\\\"/[]?=".indexOf(c) < 0
     }
 }
