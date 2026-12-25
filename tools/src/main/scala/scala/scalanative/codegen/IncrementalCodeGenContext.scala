@@ -43,7 +43,10 @@ private[codegen] class IncrementalCodeGenContext(
   }
 
   def addEntry(packageName: String, defns: Seq[nir.Defn]): Unit = {
-    val hash = defns.foldLeft(seed + layoutsKey(defns))(_ + _.hashCode())
+    val hash = defns.foldLeft(seed + layoutsKey(defns)) { (key, defn) =>
+      val hash = key + defn.hashCode()
+      if (describesClasses) hash + positionsKey(defn) else hash
+    }
     val prevHash = pack2hashPrev.get(packageName)
     package2hash.put(packageName, hash)
     if (prevHash.forall(_ != hash)) {
@@ -110,6 +113,36 @@ private[codegen] class IncrementalCodeGenContext(
           (trt.name, trt.position, trt.traits.map(_.name)).##.toLong
       }
     )
+
+  /** Key of what the debug metadata describes of the instructions of `defn`: it
+   *  is not part of their equality.
+   */
+  private def positionsKey(defn: nir.Defn): Long = {
+    // Most are in the file of the previous one
+    var source: nir.SourceFile = null
+    var sourceHash = 0
+    var key = 0L
+    def add(pos: nir.SourcePosition): Unit = {
+      if (pos.source ne source) {
+        source = pos.source
+        sourceHash = source.##
+      }
+      key = ((key * 31 + sourceHash) * 31 + pos.line) * 31 + pos.column
+    }
+    add(defn.pos)
+    defn match {
+      case defn: nir.Defn.Define =>
+        defn.insts.foreach { inst =>
+          add(inst.pos)
+          inst match {
+            case let: nir.Inst.Let => key = key * 31 + let.scopeId.id
+            case _                 => ()
+          }
+        }
+      case _ => ()
+    }
+    key
+  }
 
   /** Key of the class layouts that code emitted for `defns` reads besides them:
    *  the size of each referenced class, see
