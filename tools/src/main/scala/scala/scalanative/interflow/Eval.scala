@@ -245,7 +245,7 @@ private[interflow] trait Eval { self: Interflow =>
           (dtarget, eargs) match {
             case (nir.Val.Global(name: nir.Global.Member, _), _)
                 if shallInline(name, eargs) =>
-              `inline`(name, eargs)
+              `inline`(name, eargs, srcPosition)
             case PolyInlined(polyInlined) =>
               polyInlined
             case _ =>
