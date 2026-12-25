@@ -80,4 +80,27 @@ class MemoryAccessSuite {
       Op.Store(Type.Long, ptr, Val.Long(42L), None, MemoryAccess.Field).show
     )
   }
+
+  @Test def overloadsWithoutAccess(): Unit = {
+    val order = Some(MemoryOrder.Unordered)
+    val value = Val.Long(42L)
+    val load = Op.Load(Type.Int, ptr, order, MemoryAccess.Raw)
+    val store = Op.Store(Type.Long, ptr, value, order, MemoryAccess.Raw)
+
+    assertEquals(load, new Op.Load(Type.Int, ptr, order))
+    assertEquals(load, Op.Load(Type.Int, ptr, order))
+    assertEquals(store, new Op.Store(Type.Long, ptr, value, order))
+    assertEquals(store, Op.Store(Type.Long, ptr, value, order))
+
+    val fieldLoad = load.copy(access = MemoryAccess.Field)
+    val fieldStore = store.copy(access = MemoryAccess.Field)
+    assertEquals(
+      Op.Load(Type.Long, ptr, None, MemoryAccess.Field),
+      fieldLoad.copy(Type.Long, ptr, None)
+    )
+    assertEquals(
+      Op.Store(Type.Long, ptr, value, None, MemoryAccess.Field),
+      fieldStore.copy(Type.Long, ptr, value, None)
+    )
+  }
 }

@@ -2,6 +2,7 @@ package scala.scalanative
 package nir
 
 import scala.annotation.nowarn
+import scala.runtime.{AbstractFunction3, AbstractFunction4}
 import scala.util.hashing.MurmurHash3
 
 import util.unreachable
@@ -117,19 +118,71 @@ sealed abstract class Op {
 object Op {
   // low-level
   final case class Call(ty: Type.Function, ptr: Val, args: Seq[Val]) extends Op
+  // `access` was added within the 0.5.x series. The overloads of `this`,
+  // `apply` and `copy` without it, and the function types of the companions,
+  // keep code compiled against older versions linking. An explicit `copy`
+  // disables the synthetic one, so both have to be defined.
   final case class Load(
       ty: Type,
       ptr: Val,
       memoryOrder: Option[MemoryOrder] = None,
       access: MemoryAccess = MemoryAccess.Raw
-  ) extends Op
+  ) extends Op {
+    def this(ty: Type, ptr: Val, memoryOrder: Option[MemoryOrder]) =
+      this(ty, ptr, memoryOrder, MemoryAccess.Raw)
+
+    def copy(
+        ty: Type = this.ty,
+        ptr: Val = this.ptr,
+        memoryOrder: Option[MemoryOrder] = this.memoryOrder,
+        access: MemoryAccess = this.access
+    ): Load = new Load(ty, ptr, memoryOrder, access)
+
+    def copy(ty: Type, ptr: Val, memoryOrder: Option[MemoryOrder]): Load =
+      new Load(ty, ptr, memoryOrder, this.access)
+  }
+  object Load extends AbstractFunction3[Type, Val, Option[MemoryOrder], Load] {
+    def apply(ty: Type, ptr: Val, memoryOrder: Option[MemoryOrder]): Load =
+      new Load(ty, ptr, memoryOrder, MemoryAccess.Raw)
+  }
   final case class Store(
       ty: Type,
       ptr: Val,
       value: Val,
       memoryOrder: Option[MemoryOrder] = None,
       access: MemoryAccess = MemoryAccess.Raw
-  ) extends Op
+  ) extends Op {
+    def this(
+        ty: Type,
+        ptr: Val,
+        value: Val,
+        memoryOrder: Option[MemoryOrder]
+    ) = this(ty, ptr, value, memoryOrder, MemoryAccess.Raw)
+
+    def copy(
+        ty: Type = this.ty,
+        ptr: Val = this.ptr,
+        value: Val = this.value,
+        memoryOrder: Option[MemoryOrder] = this.memoryOrder,
+        access: MemoryAccess = this.access
+    ): Store = new Store(ty, ptr, value, memoryOrder, access)
+
+    def copy(
+        ty: Type,
+        ptr: Val,
+        value: Val,
+        memoryOrder: Option[MemoryOrder]
+    ): Store = new Store(ty, ptr, value, memoryOrder, this.access)
+  }
+  object Store
+      extends AbstractFunction4[Type, Val, Val, Option[MemoryOrder], Store] {
+    def apply(
+        ty: Type,
+        ptr: Val,
+        value: Val,
+        memoryOrder: Option[MemoryOrder]
+    ): Store = new Store(ty, ptr, value, memoryOrder, MemoryAccess.Raw)
+  }
   final case class Elem(ty: Type, ptr: Val, indexes: Seq[Val]) extends Op
   final case class Extract(aggr: Val, indexes: Seq[Int]) extends Op
   final case class Insert(aggr: Val, value: Val, indexes: Seq[Int]) extends Op
