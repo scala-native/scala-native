@@ -49,11 +49,10 @@ static inline void Heap_markBlocksDirty(Heap *heap, BlockMeta *first,
 bool Heap_isGrowingPossible(Heap *heap, uint32_t incrementInBlocks);
 uint32_t Heap_ReleasableBlocks(Heap *heap, uint32_t freeBlocks,
                                bool explicitCollection);
-void Heap_ReleaseBlocks(Heap *heap, BlockMeta *first, uint32_t count);
-uint32_t Heap_RegrowIncrement(Heap *heap, uint32_t increment);
-uint32_t Heap_ReclaimReleased(Heap *heap, uint32_t max);
+uint32_t Heap_ReleaseBlocks(Heap *heap, BlockMeta **first, uint32_t count);
+bool Heap_AddBlocks(Heap *heap, uint32_t count, bool contiguous, bool reuse);
+void Heap_Regrow(Heap *heap);
 void Heap_TrimReleasedTail(Heap *heap);
-void Heap_Grow(Heap *heap, uint32_t increment);
 void Heap_RefillEmergencyBlock(Heap *heap);
 void Heap_ThrowOutOfMemory(Heap *heap);
 void Heap_exitWithOutOfMemory(const char *details);

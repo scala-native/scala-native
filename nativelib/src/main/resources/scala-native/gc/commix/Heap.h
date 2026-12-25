@@ -104,6 +104,8 @@ bool Heap_Collect(Heap *heap, bool allowHeapGrowth, bool clearSoftReferences);
 void Heap_GrowIfNeeded(Heap *heap);
 // Gives free memory back to the OS after a sweep, see Heap_ReleasableBlocks
 void Heap_ReleaseIfNeeded(Heap *heap, bool explicitCollection);
+// Grows the heap for an allocation of `increment` blocks in a row. True if it
+// is worth retrying, false when out of memory.
 bool Heap_TryGrow(Heap *heap, uint32_t increment);
 bool Heap_BeginEmergencyAllocation(Heap *heap);
 

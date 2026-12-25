@@ -66,7 +66,9 @@ void Heap_Collect(Heap *heap, Stack *stack, bool clearSoftReferences);
 // False when the allocation should fail with an OutOfMemoryError
 bool Heap_RecoverAllocation(Heap *heap, size_t size, uint64_t generation);
 void Heap_Recycle(Heap *heap);
-bool Heap_TryGrow(Heap *heap, uint32_t increment);
+// Grows the heap, with the world stopped. With `contiguous`, for an allocation
+// of `increment` blocks in a row.
+bool Heap_TryGrow(Heap *heap, uint32_t increment, bool contiguous);
 bool Heap_BeginEmergencyAllocation(Heap *heap);
 
 #endif // IMMIX_HEAP_H

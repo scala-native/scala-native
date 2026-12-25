@@ -38,8 +38,10 @@ object MemoryMXBean {
      */
     def getHeapMemoryUsage(): MemoryUsage = {
       val init = GC.getInitHeapSize().toLong
-      val committed = GC.getTotalHeapSize().toLong
-      val used = committed - (GC.getFreeHeapSize().toLong min committed)
+      val usage = stackalloc[CSize](2)
+      GC.getHeapUsage(usage, usage + 1)
+      val committed = usage(0).toLong
+      val used = committed - usage(1).toLong
       val max = GC.getMaxHeapSize().toLong
       new MemoryUsage(init, used, committed, max max committed)
     }

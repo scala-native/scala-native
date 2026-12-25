@@ -435,8 +435,18 @@ BlockMeta *BlockAllocator_PollForRelease(BlockAllocator *blockAllocator,
                                        blockAllocator->blockMetaStart);
             size = 1U << i;
         }
-        if (superblock == NULL)
-            return NULL;
+        if (superblock == NULL) {
+            // What allocation during the sweep left of the extent it took last
+            BlockMeta *limit = blockAllocator->smallestSuperblock.limit;
+            size =
+                (uint32_t)(limit - blockAllocator->smallestSuperblock.cursor);
+            if (size == 0)
+                return NULL;
+            if (size > max)
+                size = max;
+            superblock = limit - size;
+            blockAllocator->smallestSuperblock.limit = superblock;
+        }
         if (size > max) {
             BlockAllocator_splitAndAdd(blockAllocator, superblock, size - max);
             superblock += size - max;
@@ -449,6 +459,15 @@ BlockMeta *BlockAllocator_PollForRelease(BlockAllocator *blockAllocator,
                               memory_order_relaxed);
     *count = size;
     return superblock;
+}
+
+void BlockAllocator_ReturnPolled(BlockAllocator *blockAllocator,
+                                 BlockMeta *first, uint32_t count) {
+    atomic_fetch_add_explicit(&blockAllocator->freeBlockCount, count,
+                              memory_order_relaxed);
+    BlockAllocator_splitAndAdd(blockAllocator, first, count);
+    atomic_fetch_add_explicit(&blockAllocator->sweptFreeBlockCount, count,
+                              memory_order_relaxed);
 }
 
 void BlockAllocator_FinishCoalescing(BlockAllocator *blockAllocator) {

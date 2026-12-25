@@ -263,8 +263,8 @@ word_t *LargeAllocator_Alloc(Heap *heap, size_t size) {
     LargeAllocator *largeAllocator = &currentMutatorThread->largeAllocator;
     bool clearSoft = false;
     // Retry the full recovery sequence (lazy sweep, collect, lazy sweep, grow)
-    // until an allocation succeeds or Heap_Grow exits with OOM. A single
-    // tryAlloc after Heap_Grow can race with another mutator stealing the
+    // until an allocation succeeds or Heap_TryGrow fails. A single
+    // tryAlloc after Heap_TryGrow can race with another mutator stealing the
     // freshly grown superblock; returning NULL would crash the inlined callers
     // at the header store.
     do {

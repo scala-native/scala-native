@@ -13,10 +13,18 @@ object Main {
     var head: Cell = null
     var i = 0
     while (i < CellCount) {
-      val cell = new Cell(0L, head)
-      assert(cell.value == 0L, s"cell $i not zeroed")
-      cell.value = seed + i
-      head = cell
+      head = new Cell(seed + i, head)
+      if (i % 8 == 0) {
+        // Read before any write, unlike the fields of a cell
+        val a = new Array[Long](4)
+        var j = 0
+        while (j < a.length) {
+          assert(a(j) == 0L, s"small array at cell $i not zeroed at $j")
+          a(j) = -1L
+          j += 1
+        }
+        sink = a
+      }
       i += 1
     }
     val arrays = new Array[Array[Long]](ArrayCount)
@@ -58,7 +66,23 @@ object Main {
     }
   }
 
+  // Released memory that is scattered between live objects does not fit a large
+  // array: the heap has to grow elsewhere for it
+  private def largeArrayAfterRelease(): Unit = {
+    var arrays = Array.tabulate(256)(_ => new Array[Long](128 * 1024))
+    val kept = arrays.zipWithIndex.collect { case (a, i) if i % 16 == 0 => a }
+    arrays = null
+    System.gc()
+    System.gc()
+    val before = heapMiB()
+    val large = new Array[Byte](64 << 20)
+    assert(large.forall(_ == 0), "large array not zeroed")
+    println(s"heap: $before MiB, with a 64 MiB array ${heapMiB()} MiB")
+    assert(kept.forall(_.forall(_ == 0L)), "kept arrays changed")
+  }
+
   def main(args: Array[String]): Unit = {
+    largeArrayAfterRelease()
     var live = build(1L)
     check(live, 1L)
     val grown = heapMiB()

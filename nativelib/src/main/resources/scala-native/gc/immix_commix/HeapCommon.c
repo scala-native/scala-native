@@ -21,7 +21,7 @@ void Heap_exitWithOutOfMemory(const char *details) {
     GC_LOG_ERROR("Out of heap space %s", details);
     StackTrace_PrintStackTrace();
     fflush(stdout);
-    // _Exit rather than exit: Heap_Grow holds the blockAllocator lock here, and
+    // _Exit rather than exit: the blockAllocator lock can be held here, and
     // exit() would run shutdown hooks on a spawned thread whose
     // MutatorThread_init blocks on that same lock, hanging the process.
     _Exit(1);
@@ -56,8 +56,9 @@ uint32_t Heap_ReleasableBlocks(Heap *heap, uint32_t freeBlocks,
         return 0;
     double keptFreeRatio =
         explicitCollection ? maxFreeRatio : (1.0 + maxFreeRatio) / 2.0;
-    uint64_t target =
-        (uint64_t)((committed - freeBlocks) / (1.0 - keptFreeRatio)) + 1;
+    // Infinite, or not a number, when keptFreeRatio rounds to 1
+    double kept = (committed - freeBlocks) / (1.0 - keptFreeRatio);
+    uint64_t target = kept < committed ? (uint64_t)kept + 1 : committed;
     uint64_t floor = heap->minBlockCount;
     uint64_t early = (EARLY_GROWTH_THRESHOLD + SPACE_USED_PER_BLOCK - 1) /
                      SPACE_USED_PER_BLOCK;
@@ -100,23 +101,33 @@ static bool Heap_decommitInner(void *start, size_t size) {
 }
 
 /**
- * Gives the memory of the free blocks [first, first + count), taken out of the
- * block allocator, back to the OS, and takes them out of the heap size.
+ * Gives the memory of the free blocks [*first, *first + count) back to the OS
+ * and takes them out of the heap size. The caller keeps them out of the block
+ * allocator. Leaves out blocks that share a page with a block outside of the
+ * range: sets `first` to the first block released, and returns their number, 0
+ * if the OS took none.
  */
-void Heap_ReleaseBlocks(Heap *heap, BlockMeta *first, uint32_t count) {
-    uint32_t index = BlockMeta_GetBlockIndex(heap->blockMetaStart, first);
-    word_t *start = Block_GetStartFromIndex(heap->heapStart, index);
+uint32_t Heap_ReleaseBlocks(Heap *heap, BlockMeta **first, uint32_t count) {
+    uint32_t index = BlockMeta_GetBlockIndex(heap->blockMetaStart, *first);
     size_t page = memoryPageSize();
-    // A block that shares a page with a block in use keeps its memory.
-    bool decommitted =
-        Heap_decommitInner(start, (size_t)count * BLOCK_TOTAL_SIZE);
-    for (uint32_t i = 0; i < count; i++) {
-        BlockMeta_SetFlag(first + i, block_released);
-        uintptr_t blockStart = (uintptr_t)start + (size_t)i * BLOCK_TOTAL_SIZE;
-        if (decommitted && blockStart % page == 0 &&
-            (blockStart + BLOCK_TOTAL_SIZE) % page == 0)
-            heap->blockDirty[index + i] = 0;
+    if (page > BLOCK_TOTAL_SIZE) {
+        uint32_t pageBlocks = (uint32_t)(page / BLOCK_TOTAL_SIZE);
+        uintptr_t address =
+            (uintptr_t)Block_GetStartFromIndex(heap->heapStart, index);
+        uint32_t skipped =
+            (uint32_t)((page - address % page) % page / BLOCK_TOTAL_SIZE);
+        if (skipped >= count)
+            return 0;
+        index += skipped;
+        count = (count - skipped) / pageBlocks * pageBlocks;
     }
+    word_t *start = Block_GetStartFromIndex(heap->heapStart, index);
+    if (count == 0 || !memoryDecommit(start, (size_t)count * BLOCK_TOTAL_SIZE))
+        return 0;
+    *first = BlockMeta_GetFromIndex(heap->blockMetaStart, index);
+    for (uint32_t i = 0; i < count; i++)
+        BlockMeta_SetFlag(*first + i, block_released);
+    memset(&heap->blockDirty[index], 0, count);
 #ifndef _WIN32
     // The cleared metadata of a free block is all zero. Windows would fault on
     // reading it decommitted, when a conservative root points into the block.
@@ -131,42 +142,63 @@ void Heap_ReleaseBlocks(Heap *heap, BlockMeta *first, uint32_t count) {
     __atomic_fetch_sub(&heap->blockCount, count, __ATOMIC_RELAXED);
     heap->heapSize -= (size_t)count * SPACE_USED_PER_BLOCK;
     GC_LOG_DEBUG("Released %" PRIu32 " blocks at %p", count, (void *)start);
+    return count;
+}
+
+static void Heap_addFreeBlocks(Heap *heap, BlockMeta *first, uint32_t count) {
+    for (BlockMeta *block = first; block < first + count; block++) {
+        BlockMeta_SetFlag(block, block_free);
+#if defined(SCALANATIVE_GC_COMMIX) && defined(GC_ASSERTIONS)
+        block->debugFlag = dbg_free;
+#endif
+    }
+    heap->heapSize += (size_t)count * SPACE_USED_PER_BLOCK;
+    BlockAllocator_AddFreeBlocks(&blockAllocator, first, count);
+    __atomic_fetch_add(&heap->blockCount, count, __ATOMIC_RELEASE);
+}
+
+// Windows does not over-commit: the memory is committed when the heap grows
+// into it, and the OS can refuse. Nothing changes then.
+static bool Heap_commitBlocks(Heap *heap, BlockMeta *first, uint32_t count) {
+    return memoryCommit(
+        BlockMeta_GetBlockStart(heap->blockMetaStart, heap->heapStart, first),
+        (size_t)count * BLOCK_TOTAL_SIZE);
+}
+
+/** Adds `count` blocks above the heap's range, false if the OS refuses. */
+static bool Heap_extend(Heap *heap, uint32_t count) {
+    BlockMeta *first = (BlockMeta *)heap->blockMetaEnd;
+    if (!Heap_commitBlocks(heap, first, count))
+        return false;
+    heap->heapEnd += (size_t)count * WORDS_IN_BLOCK;
+    heap->blockMetaEnd = (word_t *)(first + count);
+    heap->lineMetaEnd +=
+        (size_t)count * LINE_COUNT * LINE_METADATA_SIZE / WORD_SIZE;
+    Heap_addFreeBlocks(heap, first, count);
+    return true;
 }
 
 /**
- * Returns up to `max` released blocks, lowest first, to the block allocator
- * and the heap size. Immix has to end the block allocator's sweep after it.
+ * Returns up to `max` released blocks of [current, limit), lowest first, to the
+ * heap. Fewer than there are when the OS refuses the memory.
  */
-uint32_t Heap_ReclaimReleased(Heap *heap, uint32_t max) {
-    BlockMeta *current = (BlockMeta *)heap->blockMetaStart;
-    BlockMeta *end = (BlockMeta *)heap->blockMetaEnd;
+static uint32_t Heap_reclaim(Heap *heap, BlockMeta *current, BlockMeta *limit,
+                             uint32_t max) {
     uint32_t reclaimed = 0;
-    while (heap->releasedBlockCount > 0 && reclaimed < max && current < end) {
-        if (!BlockMeta_IsReleased(current)) {
-            current++;
-            continue;
-        }
+    while (heap->releasedBlockCount > 0 && reclaimed < max && current < limit) {
         BlockMeta *first = current;
-        while (current < end && BlockMeta_IsReleased(current) &&
+        while (current < limit && BlockMeta_IsReleased(current) &&
                reclaimed + (uint32_t)(current - first) < max)
             current++;
         uint32_t count = (uint32_t)(current - first);
-#ifdef _WIN32
-        if (!memoryCommit(BlockMeta_GetBlockStart(heap->blockMetaStart,
-                                                  heap->heapStart, first),
-                          (size_t)count * BLOCK_TOTAL_SIZE))
-            Heap_exitWithOutOfMemory("reclaim heap, commit memory");
-#endif
-        for (BlockMeta *block = first; block < current; block++) {
-            BlockMeta_SetFlag(block, block_free);
-#if defined(SCALANATIVE_GC_COMMIX) && defined(GC_ASSERTIONS)
-            block->debugFlag = dbg_free;
-#endif
+        if (count == 0) {
+            current++;
+            continue;
         }
+        if (!Heap_commitBlocks(heap, first, count))
+            break;
         heap->releasedBlockCount -= count;
-        heap->heapSize += (size_t)count * SPACE_USED_PER_BLOCK;
-        BlockAllocator_AddFreeBlocks(&blockAllocator, first, count);
-        __atomic_fetch_add(&heap->blockCount, count, __ATOMIC_RELEASE);
+        Heap_addFreeBlocks(heap, first, count);
         reclaimed += count;
     }
     if (reclaimed > 0)
@@ -175,17 +207,80 @@ uint32_t Heap_ReclaimReleased(Heap *heap, uint32_t max) {
 }
 
 /**
- * Growth by `increment` blocks, raised to the heap's size before System.gc()
- * last released memory, the first time it grows after that.
+ * The lowest `count` blocks in a row that are free once their released ones,
+ * counted in `released`, are reclaimed. Commix only looks at released blocks:
+ * others flagged free can be in the batch of a running thread.
  */
-uint32_t Heap_RegrowIncrement(Heap *heap, uint32_t increment) {
+static BlockMeta *Heap_findRun(Heap *heap, uint32_t count, uint32_t *released) {
+    BlockMeta *end = (BlockMeta *)heap->blockMetaEnd;
+    uint32_t size = 0;
+    *released = 0;
+    for (BlockMeta *block = (BlockMeta *)heap->blockMetaStart; block < end;
+         block++) {
+        if (BlockMeta_IsReleased(block)) {
+            size++;
+            (*released)++;
+#ifdef SCALANATIVE_GC_IMMIX
+        } else if (BlockMeta_IsFree(block)) {
+            size++;
+#endif
+        } else {
+            size = 0;
+            *released = 0;
+        }
+        if (size == count)
+            return block + 1 - count;
+    }
+    return NULL;
+}
+
+/**
+ * Adds free blocks to the heap, released ones first if `reuse` is set. With
+ * `contiguous`, an allocation needs `count` blocks in a row: released blocks
+ * that are scattered do not serve it, so the heap's range is extended instead.
+ * With no room for that either, all released blocks are returned, for the next
+ * collection to join them with their free neighbours.
+ * False when the allocation cannot succeed, or if nothing was added. Needs the
+ * block allocator's lock. Immix has to end the block allocator's sweep after.
+ */
+bool Heap_AddBlocks(Heap *heap, uint32_t count, bool contiguous, bool reuse) {
+    BlockMeta *start = (BlockMeta *)heap->blockMetaStart;
+    BlockMeta *end = (BlockMeta *)heap->blockMetaEnd;
+    uint32_t released = heap->releasedBlockCount;
+    uint32_t room = heap->maxBlockCount - Heap_blockRange(heap);
+    if (contiguous) {
+        if (reuse && released > 0) {
+            uint32_t inRun;
+            BlockMeta *run = Heap_findRun(heap, count, &inRun);
+            if (run != NULL)
+                return Heap_reclaim(heap, run, run + count, inRun) == inRun;
+        }
+        if (count <= room)
+            return Heap_extend(heap, count);
+        if (released == 0)
+            return false;
+        // Not reusable yet: the allocation is retried after the sweep
+        return !reuse || Heap_reclaim(heap, start, end, released) == released;
+    }
+    uint32_t reclaimed = reuse ? Heap_reclaim(heap, start, end, count) : 0;
+    uint32_t extension = count - reclaimed;
+    if (extension > room)
+        extension = room;
+    return (extension > 0 && Heap_extend(heap, extension)) || reclaimed > 0;
+}
+
+/**
+ * Returns the heap to its size before System.gc() last released memory, the
+ * first time it grows after that. The allocation that made it grow does not
+ * depend on it, so it does not matter if the OS refuses.
+ */
+void Heap_Regrow(Heap *heap) {
     uint32_t goal = heap->regrowBlockCount;
     heap->regrowBlockCount = 0;
     if (goal > heap->maxBlockCount)
         goal = heap->maxBlockCount;
-    if (goal > heap->blockCount + increment)
-        increment = goal - heap->blockCount;
-    return increment;
+    if (goal > heap->blockCount)
+        Heap_AddBlocks(heap, goal - heap->blockCount, false, true);
 }
 
 /** Ends the heap's range at its highest block that is not released. */
@@ -256,12 +351,6 @@ void Heap_ThrowOutOfMemory(Heap *heap) {
     }
     void *error = scalanative_createOutOfMemoryError();
     scalanative_throw(error);
-}
-
-void Heap_Grow(Heap *heap, uint32_t incrementInBlocks) {
-    if (!Heap_TryGrow(heap, incrementInBlocks)) {
-        Heap_exitWithOutOfMemory("grow heap");
-    }
 }
 
 #endif // SCALANATIVE_GC_IMMIX || SCALANATIVE_GC_COMMIX
