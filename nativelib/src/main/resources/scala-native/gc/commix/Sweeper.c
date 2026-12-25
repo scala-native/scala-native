@@ -667,10 +667,9 @@ void Sweeper_ClearIsSwept(Heap *heap) {
     BlockMeta *current = (BlockMeta *)heap->blockMetaStart;
     BlockMeta *limit = (BlockMeta *)heap->blockMetaEnd;
     BlockMeta *reserveFirst = (BlockMeta *)blockAllocator.reservedSuperblock;
-    BlockMeta *reserveLimit =
-        reserveFirst == NULL ? NULL : reserveFirst + SWEEP_RESERVE_BLOCKS;
     while (current < limit) {
-        if (current < reserveFirst || current >= reserveLimit) {
+        if (reserveFirst == NULL || current < reserveFirst ||
+            current >= reserveFirst + SWEEP_RESERVE_BLOCKS) {
             current->debugFlag = dbg_must_sweep;
         }
         current++;
