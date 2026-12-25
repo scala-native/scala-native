@@ -496,6 +496,13 @@ object FileApiOps {
       )
   }
 
+  implicit class FileBasicInformationOps(
+      val ref: Ptr[FileBasicInformation]
+  ) extends AnyVal {
+    def fileAttributes: DWord = ref._5
+    def fileAttributes_=(v: DWord): Unit = ref._5 = v
+  }
+
   implicit class Win32FileAttributeDataOps(
       val ref: Ptr[Win32FileAttributeData]
   ) extends AnyVal {

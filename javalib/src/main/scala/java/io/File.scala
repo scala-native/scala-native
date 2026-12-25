@@ -458,14 +458,15 @@ class File(_path: String) extends Serializable with Comparable[File] {
         properPath,
         FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES
       ) { handle =>
-        attributesOf(handle).exists { attrs =>
+        attributesOf(handle).filterNot(_.isDirectory).exists { attrs =>
           val flags =
             if (enabled) attrs.flags | FILE_ATTRIBUTE_READONLY
             else attrs.flags & ~FILE_ATTRIBUTE_READONLY
           val info = stackalloc[FileBasicInformation]()
           // No flags at all would leave the attributes unchanged
-          info._5 = if (flags == 0.toUInt) FILE_ATTRIBUTE_NORMAL else flags
-          !attrs.isDirectory && SetFileInformationByHandle(
+          info.fileAttributes =
+            if (flags == 0.toUInt) FILE_ATTRIBUTE_NORMAL else flags
+          SetFileInformationByHandle(
             handle,
             FileBasicInfo,
             info,

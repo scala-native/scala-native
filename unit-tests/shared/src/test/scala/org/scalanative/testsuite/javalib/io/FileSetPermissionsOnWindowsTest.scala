@@ -96,7 +96,7 @@ class FileSetPermissionsOnWindowsTest {
       view.setArchive(archive)
       val time = 1000000000000L
       assertTrue(file.setLastModified(time))
-      for (readOnly <- Seq(true, false)) {
+      for (readOnly <- booleans) {
         assertTrue(file.setWritable(!readOnly))
         check(file, readOnly, canWrite = !readOnly)
         val attributes = view.readAttributes()
