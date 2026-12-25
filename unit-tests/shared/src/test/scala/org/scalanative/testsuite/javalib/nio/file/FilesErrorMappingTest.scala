@@ -137,6 +137,61 @@ class FilesErrorMappingTest {
     assertEquals(missing.toString, e.getFile())
   }
 
+  // Any other class of FileSystemException is a different error
+  private def assertUnspecified(file: Path)(code: => Any): Unit = {
+    val e = assertThrows(classOf[FileSystemException], code)
+    assertEquals(classOf[FileSystemException], e.getClass())
+    assertEquals(file.toString, e.getFile())
+    assertNotNull("reason", e.getReason())
+  }
+
+  @Test def toRealPathOfMissingFileWithoutFollowingLinks(): Unit =
+    withTempDirectory { dir =>
+      assertThrows(
+        classOf[NoSuchFileException],
+        dir.resolve("missing").toRealPath(LinkOption.NOFOLLOW_LINKS)
+      )
+    }
+
+  @Test def toRealPathOfChildOfFileOnWindows(): Unit = {
+    assumeTrue(isWindows)
+    withTempDirectory { dir =>
+      val child = Files.createFile(dir.resolve("file")).resolve("child")
+      assertUnspecified(child)(child.toRealPath())
+      assertUnspecified(child)(child.toRealPath(LinkOption.NOFOLLOW_LINKS))
+    }
+  }
+
+  @Test def toRealPathOfLinkLoopOnWindows(): Unit = {
+    assumeTrue(isWindows)
+    assumeTrue("symbolic links", Platform.canCreateSymbolicLinks)
+    withTempDirectory { dir =>
+      val link = dir.resolve("link")
+      Files.createSymbolicLink(link, link)
+      try {
+        assertUnspecified(link)(link.toRealPath())
+        assertEquals(
+          dir.toRealPath().resolve("link"),
+          link.toRealPath(LinkOption.NOFOLLOW_LINKS)
+        )
+      } finally Files.delete(link)
+    }
+  }
+
+  @Test def toRealPathWithoutFollowingLinksCorrectsNamesOnWindows(): Unit = {
+    assumeTrue(isWindows)
+    withTempDirectory { dir =>
+      Files.createFile(dir.resolve("File"))
+      val path = dir.resolve("x\\..\\fILE")
+      val real = dir.toRealPath().resolve("File").toString
+      assertEquals(real, path.toRealPath().toString)
+      assertEquals(
+        real,
+        path.toRealPath(LinkOption.NOFOLLOW_LINKS).toString
+      )
+    }
+  }
+
   @Test def readSymbolicLinkOfRegularFileThrowsNotLink(): Unit =
     withTempDirectory { dir =>
       val file = Files.createFile(dir.resolve("file"))

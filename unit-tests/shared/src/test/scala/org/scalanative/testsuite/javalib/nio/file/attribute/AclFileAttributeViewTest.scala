@@ -15,12 +15,10 @@ import org.scalanative.testsuite.utils.Platform
 import scala.scalanative.junit.utils.CollectionConverters._
 
 class AclFileAttributeViewTest {
+  import RestrictedFiles._
 
   @Before def onlyWindows(): Unit =
     assumeTrue("ACL views are tested only on Windows", Platform.isWindows)
-
-  private def lookupService =
-    FileSystems.getDefault().getUserPrincipalLookupService()
 
   private def withTempFile[T](fn: Path => T): T = {
     val file = Files.createTempFile("acl-view", ".txt")
@@ -29,9 +27,6 @@ class AclFileAttributeViewTest {
       fn(file)
     } finally Files.deleteIfExists(file)
   }
-
-  private def aclView(path: Path, options: LinkOption*) =
-    Files.getFileAttributeView(path, classOf[AclFileAttributeView], options: _*)
 
   private def entries(path: Path): Seq[AclEntry] =
     aclView(path).getAcl().toScalaSeq
@@ -46,10 +41,6 @@ class AclFileAttributeViewTest {
       }
     )
   }
-
-  // Elevated processes create files owned by BUILTIN\Administrators, a group.
-  private def currentUser =
-    lookupService.lookupPrincipalByName(System.getProperty("user.name"))
 
   @Test def accountNamesIncludeDomain(): Unit = withTempFile { file =>
     val owner = Files.getOwner(file)
@@ -141,40 +132,6 @@ class AclFileAttributeViewTest {
     finally view.setAcl(original)
   }
 
-  private def allow(permissions: AclEntryPermission*): ju.List[AclEntry] =
-    ju.Collections.singletonList(
-      AclEntry
-        .newBuilder()
-        .setType(AclEntryType.ALLOW)
-        .setPrincipal(currentUser)
-        .setPermissions(permissions: _*)
-        .build()
-    )
-
-  private val everything = AclEntryPermission.values().toSeq
-
-  // A file and a free path for a link to it, in separate directories
-  private def withTempTree(fn: (Path, Path) => Unit): Unit =
-    IoTestHelpers.withTemporaryDirectory { root =>
-      val fileDir = Files.createDirectory(root.toPath().resolve("files"))
-      val linkDir = Files.createDirectory(root.toPath().resolve("links"))
-      val file = Files.createFile(fileDir.resolve("file"))
-      val link = linkDir.resolve("link")
-      try fn(file, link)
-      finally {
-        Seq(fileDir, linkDir, file).foreach(
-          aclView(_, LinkOption.NOFOLLOW_LINKS).setAcl(allow(everything: _*))
-        )
-        Files.deleteIfExists(link)
-      }
-    }
-
-  // Without listing, attributes of the children need their own permission
-  private def denyListing(dir: Path): Unit =
-    aclView(dir).setAcl(
-      allow(everything.filter(_ != AclEntryPermission.LIST_DIRECTORY): _*)
-    )
-
   @Test def noFollowLinksNeedsOnlyAclPermissions(): Unit = withTempTree {
     (file, _) =>
       val view = aclView(file, LinkOption.NOFOLLOW_LINKS)
@@ -206,17 +163,6 @@ class AclFileAttributeViewTest {
     assertThrows(classOf[AccessDeniedException], view.getAcl())
     assertThrows(classOf[AccessDeniedException], view.setAcl(acl))
     assertThrows(classOf[AccessDeniedException], view.getOwner())
-  }
-
-  private def withTempLink(fn: (Path, Path) => Unit): Unit = {
-    assumeTrue(
-      "Symbolic link creation requires admin privileges or Developer Mode",
-      Platform.canCreateSymbolicLinks
-    )
-    withTempTree { (file, link) =>
-      Files.createSymbolicLink(link, file)
-      fn(file, link)
-    }
   }
 
   @Test def symbolicLinkToRestrictedFile(): Unit = withTempLink {
