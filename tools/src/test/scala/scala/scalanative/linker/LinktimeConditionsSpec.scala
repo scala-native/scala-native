@@ -1225,27 +1225,30 @@ class LinktimeConditionsSpec extends OptimizerSpec {
            |""".stripMargin
     )
 
-    def selected(result: ReachabilityAnalysis.Result): Set[Int] =
-      result.defns
-        .collect {
-          case d: nir.Defn.Define if (d.name match {
-                case nir.Global.Member(nir.Global.Top("Main$"), sig) =>
-                  sig.unmangled match {
-                    case nir.Sig.Method("select", _, _) => true
-                    case _                              => false
-                  }
-                case _ => false
-              }) =>
-            assertFalse(d.insts.exists(_.isInstanceOf[nir.Inst.LinktimeIf]))
-            d.insts.flatMap {
-              case nir.Inst.Ret(nir.Val.Int(v)) => Seq(v)
-              case nir.Inst.Jump(nir.Next.Label(_, Seq(nir.Val.Int(v)))) =>
-                Seq(v)
-              case _ => Nil
-            }
+    def selected(result: ReachabilityAnalysis.Result): Set[Int] = {
+      val selectDefns = result.defns.collect {
+        case d: nir.Defn.Define if (d.name match {
+              case nir.Global.Member(nir.Global.Top("Main$"), sig) =>
+                sig.unmangled match {
+                  case nir.Sig.Method("select", _, _) => true
+                  case _                              => false
+                }
+              case _ => false
+            }) =>
+          d
+      }
+      // An empty result must come from the linked method, not from its absence
+      assertEquals("Main.select must be linked", 1, selectDefns.size)
+      selectDefns.flatMap { d =>
+        assertFalse(d.insts.exists(_.isInstanceOf[nir.Inst.LinktimeIf]))
+        d.insts.flatMap {
+          case nir.Inst.Ret(nir.Val.Int(v))                          => Seq(v)
+          case nir.Inst.Jump(nir.Next.Label(_, Seq(nir.Val.Int(v)))) =>
+            Seq(v)
+          case _ => Nil
         }
-        .flatten
-        .toSet
+      }.toSet
+    }
 
     // The nested condition is in the removed branch, so `inner` is not needed
     linkWithProps(sources: _*)("outer" -> false) { (_, result) =>
