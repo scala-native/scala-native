@@ -121,7 +121,9 @@ object Main {
       s"Expected methods missing: ${missing.mkString(", ")}$trace"
     )
     if (hasLines) {
-      val mispositioned = ourMethods.filterNot { e =>
+      // Without the static forwarder, which is not in the source
+      val methods = ourMethods.filter(_.getClassName == "Main$")
+      val mispositioned = methods.filterNot { e =>
         e.getFileName != null && e.getFileName.endsWith("Main.scala") &&
         callLines(e.getMethodName).contains(e.getLineNumber)
       }
