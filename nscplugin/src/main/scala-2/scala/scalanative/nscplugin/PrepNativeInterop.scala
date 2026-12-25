@@ -672,6 +672,15 @@ abstract class PrepNativeInterop[G <: Global with Singleton](
         case _ =>
           false
       }
+      def hasClassCast(tree: Tree): Boolean = tree match {
+        case TypeApply(Select(_, _), List(castTpt))
+            if (tree.symbol == Any_asInstanceOf || tree.symbol == Object_asInstanceOf) &&
+              castTpt.tpe.dealiasWiden.typeSymbol == ClassClass =>
+          true
+        case Typed(inner, _) => hasClassCast(inner)
+        case Block(_, expr)  => hasClassCast(expr)
+        case _               => false
+      }
       val fieldName = args.lastOption match {
         case Some(Literal(Constant(name: String))) => name
         case Some(tree)                            =>
@@ -736,19 +745,32 @@ abstract class PrepNativeInterop[G <: Global with Singleton](
         return fail(
           s"Atomic field updater type does not match field $fieldName, expected ${expectedType.erasure} but got ${fieldType.erasure}"
         )
-      val (quantified, underlyingAppTpe) = app.tpe.dealias match {
-        case ExistentialType(qsyms, underlying) => (qsyms.toSet, underlying)
-        case other                              => (Set.empty[Symbol], other)
+      val classTokenArgs =
+        if (expectedPrimitiveType.isDefined) args.take(1)
+        else args.take(2)
+      val (qlist, underlyingAppTpe) = app.tpe.dealias match {
+        case ExistentialType(qsyms, underlying) => (qsyms, underlying)
+        case other                              => (Nil, other)
       }
-      def boundsOf(arg: Type): (Type, Type) = {
-        val dealiased = arg.dealias
-        val sym = dealiased.typeSymbol
-        if (quantified.contains(sym) || sym.isExistential) {
-          sym.info.bounds match {
+      val quantified = qlist.toSet
+      def boundsOf(arg: Type): (Type, Type) = arg.dealias match {
+        case ExistentialType(List(qsym), body)
+            if body.dealias.typeSymbol == qsym =>
+          qsym.info.bounds match {
             case TypeBounds(lo, hi) => (lo.dealias, hi.dealias)
-            case _                  => (dealiased, dealiased)
+            case _                  => (arg.dealias, arg.dealias)
           }
-        } else (dealiased, dealiased)
+        case dealiased =>
+          val sym = dealiased.typeSymbol
+          if (quantified.contains(sym) || sym.isExistential) {
+            sym.info.bounds match {
+              case TypeBounds(lo, hi) => (lo.dealias, hi.dealias)
+              case _                  => (dealiased, dealiased)
+            }
+          } else {
+            val abstracted = existentialAbstraction(qlist, dealiased)
+            (abstracted, abstracted)
+          }
       }
       val updaterSym = underlyingAppTpe.dealiasWiden.typeSymbol
       underlyingAppTpe.dealiasWiden.baseType(updaterSym).typeArgs match {
@@ -766,14 +788,24 @@ abstract class PrepNativeInterop[G <: Global with Singleton](
           if (expectedPrimitiveType.isEmpty) {
             rest match {
               case promisedValue :: _ =>
+                val promisedFieldType =
+                  field.tpe
+                    .asSeenFrom(targetHi, field.owner)
+                    .finalResultType
+                    .dealias
+                val (fieldLo, fieldHi) = boundsOf(promisedFieldType)
                 val (valueLo, valueHi) = boundsOf(promisedValue)
+                val usesCastToken = classTokenArgs.exists(hasClassCast)
                 val writeOk =
                   valueLo.typeSymbol == NothingClass ||
-                    (valueLo.erasure <:< fieldType.erasure)
-                val readOk = fieldType.erasure <:< valueHi.erasure
+                    ((valueLo.erasure <:< fieldType.erasure) &&
+                    (!usesCastToken || (valueLo <:< fieldLo)))
+                val effectiveFieldHi =
+                  if (fieldHi =:= AnyTpe) ObjectTpe else fieldHi
+                val readOk = effectiveFieldHi <:< valueHi
                 if (!writeOk || !readOk)
                   return fail(
-                    s"Atomic field updater type does not match field $fieldName, expected ${promisedValue} but got $fieldType",
+                    s"Atomic field updater type does not match field $fieldName, expected ${promisedValue} but got $promisedFieldType",
                     args(1)
                   )
               case Nil => ()
@@ -792,9 +824,6 @@ abstract class PrepNativeInterop[G <: Global with Singleton](
         )
 
       {
-        val classTokenArgs =
-          if (expectedPrimitiveType.isDefined) args.take(1)
-          else args.take(2)
         val evalStats =
           classTokenArgs.filterNot(isPureClassToken).map(transform)
         val paramName = unit.freshTermName("atomicFieldTarget")

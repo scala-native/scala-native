@@ -90,11 +90,34 @@ class AtomicFieldUpdaterTests {
        |
        |class Node[A <: AnyRef] {
        |  @volatile var next: Node[A] = null
+       |  @volatile var elem: A = null.asInstanceOf[A]
        |}
+       |class UnboundedNode[A] {
+       |  @volatile var elem: A = null.asInstanceOf[A]
+       |}
+       |class SubNode extends Node[String]
        |object Node {
        |  val updater = AtomicReferenceFieldUpdater.newUpdater[Node[?], Node[?]](
        |    classOf[Node[?]], classOf[Node[?]], "next"
        |  )
+       |  val rawElemUpdater = AtomicReferenceFieldUpdater.newUpdater(
+       |    classOf[Node[?]], classOf[AnyRef], "elem"
+       |  )
+       |  val unboundedElemUpdater = AtomicReferenceFieldUpdater.newUpdater(
+       |    classOf[UnboundedNode[?]], classOf[AnyRef], "elem"
+       |  )
+       |  val subElemUpdater: AtomicReferenceFieldUpdater[SubNode, String] =
+       |    AtomicReferenceFieldUpdater.newUpdater(
+       |      classOf[Node[?]].asInstanceOf[Class[SubNode]],
+       |      classOf[AnyRef].asInstanceOf[Class[String]],
+       |      "elem"
+       |    )
+       |  val subNextUpdater: AtomicReferenceFieldUpdater[SubNode, Node[String]] =
+       |    AtomicReferenceFieldUpdater.newUpdater(
+       |      classOf[Node[?]].asInstanceOf[Class[SubNode]],
+       |      classOf[Node[?]].asInstanceOf[Class[Node[String]]],
+       |      "next"
+       |    )
        |}
        |"""
   )
@@ -319,6 +342,30 @@ class AtomicFieldUpdaterTests {
         "AtomicReferenceFieldUpdater.newUpdater(classOf[Target], classOf[String].asInstanceOf[Class[? >: Object]], \"value\")"
       ) -> "type does not match field value",
       errorFor(
+        "trait ValueBase; class ValueSub extends ValueBase; @volatile var value: ValueBase = null; def bad[A <: ValueBase] = AtomicReferenceFieldUpdater.newUpdater(classOf[Target], classOf[ValueBase].asInstanceOf[Class[A]], \"value\")",
+        "bad[ValueSub]"
+      ) -> "type does not match field value",
+      errorFor(
+        "@volatile var value: List[String] = Nil",
+        "AtomicReferenceFieldUpdater.newUpdater(classOf[Target], classOf[List[?]].asInstanceOf[Class[List[Integer]]], \"value\")"
+      ) -> "type does not match field value",
+      errorFor(
+        "@volatile var value: List[String] = Nil",
+        "AtomicReferenceFieldUpdater.newUpdater(classOf[Target], classOf[List[?]].asInstanceOf[Class[? <: List[Integer]]], \"value\")"
+      ) -> "type does not match field value",
+      errorFor(
+        "@volatile var value: List[String] = Nil",
+        "AtomicReferenceFieldUpdater.newUpdater(classOf[Target], classOf[List[?]].asInstanceOf[Class[? >: List[Integer]]], \"value\")"
+      ) -> "type does not match field value",
+      errorFor(
+        "class Cell[A <: AnyRef] { @volatile var elem: A = null.asInstanceOf[A] }; def bad[A <: AnyRef, B <: AnyRef] = AtomicReferenceFieldUpdater.newUpdater(classOf[Cell[?]].asInstanceOf[Class[Cell[A]]], classOf[AnyRef].asInstanceOf[Class[B]], \"elem\")",
+        "bad[String, Integer]"
+      ) -> "type does not match field elem",
+      errorFor(
+        "class Cell[A <: AnyRef] { @volatile var elem: A = null.asInstanceOf[A] }; def bad[A <: AnyRef] = AtomicReferenceFieldUpdater.newUpdater(classOf[Cell[?]].asInstanceOf[Class[Cell[A]]], classOf[AnyRef], \"elem\")",
+        "bad[String]"
+      ) -> "type does not match field elem",
+      errorFor(
         "@volatile var value: Int = 0; val name = \"value\"",
         "AtomicIntegerFieldUpdater.newUpdater(classOf[Target], name)"
       ) -> "field name must be a literal string",
@@ -506,6 +553,21 @@ class AtomicFieldUpdaterTests {
         case Inst.Let(_, Op.Call(_, Val.Global(m: Global.Member, _), _), _) =>
           m.sig.unmangled.show
       }
+      assertEquals(
+        s"expected single makeTarget call in $callees",
+        1,
+        callees.count(_.contains("makeTarget"))
+      )
+      assertEquals(
+        s"expected single makeValue call in $callees",
+        1,
+        callees.count(_.contains("makeValue"))
+      )
+      assertEquals(
+        s"expected single createReferenceFieldUpdater call in $callees",
+        1,
+        callees.count(_.contains("createReferenceFieldUpdater"))
+      )
       val targetIdx = callees.indexWhere(_.contains("makeTarget"))
       val valueIdx = callees.indexWhere(_.contains("makeValue"))
       val createIdx =
@@ -551,6 +613,16 @@ class AtomicFieldUpdaterTests {
               ) =>
             m.sig.unmangled.show
         }
+        assertEquals(
+          s"expected single inlined makeTarget call in $callees",
+          1,
+          callees.count(_.contains("makeTarget"))
+        )
+        assertEquals(
+          s"expected single createIntegerFieldUpdater call in $callees",
+          1,
+          callees.count(_.contains("createIntegerFieldUpdater"))
+        )
         val targetIdx = callees.indexWhere(_.contains("makeTarget"))
         val createIdx =
           callees.indexWhere(_.contains("createIntegerFieldUpdater"))

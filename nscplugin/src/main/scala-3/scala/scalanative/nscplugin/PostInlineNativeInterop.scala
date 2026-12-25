@@ -277,10 +277,16 @@ class PostInlineNativeInterop extends PluginPhase with VarHandleInterop {
       report.error(message, tree.srcPos)
       app
     }
-    def stripNullType(tpe: Type): Type = tpe.widenDealias match {
+    def stripNullType(tpe: Type): Type = tpe.dealias match {
+      case bounds: TypeBounds              => bounds
       case OrType(t1, t2) if t1.isNullType => stripNullType(t2)
       case OrType(t1, t2) if t2.isNullType => stripNullType(t1)
-      case widened                         => widened
+      case other                           =>
+        other.widenDealias match {
+          case OrType(t1, t2) if t1.isNullType => stripNullType(t2)
+          case OrType(t1, t2) if t2.isNullType => stripNullType(t1)
+          case widened                         => widened
+        }
     }
     val getClass = defn.ObjectClass.requiredMethod(nme.getClass_)
     def classLiteral(tree: Tree, allowGetClass: Boolean): Option[Type] =
@@ -331,6 +337,16 @@ class PostInlineNativeInterop extends PluginPhase with VarHandleInterop {
         bindings.isEmpty && isPureClassToken(expansion)
       case _ =>
         false
+    }
+    def hasClassCast(tree: Tree): Boolean = tree match {
+      case TypeApply(Select(_, selName), List(castTpt))
+          if (tree.symbol == defn.Any_asInstanceOf || selName.toString == "$asInstanceOf$") &&
+            stripNullType(castTpt.tpe).derivesFrom(defn.ClassClass) =>
+        true
+      case Typed(inner, _)     => hasClassCast(inner)
+      case Inlined(_, _, body) => hasClassCast(body)
+      case Block(_, expr)      => hasClassCast(expr)
+      case _                   => false
     }
 
     def matchesName(symbol: Symbol, name: String) =
@@ -409,7 +425,10 @@ class PostInlineNativeInterop extends PluginPhase with VarHandleInterop {
             args(1)
           )
       }
-    val fieldType = field.info.resultType.widenDealias
+    val fieldType =
+      fieldSym.info.resultType
+        .asSeenFrom(targetType, fieldSym.owner)
+        .widenDealias
     val erasedFieldType = core.TypeErasure.erasure(fieldType)
     val erasedExpectedType = core.TypeErasure.erasure(expectedType)
     if expectedPrimitiveType.isEmpty &&
@@ -424,20 +443,28 @@ class PostInlineNativeInterop extends PluginPhase with VarHandleInterop {
         s"Atomic field updater type does not match field $fieldName, expected $expectedType but got $fieldType"
       )
 
+    val classTokenArgs =
+      if expectedPrimitiveType.isDefined then args.take(1)
+      else args.take(2)
     val erasedTargetType = core.TypeErasure.erasure(targetType)
-    def boundsOf(arg: Type): (Type, Type) = arg.dealias match {
+    def boundsOf(arg: Type): (Type, Type) = stripNullType(arg) match {
       case TypeBounds(lo, hi) => (stripNullType(lo), stripNullType(hi))
-      case ref: TypeRef if ref.prefix.isInstanceOf[SkolemType] =>
+      case ref: TypeRef
+          if ref.prefix.isInstanceOf[SkolemType] ||
+            (ref.prefix match {
+              case AppliedType(_, targs) =>
+                targs.exists(_.isInstanceOf[TypeBounds])
+              case _ => false
+            }) =>
         ref.info match {
           case TypeBounds(lo, hi) => (stripNullType(lo), stripNullType(hi))
-          case _                  =>
-            val clean = stripNullType(ref)
-            (clean, clean)
+          case _                  => (ref, ref)
         }
       case other =>
-        val clean = stripNullType(other)
-        (clean, clean)
+        (other, other)
     }
+    def erasedConforms(lhs: Type, rhs: Type): Boolean =
+      (lhs <:< rhs)(using ctx.withPhase(ctx.base.erasurePhase.next))
     val promisedUpdaterType =
       stripNullType(app.tpe).baseType(stripNullType(app.tpe).typeSymbol)
     promisedUpdaterType match {
@@ -445,9 +472,9 @@ class PostInlineNativeInterop extends PluginPhase with VarHandleInterop {
         val (targetLo, targetHi) = boundsOf(promisedTarget)
         val targetLoOk =
           targetLo.isNothingType ||
-            (core.TypeErasure.erasure(targetLo) <:< erasedTargetType)
+            erasedConforms(core.TypeErasure.erasure(targetLo), erasedTargetType)
         val targetHiOk =
-          core.TypeErasure.erasure(targetHi) <:< erasedTargetType
+          erasedConforms(core.TypeErasure.erasure(targetHi), erasedTargetType)
         if !targetLoOk || !targetHiOk then
           return fail(
             s"Atomic field updater target type $promisedTarget does not conform to $targetType",
@@ -456,15 +483,23 @@ class PostInlineNativeInterop extends PluginPhase with VarHandleInterop {
         if expectedPrimitiveType.isEmpty then
           rest match {
             case promisedValue :: _ =>
+              val promisedFieldType =
+                fieldSym.info.resultType.asSeenFrom(targetHi, fieldSym.owner)
+              val (fieldLo, fieldHi) = boundsOf(promisedFieldType)
               val (valueLo, valueHi) = boundsOf(promisedValue)
+              val usesCastToken = classTokenArgs.exists(hasClassCast)
               val writeOk =
                 valueLo.isNothingType ||
-                  (core.TypeErasure.erasure(valueLo) <:< erasedFieldType)
-              val readOk =
-                erasedFieldType <:< core.TypeErasure.erasure(valueHi)
+                  (erasedConforms(
+                    core.TypeErasure.erasure(valueLo),
+                    erasedFieldType
+                  ) && (!usesCastToken || (valueLo <:< fieldLo)))
+              val effectiveFieldHi =
+                if fieldHi =:= defn.AnyType then defn.ObjectType else fieldHi
+              val readOk = effectiveFieldHi <:< valueHi
               if !writeOk || !readOk then
                 return fail(
-                  s"Atomic field updater type does not match field $fieldName, expected $promisedValue but got $fieldType",
+                  s"Atomic field updater type does not match field $fieldName, expected $promisedValue but got $effectiveFieldHi",
                   args(1)
                 )
             case Nil => ()
@@ -521,9 +556,6 @@ class PostInlineNativeInterop extends PluginPhase with VarHandleInterop {
           Select(updater, nme.asInstanceOf_),
           List(TypeTree(app.tpe))
         ).withSpan(app.span)
-    val classTokenArgs =
-      if expectedPrimitiveType.isDefined then args.take(1)
-      else args.take(2)
     val evalStats = classTokenArgs.filterNot(isPureClassToken)
     if evalStats.isEmpty then typedUpdater
     else Block(evalStats, typedUpdater).withSpan(app.span)
