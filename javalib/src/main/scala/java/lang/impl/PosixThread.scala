@@ -133,9 +133,11 @@ private[java] class PosixThread(
   override def setPriority(
       priority: CInt
   ): Unit = if (isMultithreadingEnabled) {
-    // The handle is not valid after the thread exits.
+    // The handle is not valid after the thread exits. A host thread can exit
+    // long before its onTermination.
     val guard = unparkGuardAtomic
-    if (UnparkGuard.tryEnter(guard))
+    if ((!isHostThread || (NativeThread.currentNativeThread eq this)) &&
+        UnparkGuard.tryEnter(guard))
       try {
         val schedParam = stackalloc[sched_param]()
         val policy = stackalloc[CInt]()

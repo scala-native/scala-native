@@ -26,6 +26,13 @@ trait NativeThread {
   def companion: NativeThread.Companion
   protected def isExternalThread: Boolean = false
 
+  /** Set for the main thread of a library. */
+  private[runtime] var isLibraryMainThread: scala.Boolean = false
+
+  /** The OS thread belongs to the host, which can end it at any time. */
+  protected final def isHostThread: scala.Boolean =
+    isExternalThread || isLibraryMainThread
+
   /** Overridden with the final `Thread.threadId()`, which nativelib cannot use:
    *  it also compiles with JDKs older than 19. `getId` can be overridden.
    */

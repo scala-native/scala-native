@@ -5,6 +5,7 @@ ID-02	all	both	success	initialized	-	all	true
 EXIT-02	all	both	success	initialized	-	all	true
 EXIT-03	all	both	fatal	initialized,abandoning-live-scope	Scala Native external thread: abandoned managed scopes	all	true
 EXIT-05	single	both	success	initialized,identity-retired,deferred-resources-reclaimed	-	immix,commix	true
+EXIT-06	multi	both	success	library-main-thread,external-thread	-	all	false
 CALL-01	all	cpp	success	initialized,entry-wrappers-complete,boxed-callback-unwound	-	all	true
 CALL-02	all	both	success	initialized	-	all	true
 CALL-03	all	cpp	success	initialized,callback-unwound,exception-described,exception-retained,scala-caught-callback	-	all	true

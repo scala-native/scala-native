@@ -14,6 +14,23 @@ object ExternalLifecycleChecks {
     payload = new java.lang.ref.WeakReference(value)
   }
 
+  /** A Scala thread, which never disposes exited host threads, sets the
+   *  priority of the calling one between the two callbacks.
+   */
+  @exported("external_test_set_priority_later")
+  def setPriorityLater(
+      await: CFuncPtr0[Long],
+      done: CFuncPtr0[Long]
+  ): Unit = {
+    val target = Thread.currentThread()
+    new Thread(() => {
+      NativeBridge.blockingCall(await)
+      target.setPriority(Thread.MAX_PRIORITY)
+      NativeBridge.blockingCall(done)
+      ()
+    }).start()
+  }
+
   @exported("external_test_check_reclaimed")
   def checkReclaimed(checkIdentity: Int): Unit = {
     var remaining = 8
