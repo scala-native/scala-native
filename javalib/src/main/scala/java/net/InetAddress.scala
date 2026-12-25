@@ -50,19 +50,8 @@ class InetAddress protected (ipAddress: Array[Byte], originalHost: String)
     if (obj == null || obj.getClass != this.getClass) {
       false
     } else {
-      /* Both address bytes and hostname must be the same.
-       * This is stricter Java/Scala concept of equality.
-       *
-       * Scala Native has historically used a looser sense of
-       * comparing only address bytes and letting hostname differ.
-       *
-       * This is analogous to the difference between a case-sensitive and
-       * insensitive test of strings. Each has its use case.
-       *
-       * Currently the looser comparison of InetAddress instances must be done
-       * manually.
-       */
-      this.hashCode() == obj.asInstanceOf[InetAddress].hashCode()
+      val that = obj.asInstanceOf[InetAddress]
+      ju.Arrays.equals(this.ipAddress, that.ipAddress)
     }
   }
 
@@ -126,12 +115,8 @@ class InetAddress protected (ipAddress: Array[Byte], originalHost: String)
   }
 
   override def hashCode(): Int = {
-    ju.Arrays.hashCode(ipAddress)
-    var res = 1
-    res = 31 * res + ju.Arrays.hashCode(ipAddress)
-    if (originalHost != null)
-      res = 31 * res + originalHost.hashCode()
-    res
+    if (ipAddress.length == 4) bytesToInt(ipAddress, 0)
+    else ju.Arrays.hashCode(ipAddress)
   }
 
   def isLinkLocalAddress(): Boolean = false
