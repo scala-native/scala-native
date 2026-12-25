@@ -2,9 +2,11 @@
 
 package java.lang
 
-import java.util.Objects
 import java.util.concurrent.locks.LockSupport
-import java.util.concurrent.{CountDownLatch, ForkJoinTask, TimeUnit}
+import java.util.concurrent.{
+  CountDownLatch, Executors, ForkJoinTask, RejectedExecutionException, ScheduledThreadPoolExecutor, TimeUnit
+}
+import java.util.{ArrayDeque, IdentityHashMap, Objects}
 
 import scala.noinline
 
@@ -35,7 +37,7 @@ private[java] final class VirtualThread(
     private var task: Runnable | Null
 ) extends Thread(name, characteristics)
     with runtime.VirtualThread {
-  import java.lang.VirtualThread.{Boundary, State}
+  import java.lang.VirtualThread.{Boundary, State, pinned}
 
   if (!isVirtualThreadsSupported) UnsupportedFeature.virtualThreads()
   Objects.requireNonNull(task)
@@ -63,15 +65,32 @@ private[java] final class VirtualThread(
 
   @volatile private[lang] var boundary: Boundary | Null = compiletime.uninitialized
 
+  /** True only while executing on this VT's captured delimcc stack inside `boundary` (false in `onSuspend` callbacks,
+   *  `consumeResume`, and `RunLoop` mount/unmount). Prevents nested `Continuations.suspend` after leaving the stack.
+   */
+  @volatile private var onContinuationStack: scala.Boolean = false
+
   private inline def currentBoundaryOrThrow(op: String): Boundary =
     val current = boundary
     if current == null then throw new IllegalStateException(s"Missing continuation boundary during $op")
     current.asInstanceOf[Boundary] // No .nn on Scala 3.1
 
+  @alwaysinline private def suspendOnContinuationStack(
+      label: Boundary
+  )(onSuspend: Continuation => Unit): Unit = {
+    onContinuationStack = false
+    try Continuations.suspend[Unit](onSuspend)(using label)
+    finally {
+      onContinuationStack = true
+      state = State.Running
+    }
+  }
+
   @volatile private[java] var resumeExecution: Continuation | Null = compiletime.uninitialized
   private val resumeLock = new {}
   private var nextResumeGeneration: Long = 0L
   @volatile private var activeResumeGeneration: Long = 0L
+  private var reportedWakeFailureGeneration: Long = 0L
 
   private[java] def publishResume(resume: () => Unit): Long =
     resumeLock.synchronized {
@@ -88,6 +107,15 @@ private[java] final class VirtualThread(
       resumeExecution = null
       activeResumeGeneration = 0L
       continue
+    }
+
+  private def claimWakeFailureReport(generation: Long): scala.Boolean =
+    resumeLock.synchronized {
+      if (reportedWakeFailureGeneration >= generation) false
+      else {
+        reportedWakeFailureGeneration = generation
+        true
+      }
     }
 
   private def isActiveResumeGeneration(generation: Long): Boolean =
@@ -140,8 +168,12 @@ private[java] final class VirtualThread(
     s == State.Parking || s == State.Parked
       || s == State.TimedParking || s == State.TimedParked
       || s == State.Yielding || s == State.Yielded
-      || s == State.Blocking || s == State.Blocked
+      || isMonitorSuspendState(s)
+
+  @inline private def isMonitorSuspendState(s: VirtualThread.State): Boolean =
+    s == State.Blocking || s == State.Blocked
       || s == State.TimedBlocked
+      || s == State.MonitorBlocking || s == State.MonitorBlocked
 
   // ---------------------------------------------------------------------------
   // LockSupport-style parking (park permit)
@@ -245,10 +277,13 @@ private[java] final class VirtualThread(
       unit
     )
 
-    timeoutLock.synchronized {
-      if (timeoutGeneration == timeoutToken && !task.isDone()) timeoutTask = task
-      else if (!task.isDone()) task.cancel()
+    val cancelNow = timeoutLock.synchronized {
+      if (timeoutGeneration == timeoutToken && !task.isDone()) {
+        timeoutTask = task
+        false
+      } else !task.isDone()
     }
+    if (cancelNow) task.cancel()
   }
 
   // Lightweight locks held by this virtual thread; they stay with it while it is unmounted or changes carriers.
@@ -308,27 +343,39 @@ private[java] final class VirtualThread(
   ): Unit = {
     // Resolve the boundary first, so a failure does not leave the state Blocked.
     val label = currentBoundaryOrThrow("blockForMonitorWait")
+    setBlockPermit(false)
     state = if (nanos == 0) State.Blocked else State.TimedBlocked
-    Continuations.suspend[Unit] { resume =>
-      val generation = publishResume(resume)
-      setResume(resume, generation)
-      currentWaitResume = resume
-      currentWaitResumeGeneration = generation
-      if (nanos == 0) {
-        // Do not park the carrier; notify will call unblock(resume).
-      } else {
-        deferTimeout(nanos, TimeUnit.NANOSECONDS, generation) {
-          // Timeout wakeup follows the same path as notify wakeup.
-          unblock(resume, generation)
+    try
+      suspendOnContinuationStack(label) { resume =>
+        val generation = publishResume(resume)
+        try {
+          setResume(resume, generation)
+          currentWaitResume = resume
+          currentWaitResumeGeneration = generation
+          if (nanos == 0) {
+            // Do not park the carrier; notify will call unblock(resume).
+          } else {
+            deferTimeout(nanos, TimeUnit.NANOSECONDS, generation) {
+              // Timeout wakeup follows the same path as notify wakeup.
+              unblock(resume, generation)
+            }
+          }
+          // interrupt() sets the flag and looks for the continuation under this
+          // lock, so either it finds this one or the flag is set here
+          if (interruptLock.synchronized(interruptedState)) unblock(resume, generation)
+        } catch {
+          case ex: Throwable =>
+            consumeResume()
+            currentWaitResume = null
+            currentWaitResumeGeneration = 0L
+            state = State.Running
+            throw ex
         }
       }
-      // interrupt() sets the flag and looks for the continuation under this
-      // lock, so either it finds this one or the flag is set here
-      if (interruptLock.synchronized(interruptedState)) unblock(resume, generation)
-    }(using label)
-    currentWaitResume = null
-    currentWaitResumeGeneration = 0L
-    state = State.Running
+    finally {
+      currentWaitResume = null
+      currentWaitResumeGeneration = 0L
+    }
   }
 
   /** Block for contended monitor enter: suspend so the carrier can run other VTs; monitor exit will call
@@ -337,21 +384,28 @@ private[java] final class VirtualThread(
   override protected def doBlockForMonitorEnter(
       setResume: SetResumeContinuation
   ): Unit = {
-    // If a monitor exit signalled blockPermit (because resumeForEnter was null
-    // during the transient window), consume the permit and retry tryLock instead
-    // of suspending the continuation.
-    if (getAndSetBlockPermit(false)) return
+    val label = currentBoundaryOrThrow("blockForMonitorEnter")
+    setBlockPermit(false)
     state = State.MonitorBlocking
-    Continuations.suspend[Unit] { resume =>
+    suspendOnContinuationStack(label) { resume =>
       val generation = publishResume(resume)
-      setResume(resume, generation)
-      compareAndSetState(State.MonitorBlocking, State.MonitorBlocked)
-    }(using currentBoundaryOrThrow("blockForMonitorEnter"))
-    state = State.Running
+      try {
+        setResume(resume, generation)
+        compareAndSetState(State.MonitorBlocking, State.MonitorBlocked)
+      } catch {
+        case ex: Throwable =>
+          consumeResume()
+          state = State.Running
+          throw ex
+      }
+    }
   }
 
-  /** A notified Object.wait() VT is no longer waiting for notification; it is queued to re-enter the monitor. */
-  override protected def doMarkBlockedOnMonitorEnter(): Unit = {
+  /** A notified Object.wait() VT is no longer waiting for notification; it is queued to re-enter the monitor.
+   *
+   *  Pinned: the notifier holds the lock of the wait list, for which others spin on their carriers.
+   */
+  override protected def doMarkBlockedOnMonitorEnter(): Unit = pinned {
     var s = state
     var done = false
     while (!done) {
@@ -369,42 +423,108 @@ private[java] final class VirtualThread(
    *  Single entry for `Object.notify` / timed wait expiry and for waking a contender after monitor exit. Handles
    *  `Blocking` so an exit that happens before the VT reaches `Blocked` still schedules a run.
    *
+   *  Pinned: the caller may hold the lock of a wait list, and this thread takes `resumeLock` when it runs.
+   *
    *  @param resume
    *    continuation published by `publishResume` for this wait/enter
    *  @param generation
    *    generation paired with `resume` (stale wakeups are ignored)
+   *  @param tentatively
+   *    see `requestRun`
+   *  @throws java.util.concurrent.RejectedExecutionException
+   *    or anything else the scheduler throws: this thread does not run then, unless it is woken again
    */
-  private[java] def unblock(resume: () => Unit, generation: Long): Unit = {
-    if (!isActiveResume(resume, generation)) {
-      return
+  private def submitUnblocked(resume: () => Unit, generation: Long, tentatively: scala.Boolean): Unit = pinned {
+    var shouldSchedule = false
+    var cancelTimed = false
+    // Validate (resume, generation) and transition state atomically under
+    // resumeLock so a duplicate unblock cannot outlive consumeResume() and
+    // spuriously CAS a subsequent suspension's state.
+    resumeLock.synchronized {
+      if (isActiveResume(resume, generation)) {
+        var s = state
+        var done = false
+        while (!done) {
+          if (s == State.Blocking || s == State.Blocked ||
+              s == State.TimedBlocked || s == State.MonitorBlocked ||
+              s == State.MonitorBlocking) {
+            if (compareAndSetState(s, State.Unblocked)) {
+              cancelTimed = (s == State.TimedBlocked)
+              getAndSetBlockPermit(true)
+              shouldSchedule = true
+              done = true
+            } else s = state
+          } else if (s == State.Unblocked) {
+            shouldSchedule = true
+            done = true
+          } else done = true
+        }
+      }
     }
-    var s = state
-    var done = false
-    while (!done) {
-      if (s == State.Blocking || s == State.Blocked ||
-          s == State.TimedBlocked || s == State.MonitorBlocked ||
-          s == State.MonitorBlocking) {
-        if (compareAndSetState(s, State.Unblocked)) {
-          if (s == State.TimedBlocked) cancelTimeoutTask(generation)
-          getAndSetBlockPermit(true)
-          requestRun()
-          done = true
-        } else s = state
-      } else if (s == State.Unblocked) {
-        requestRun()
-        done = true
-      } else done = true
-    }
+    if (cancelTimed) cancelTimeoutTask(generation)
+    if (shouldSchedule) requestRun(tentatively = tentatively)
   }
 
-  /** Called by the monitor when notifying a VT (wait) or when a VT acquires after block (enter). Routes through
-   *  unblock() so the run loop consumes block permit, not park permit.
+  /** Wakes this thread after a timeout or an interrupt. Nobody would act on a failure, so it is not thrown. */
+  private def unblock(resume: () => Unit, generation: Long): Unit =
+    try submitUnblocked(resume, generation, tentatively = true)
+    catch { case _: Throwable => retryUnblock(new VirtualThread.WakeRetry(this, resume, generation)) }
+
+  /** Called by the monitor when notifying a VT (wait) or when a VT acquires after block (enter). Consumes the block
+   *  permit, not the park permit. After a failure this thread will still wake up on its own, but not now: the monitor
+   *  has to wake another one.
+   *
+   *  The caller leaves a monitor and does not expect that to use up its park permit, as the locks of a scheduler do.
+   *  `DefaultVirtualThreadScheduler` has none here. Otherwise the caller gets a permit back; an early return from
+   *  `park` is allowed.
    */
   override protected def doScheduleWithResume(
       resume: () => Unit,
       generation: scala.Long
   ): Unit =
-    unblock(resume, generation)
+    try submitUnblocked(resume, generation, tentatively = false)
+    catch {
+      case ex: Throwable =>
+        retryUnblock(new VirtualThread.WakeRetry(this, resume, generation))
+        throw ex
+    } finally {
+      val caller = Thread.currentThread()
+      if ((scheduler ne DefaultVirtualThreadScheduler) && (caller ne this)) LockSupport.unpark(caller)
+    }
+
+  /** The next attempt to wake this thread after a failed one. An attempt leaves this field before it starts, so one
+   *  that is found here will see what the caller has left behind.
+   */
+  @volatile private var wakeRetry: VirtualThread.WakeRetry = compiletime.uninitialized
+
+  @alwaysinline private def wakeRetryAtomic =
+    new AtomicRef[VirtualThread.WakeRetry](fromRawPtr(Intrinsics.classFieldRawPtr(this, "wakeRetry")))
+
+  private def retryUnblock(retry: VirtualThread.WakeRetry): Unit = pinned {
+    var done = false
+    while (!done) {
+      val due = wakeRetry
+      if (due != null && due.generation >= retry.generation) done = true
+      else if (wakeRetryAtomic.compareExchangeStrong(due, retry)) {
+        if (due != null) due.cancel()
+        if (isActiveResumeGeneration(retry.generation)) retry.schedule()
+        else {
+          wakeRetryAtomic.compareExchangeStrong(retry, null: VirtualThread.WakeRetry)
+          retry.cancel()
+        }
+        done = true
+      }
+    }
+  }
+
+  /** Called on the carrier: the lock of the timer must not use up the park permit of this thread. */
+  private def cancelWakeRetry(upToGeneration: Long): Unit = {
+    val due = wakeRetry
+    if (due != null && due.generation <= upToGeneration &&
+        wakeRetryAtomic.compareExchangeStrong(due, null: VirtualThread.WakeRetry)) {
+      due.cancel()
+    }
+  }
 
   // ---------------------------------------------------------------------------
   // Thread API: start, interrupt, basic hooks
@@ -420,7 +540,7 @@ private[java] final class VirtualThread(
 
     try requestRun()
     catch {
-      case ex: Exception =>
+      case ex: Throwable =>
         afterDone()
         throw ex
     }
@@ -433,7 +553,8 @@ private[java] final class VirtualThread(
     if (Thread.currentThread() ne this)
       throw new IllegalThreadStateException("getAndClearInterrupt must be called on the current thread")
     val value = interruptedState
-    if (value) {
+    // Pinned: unmount() takes interruptLock on the carrier
+    if (value) pinned {
       interruptLock.synchronized {
         interruptedState = false
         carrierThread.clearInterrupt()
@@ -448,21 +569,25 @@ private[java] final class VirtualThread(
    */
   override def interrupt(): Unit = {
     if (Thread.currentThread() ne this) {
-      interruptLock.synchronized {
+      var resume: () => Unit = null
+      var generation = 0L
+      // Pinned: mount() and unmount() take interruptLock on the carrier
+      pinned(interruptLock.synchronized {
         interruptedState = true
         carrierThread match {
           case null    => ()
           case carrier => carrier.setInterrupt()
         }
-        // Wake if blocked in Object.wait() so wait() can see interrupt and throw
-        val resume = currentWaitResume
-        val generation = currentWaitResumeGeneration
+        resume = currentWaitResume
+        generation = currentWaitResumeGeneration
         if (resume != null) {
           currentWaitResume = null
           currentWaitResumeGeneration = 0L
-          unblock(resume, generation)
         }
-      }
+      })
+      // Wake if blocked in Object.wait() so wait() can see interrupt and throw.
+      // Outside interruptLock: this calls the scheduler.
+      if (resume != null) unblock(resume, generation)
       unpark()
       // Unblock if blocked and schedule execution of the continuation
     } else {
@@ -476,18 +601,17 @@ private[java] final class VirtualThread(
 
   // ---------------------------------------------------------------------------
   // Sleep & LockSupport park / unpark
-  // pinnedForSubmit: true while submitting to the scheduler from this VT; park pins the carrier instead of yielding.
   // ---------------------------------------------------------------------------
 
-  // True while this VT is submitting a task to the scheduler.
-  // Prevents yielding (unmounting) so the carrier stays stable during submit,
-  // analogous to pinning around scheduler submission.
-  @volatile private var pinnedForSubmit: scala.Boolean = false
+  /** Nesting depth of `VirtualThread.pinned`; accessed by this thread only. */
+  private var pinDepth: Int = 0
 
-  // Without a boundary (the run loop between mount and boundary entry) the VT
-  // cannot suspend, so it has to block its carrier like a platform thread.
+  // Without an active enclosing continuation stack (between mount and
+  // boundary/continue entry, or inside an `onSuspend` callback after leaving
+  // the continuation stack) the VT cannot suspend, so it blocks its carrier.
   override def isPinned: scala.Boolean =
-    pinnedForSubmit || (boundary == null) || super.isPinned
+    pinDepth != 0 || !onContinuationStack || (boundary == null) ||
+      (state != State.Running) || super.isPinned
 
   /** Timed `LockSupport.parkNanos` for this VT: may yield the continuation or pin the native carrier when already
    *  inside scheduler submission or nested suspension.
@@ -504,13 +628,15 @@ private[java] final class VirtualThread(
       case State.Running if isPinned =>
         // Pinned: park on the carrier instead of yielding
         pinForCarrierPark(State.TimedPinned)
-        // unpark sets the permit before reading the state: re-check it.
-        if (!getAndSetParkPermit(false))
-          NativeThread.currentNativeThread.parkNanos(nanos)
-        setParkPermit(false) // consume an unpark that ended the wait
-        state = State.Running
+        try {
+          // unpark sets the permit before reading the state: re-check it.
+          if (!getAndSetParkPermit(false))
+            NativeThread.currentNativeThread.parkNanos(nanos)
+          setParkPermit(false) // consume an unpark that ended the wait
+        } finally state = State.Running
 
       case State.Running =>
+        val label = currentBoundaryOrThrow("parkNanos")
         state = State.TimedParking
         // Close race with unpark that can arrive after initial permit check
         // but before we publish parking state and suspend.
@@ -518,7 +644,7 @@ private[java] final class VirtualThread(
           state = State.Running
           return
         }
-        Continuations.suspend[Unit] { resumeContinuation =>
+        suspendOnContinuationStack(label) { resumeContinuation =>
           val generation = publishResume(resumeContinuation)
           deferTimeout(nanos, TimeUnit.NANOSECONDS, generation) {
             unpark(lazily = false) // timed park wakeup: use normal submit
@@ -527,8 +653,15 @@ private[java] final class VirtualThread(
           // Move into parked state only if no concurrent unpark already moved
           // us to Unparked while suspension was being established.
           compareAndSetState(State.TimedParking, State.TimedParked)
-        }(using currentBoundaryOrThrow("parkNanos"))
-        state = State.Running
+        }
+
+      case s if isMonitorSuspendState(s) =>
+        // Keep monitor block states visible to concurrent notify/exit unblock,
+        // while re-checking parkPermit so concurrent unpark() wakes the carrier.
+        signalDeferredWork()
+        if (!getAndSetParkPermit(false))
+          NativeThread.currentNativeThread.parkNanos(nanos)
+        setParkPermit(false)
 
       case s if isRecursiveSuspendState(s) =>
         // recursive park during suspension
@@ -552,13 +685,15 @@ private[java] final class VirtualThread(
       case State.Running if isPinned =>
         // Pinned: park on the carrier instead of yielding
         pinForCarrierPark(State.Pinned)
-        // unpark sets the permit before reading the state: re-check it.
-        if (!getAndSetParkPermit(false))
-          NativeThread.currentNativeThread.park()
-        setParkPermit(false)
-        state = State.Running
+        try {
+          // unpark sets the permit before reading the state: re-check it.
+          if (!getAndSetParkPermit(false))
+            NativeThread.currentNativeThread.park()
+          setParkPermit(false)
+        } finally state = State.Running
 
       case State.Running =>
+        val label = currentBoundaryOrThrow("park")
         state = State.Parking
         // Close race with unpark that can arrive after initial permit check
         // but before we publish parking state and suspend.
@@ -566,13 +701,20 @@ private[java] final class VirtualThread(
           state = State.Running
           return
         }
-        Continuations.suspend[Unit] { resumeContinuation =>
+        suspendOnContinuationStack(label) { resumeContinuation =>
           publishResume(resumeContinuation)
           // Move into parked state only if no concurrent unpark already moved
           // us to Unparked while suspension was being established.
           compareAndSetState(State.Parking, State.Parked)
-        }(using currentBoundaryOrThrow("park"))
-        state = State.Running
+        }
+
+      case s if isMonitorSuspendState(s) =>
+        // Keep monitor block states visible to concurrent notify/exit unblock,
+        // while re-checking parkPermit so concurrent unpark() wakes the carrier.
+        signalDeferredWork()
+        if (!getAndSetParkPermit(false))
+          NativeThread.currentNativeThread.park()
+        setParkPermit(false)
 
       case s if isRecursiveSuspendState(s) =>
         // recursive park during suspension, need to pin carrier thread
@@ -637,12 +779,24 @@ private[java] final class VirtualThread(
             s = state // re-read after CAS failure
           }
         case State.Pinned | State.TimedPinned =>
-          val carrier = carrierThread
-          if (carrier != null) LockSupport.unpark(carrier)
+          unparkCarrier()
+          done = true
+        case s if isMonitorSuspendState(s) =>
+          unparkCarrier()
           done = true
         case _ =>
           done = true
       }
+    }
+  }
+
+  /** Under `interruptLock`, as `unmount` is: a carrier this thread has left must not be given a permit, which would end
+   *  a later park of its own.
+   */
+  private def unparkCarrier(): Unit = pinned {
+    interruptLock.synchronized {
+      val carrier = carrierThread
+      if (carrier != null) LockSupport.unpark(carrier)
     }
   }
 
@@ -689,38 +843,46 @@ private[java] final class VirtualThread(
    *
    *  @param deferTo
    *    when not null, the calling carrier, for `DefaultVirtualThreadScheduler.executeDeferringSignal`
+   *  @param tentatively
+   *    submit without entering `Queued`. Nobody but the caller learns that the scheduler rejected a run. A monitor that
+   *    wakes this thread at that moment must submit a run of its own, otherwise it counts on a thread that does not run
+   *    and leaves the other entrants asleep.
    *  @return
    *    whether the run was submitted with a deferred signal
    */
-  private def requestRun(lazily: scala.Boolean = false, deferTo: VirtualThreadCarrier = null): scala.Boolean = {
+  private def requestRun(
+      lazily: scala.Boolean = false,
+      deferTo: VirtualThreadCarrier = null,
+      tentatively: scala.Boolean = false
+  ): scala.Boolean = {
     import VirtualThread.DispatchState
     var deferred = false
     var done = false
     while (!done) {
       runDispatchState match {
+        case DispatchState.Idle if tentatively =>
+          submitScheduledRun()
+          done = true
         case DispatchState.Idle =>
           if (compareAndSetDispatchState(DispatchState.Idle, DispatchState.Queued)) {
-            // Pin this VT (prevent unmounting) while submitting, so the carrier
-            // stays stable during the submit.
             val submitter = Thread.currentThread()
-            val needsPin = submitter eq this
-            if (needsPin) pinnedForSubmit = true
-            try {
-              if (deferTo != null)
-                deferred = DefaultVirtualThreadScheduler.executeDeferringSignal(deferTo, runLoop)
-              else {
-                val useLazy =
-                  !needsPin && lazily &&
-                    scheduler.isCarrierThread(submitter) &&
-                    scheduler.isCarrierIdle(submitter)
-                submitScheduledRun(useLazy)
+            // Pinned, so the carrier stays stable during the submit
+            try
+              pinned {
+                if (deferTo != null)
+                  deferred = DefaultVirtualThreadScheduler.executeDeferringSignal(deferTo, runLoop)
+                else {
+                  val useLazy =
+                    (submitter ne this) && lazily &&
+                      scheduler.isCarrierThread(submitter) &&
+                      scheduler.isCarrierIdle(submitter)
+                  submitScheduledRun(useLazy)
+                }
               }
-            } catch {
+            catch {
               case ex: Throwable =>
                 compareAndSetDispatchState(DispatchState.Queued, DispatchState.Idle)
                 throw ex
-            } finally {
-              if (needsPin) pinnedForSubmit = false
             }
             done = true
           }
@@ -845,7 +1007,9 @@ private[java] final class VirtualThread(
   // Run loop: dispatch state machine + continuation runner
   // ---------------------------------------------------------------------------
 
-  /** Claims the single worker token that allows this continuation instance to run (`Queued`→`Running`). */
+  /** Claims the single worker token that allows this continuation instance to run (`Queued`→`Running`, or
+   *  `Idle`→`Running` when the run was submitted tentatively).
+   */
   private def tryAcquireRunLoopToken(): Boolean = {
     import VirtualThread.DispatchState
     var acquired = false
@@ -854,6 +1018,11 @@ private[java] final class VirtualThread(
       runDispatchState match {
         case DispatchState.Queued =>
           if (compareAndSetDispatchState(DispatchState.Queued, DispatchState.Running)) {
+            acquired = true
+            done = true
+          }
+        case DispatchState.Idle if state == State.Unblocked =>
+          if (compareAndSetDispatchState(DispatchState.Idle, DispatchState.Running)) {
             acquired = true
             done = true
           }
@@ -935,9 +1104,9 @@ private[java] final class VirtualThread(
         // Avoid unmounting on yield: if the VT currently owns a monitor, a
         // suspended yield can starve contenders.
         yieldCarrier()
-      case State.Blocking | State.Blocked | State.TimedBlocked =>
-        // Recursive yield while suspending for Object.wait: keep the state,
-        // Pinned would hide it from notify/unblock and lose the wakeup.
+      case s if isMonitorSuspendState(s) =>
+        // Recursive yield while suspending for monitor wait/enter: keep the
+        // state, Pinned would hide it from notify/unblock and lose the wakeup.
         yieldCarrier()
       case s if isRecursiveSuspendState(s) =>
         // Recursive yield while suspension is in progress must not suspend again.
@@ -979,6 +1148,10 @@ private[java] final class VirtualThread(
   /** Marks `Terminated` and signals `termination` exactly once (if present) when the `task` finishes or fails fatally.
    */
   private def afterDone(): Unit = {
+    // Pinned: unblock() takes `resumeLock` on carriers, which must not wait for an unmounted owner
+    pinned(consumeResume())
+    currentWaitResume = null
+    currentWaitResumeGeneration = 0L
     state = State.Terminated
     task = null
     // Registry tracks only platform threads; VTs were never added
@@ -1040,7 +1213,7 @@ private[java] final class VirtualThread(
         else Thread.State.RUNNABLE
       }
     case State.Yielding | State.Blocking                  => Thread.State.RUNNABLE
-    case State.MonitorBlocking                            => Thread.State.RUNNABLE
+    case State.MonitorBlocking                            => Thread.State.BLOCKED
     case State.Parking | State.TimedParking               => Thread.State.RUNNABLE
     case State.Parked | State.Pinned                      => Thread.State.WAITING
     case State.TimedParked | State.TimedPinned            => Thread.State.TIMED_WAITING
@@ -1105,6 +1278,20 @@ object VirtualThread {
   private final val MinEagerUnparks = 8L
   private final val MaxEagerUnparks = 8192L
 
+  /** Runs `body` without unmounting the current thread when that is a virtual thread: where it has to block, it blocks
+   *  its carrier. For the internal critical sections other threads wait for on their carriers, and for submitting to a
+   *  scheduler: an unmounted owner might wait for the very carrier it keeps busy.
+   */
+  private inline def pinned[T](inline body: T): T = {
+    val current = Thread.currentThread() match {
+      case current: VirtualThread => current
+      case _                      => null
+    }
+    if (current != null) current.pinDepth += 1
+    try body
+    finally if (current != null) current.pinDepth -= 1
+  }
+
   private[java] type Boundary = Continuations.BoundaryLabel[Unit]
   private[java] type Continuation = () => Unit
 
@@ -1142,8 +1329,9 @@ object VirtualThread {
       }
 
       if (!vt.tryAcquireRunLoopToken()) {
-        // Re-queue once if VT is runnable so we don't drop the resumption.
-        if (vt.state == State.Unparked || vt.state == State.Unblocked ||
+        // Re-queue once if VT is runnable so we don't drop the resumption. Not when it is unblocked: whoever did that
+        // makes sure that it runs, and must not rely on a submission which fails here.
+        if (vt.state == State.Unparked ||
             (vt.state == State.Yielded && vt.resumeExecution != null)) {
           vt.requestRun()
         }
@@ -1165,6 +1353,7 @@ object VirtualThread {
                   vt.cancelTimeoutTask(vt.activeResumeGeneration)
                   vt.setParkPermit(false) // consume park event
                 } else if (initialState == State.Unblocked) {
+                  vt.cancelWakeRetry(vt.activeResumeGeneration)
                   vt.setBlockPermit(false) // consume block event
                 }
               }
@@ -1193,13 +1382,17 @@ object VirtualThread {
               if (initialState == State.Started) {
                 Continuations.boundary[Unit] {
                   vt.boundary = summon[Boundary]
+                  vt.onContinuationStack = true
                   try {
                     // Initial invocation of the task, might suspend
                     val t = vt.task
                     if (t != null) t.run()
                     // We get here only when whole fiber is completed
                     vt.afterDone()
-                  } finally vt.boundary = null
+                  } finally {
+                    vt.onContinuationStack = false
+                    vt.boundary = null
+                  }
                 }
               } else {
                 // Consume continuation and resume, might suspend
@@ -1212,9 +1405,11 @@ object VirtualThread {
               }
             } catch {
               case ex: Throwable =>
+                vt.onContinuationStack = false
                 vt.getUncaughtExceptionHandler().uncaughtException(vt, ex)
                 vt.afterDone()
             } finally {
+              vt.onContinuationStack = false
               // Post-yield on carrier: reconcile parked state with permit.
               val s = vt.state
               // Park path: Parked/TimedParked (LockSupport.park) + parkPermit; skip when resumeExecution null (wait).
@@ -1240,11 +1435,12 @@ object VirtualThread {
               resubmitYield =
                 (vt.state == State.Yielded || vt.state == State.Unparked || vt.state == State.Unblocked) &&
                   (vt.resumeExecution != null) && !didAfterYieldSubmit
+              val previousCarrier = vt.carrierThread
               vt.unmount()
               vt.settleDeferredUnpark()
               vt.scheduleDeferredTimeout()
-              if (vt.carrierThread != null) {
-                vt.scheduler.afterYieldOnCarrier(vt.carrierThread.asInstanceOf[Thread])
+              if (previousCarrier != null) {
+                vt.scheduler.afterYieldOnCarrier(previousCarrier)
               }
             }
 
@@ -1266,6 +1462,150 @@ object VirtualThread {
         exitedNormally = true
       } finally {
         if (!exitedNormally) vt.recoverRunLoopOnUnexpectedExit()
+      }
+    }
+  }
+
+  /** Wakes a virtual thread whose last wakeup has failed. Belongs to the thread, because nobody else would wake it
+   *  again: a monitor forgets its entrants once it is deflated, and a timeout expires once. A scheduler does not tell
+   *  when it accepts tasks again, so this has to ask, at growing intervals.
+   */
+  private final class WakeRetry(vt: VirtualThread, resume: Continuation, val generation: scala.Long) extends Runnable {
+    @volatile private var delayNanos = WakeRetry.MinDelayNanos
+    @volatile private var cancelled = false
+    @volatile private var future: java.util.concurrent.ScheduledFuture[?] | Null = null
+
+    def schedule(): Unit =
+      if (!cancelled) {
+        try {
+          val scheduled = WakeRetry.timer.schedule(this, delayNanos, TimeUnit.NANOSECONDS)
+          future = scheduled
+          if (cancelled) {
+            scheduled.cancel(false)
+            future = null
+          }
+        } catch {
+          case ex: Throwable => // no memory or no thread for the timer
+            vt.wakeRetryAtomic.compareExchangeStrong(this, null: WakeRetry)
+            reportOnce(ex)
+        }
+      }
+
+    def cancel(): Unit = {
+      cancelled = true
+      val f = future
+      if (f != null) {
+        f.cancel(false)
+        future = null
+      }
+    }
+
+    override def run(): Unit = {
+      future = null
+      if (cancelled) return
+      try WakeRetry.dispatch(vt.scheduler, () => attempt())
+      catch {
+        case ex: Throwable =>
+          vt.wakeRetryAtomic.compareExchangeStrong(this, null: WakeRetry)
+          onFailure(ex)
+      }
+    }
+
+    private def attempt(): Unit = {
+      if (cancelled) return
+      vt.wakeRetryAtomic.compareExchangeStrong(this, null: WakeRetry)
+      // Does nothing when the thread was resumed meanwhile
+      try vt.submitUnblocked(resume, generation, tentatively = true)
+      catch {
+        case ex: Throwable =>
+          onFailure(ex)
+      }
+    }
+
+    private def onFailure(ex: Throwable): Unit = {
+      val reachesMaxDelay = delayNanos < WakeRetry.MaxDelayNanos && delayNanos * 2 >= WakeRetry.MaxDelayNanos
+      delayNanos = (delayNanos * 2).min(WakeRetry.MaxDelayNanos)
+      if (!cancelled) vt.retryUnblock(this)
+      // Once per suspension generation, asynchronously so a blocking handler cannot stall retry dispatch
+      if (reachesMaxDelay) reportOnce(ex)
+    }
+
+    private def reportOnce(cause: Throwable): Unit =
+      if (vt.claimWakeFailureReport(generation)) {
+        val ex = new RejectedExecutionException(s"$vt cannot continue: its scheduler does not run it", cause)
+        try {
+          val handler = vt.getUncaughtExceptionHandler()
+          WakeRetry.dispatch(handler, () => handler.uncaughtException(vt, ex))
+        } catch {
+          case _: Throwable => ()
+        }
+      }
+  }
+
+  private object WakeRetry {
+    final val MinDelayNanos = 100000L // 0.1 ms
+    final val MaxDelayNanos = 1000000000L // 1 s
+
+    /** Timer thread only triggers delays and hands submissions to `dispatch`, so a scheduler that blocks in `execute`
+     *  neither holds up the default scheduler's timers nor delays retries for virtual threads on other schedulers.
+     */
+    private val timer = {
+      val exec = new ScheduledThreadPoolExecutor(
+        1,
+        Thread
+          .ofPlatform()
+          .daemon()
+          .group(ThreadGroup.System)
+          .inheritInheritableThreadLocals(false)
+          .name("VirtualThread-waker")
+          .factory()
+      )
+      exec.setRemoveOnCancelPolicy(true)
+      exec
+    }
+
+    private val dispatcher = Executors.newCachedThreadPool(
+      Thread
+        .ofPlatform()
+        .daemon()
+        .group(ThreadGroup.System)
+        .inheritInheritableThreadLocals(false)
+        .name("VirtualThread-waker-dispatch-", 0L)
+        .factory()
+    )
+
+    /** For each scheduler or handler with a dispatch thread: the tasks which wait for that thread. */
+    private val queued = new IdentityHashMap[AnyRef, ArrayDeque[Runnable]]
+
+    /** Calls `target`, a scheduler or a handler, in `task` on another thread. One that blocks holds up neither the
+     *  caller nor other targets. Calls to the same target run one after another: with a thread for each, thousands of
+     *  virtual threads whose scheduler rejects or blocks would start as many platform threads.
+     */
+    private def dispatch(target: AnyRef, task: Runnable): Unit =
+      queued.synchronized {
+        val waiting = queued.get(target)
+        if (waiting != null) waiting.add(task)
+        else {
+          queued.put(target, new ArrayDeque[Runnable])
+          try dispatcher.execute(() => runAll(target, task))
+          catch {
+            case ex: Throwable => // no memory or no thread
+              queued.remove(target)
+              throw ex
+          }
+        }
+      }
+
+    private def runAll(target: AnyRef, first: Runnable): Unit = {
+      var task = first
+      while (task != null) {
+        try task.run()
+        catch { case _: Throwable => () }
+        task = queued.synchronized {
+          val next = queued.get(target).poll()
+          if (next == null) queued.remove(target)
+          next
+        }
       }
     }
   }
