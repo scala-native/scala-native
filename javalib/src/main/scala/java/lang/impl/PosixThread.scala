@@ -33,6 +33,8 @@ private[java] class PosixThread(
 
   override def companion: NativeThread.Companion = PosixThread
 
+  override protected def threadId: scala.Long = thread.threadId()
+
   override def stackSize: scala.Int = NativeThread.calculateStackSize(
     userDefinedStackSize = userDefinedStackSize,
     osDefaultStackSize = PosixThread.defaultOSStackSize
@@ -146,16 +148,12 @@ private[java] class PosixThread(
       name: String,
       isCurrent: Boolean
   ): Unit = {
-    // On Linux the name of the main thread is the name of the process
-    val canBeNamed = if (isLinux) !isMainThread else true
-    if (canBeNamed) {
-      val bytes = name.getBytes(StandardCharsets.UTF_8)
-      val cName = Arrays.copyOf(bytes, bytes.length + 1)
-      nativeThreadName.set(
-        if (isCurrent) pthread_self() else handle,
-        cName.at(0)
-      )
-    }
+    val bytes = name.getBytes(StandardCharsets.UTF_8)
+    val cName = Arrays.copyOf(bytes, bytes.length + 1)
+    nativeThreadName.set(
+      if (isCurrent) pthread_self() else handle,
+      cName.at(0)
+    )
   }
 
   override def interrupt(): Unit = if (isMultithreadingEnabled) {
