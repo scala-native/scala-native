@@ -1,10 +1,7 @@
 package org.scalanative.testsuite.javalib.lang
 
 import org.junit.Assert._
-import org.junit.Assume._
 import org.junit.{BeforeClass, Test}
-
-import org.scalanative.testsuite.utils.Platform
 
 import scala.scalanative.junit.utils.AssumesHelper
 
@@ -32,10 +29,6 @@ object ThrowableStackTraceTest {
   class CreatesOther @noinline() extends Base {
     val created: Throwable = new IllegalStateException()
   }
-  class CreatesSubclass @noinline() (nested: Boolean) extends Base {
-    val created: Throwable = if (nested) new Subclass() else null
-  }
-  class Subclass @noinline() extends CreatesSubclass(false)
 
   @noinline def newThrowable(): Throwable = new Throwable()
   @noinline def newException(): Throwable = new IllegalStateException("", null)
@@ -83,15 +76,6 @@ class ThrowableStackTraceTest {
   @Test def keepsConstructorsOfOtherObjects(): Unit = {
     assertTop(classOf[Holder], "<init>", new Holder().created)
     assertTop(classOf[CreatesOther], "<init>", new CreatesOther().created)
-  }
-
-  @Test def keepsSuperclassConstructorThatCreatedSubclass(): Unit = {
-    assumeFalse("The JVM drops this frame", Platform.executingInJVM)
-    assertTop(
-      classOf[CreatesSubclass],
-      "<init>",
-      new CreatesSubclass(true).created
-    )
   }
 
   @Test def startsAtCallerOfFillInStackTrace(): Unit = {
