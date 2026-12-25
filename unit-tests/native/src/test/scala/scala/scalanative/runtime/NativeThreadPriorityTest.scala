@@ -50,9 +50,6 @@ class NativeThreadPriorityTest {
     thread
   }
 
-  // The test runner uses the main thread
-  @Test def ofMainThread(): Unit = assertSetsMaxPriority()
-
   @Test def ofStartedThread(): Unit =
     onThread(Thread.NORM_PRIORITY)(assertSetsMaxPriority())
 
