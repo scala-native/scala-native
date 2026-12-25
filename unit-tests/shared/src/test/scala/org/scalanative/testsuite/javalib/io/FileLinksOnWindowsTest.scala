@@ -156,6 +156,21 @@ class FileLinksOnWindowsTest {
     }
   }
 
+  @Test def readOnlyAttributeOfFileInJunction(): Unit =
+    withTemporaryDirectory { dir =>
+      val directory = Files.createDirectory(dir.toPath().resolve("target"))
+      val target = Files.createFile(directory.resolve("file"))
+      val link = dir.toPath().resolve("junction")
+      createJunction(link, directory)
+      val file = link.resolve("file").toFile()
+      assertTrue(file.setReadOnly())
+      assertReadOnly(true, target)
+      assertTrue(file.setWritable(true))
+      assertReadOnly(false, target)
+      assertFalse(link.toFile().setReadOnly())
+      assertReadOnly(false, directory)
+    }
+
   @Test def readOnlyAttributeOfDirectoryBehindLink(): Unit = {
     assumeSymbolicLinks()
     withTemporaryDirectory { dir =>

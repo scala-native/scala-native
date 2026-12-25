@@ -192,25 +192,11 @@ class File(_path: String) extends Serializable with Comparable[File] {
         new WindowsAttributes(
           data.fileAttributes,
           data.lastWriteTime,
-          data.fileSize,
-          isLink = false
+          data.fileSize
         )
       )
     else
-      withTargetOpen(properPath, FILE_READ_ATTRIBUTES) { handle =>
-        val info = stackalloc[ByHandleFileInformation]()
-        if (handle != INVALID_HANDLE_VALUE &&
-            GetFileInformationByHandle(handle, info))
-          Some(
-            new WindowsAttributes(
-              info.fileAttributes,
-              info.lastWriteTime,
-              info.fileSize,
-              isLink = true
-            )
-          )
-        else None
-      }
+      withTargetOpen(properPath, FILE_READ_ATTRIBUTES)(attributesOf)
   }
 
   def toPath(): Path =
@@ -466,19 +452,26 @@ class File(_path: String) extends Serializable with Comparable[File] {
     }
 
   private def setReadOnlyWindows(enabled: Boolean): Boolean =
-    Zone.acquire { implicit z =>
-      windowsAttributes().exists { attrs =>
-        val newAttributes =
-          if (enabled) attrs.flags | FILE_ATTRIBUTE_READONLY
-          else attrs.flags & ~FILE_ATTRIBUTE_READONLY
-        // SetFileAttributesW does not follow links
-        def target =
-          if (attrs.isLink) simplifyExistingPath(properPath)
-          else properPath
-        try
-          !attrs.isDirectory &&
-            SetFileAttributesW(toWindowsPath(target), newAttributes)
-        catch { case _: IOException => false }
+    !hasNulChar && Zone.acquire { implicit z =>
+      // A single handle, the path may lead to another file at any time
+      withTargetOpen(
+        properPath,
+        FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES
+      ) { handle =>
+        attributesOf(handle).exists { attrs =>
+          val flags =
+            if (enabled) attrs.flags | FILE_ATTRIBUTE_READONLY
+            else attrs.flags & ~FILE_ATTRIBUTE_READONLY
+          val info = stackalloc[FileBasicInformation]()
+          // No flags at all would leave the attributes unchanged
+          info._5 = if (flags == 0.toUInt) FILE_ATTRIBUTE_NORMAL else flags
+          !attrs.isDirectory && SetFileInformationByHandle(
+            handle,
+            FileBasicInfo,
+            info,
+            sizeof[FileBasicInformation].toUInt
+          )
+        }
       }
     }
 
@@ -615,11 +608,24 @@ object File {
   private final class WindowsAttributes(
       val flags: windows.DWord,
       val lastWriteTime: WinFileTime,
-      val size: windows.ULargeInteger,
-      val isLink: Boolean
+      val size: windows.ULargeInteger
   ) {
     def isSet(flag: windows.DWord): Boolean = (flags & flag) != 0.toUInt
     def isDirectory: Boolean = isSet(FILE_ATTRIBUTE_DIRECTORY)
+  }
+
+  private def attributesOf(handle: Handle): Option[WindowsAttributes] = {
+    val info = stackalloc[ByHandleFileInformation]()
+    if (handle != INVALID_HANDLE_VALUE &&
+        GetFileInformationByHandle(handle, info))
+      Some(
+        new WindowsAttributes(
+          info.fileAttributes,
+          info.lastWriteTime,
+          info.fileSize
+        )
+      )
+    else None
   }
 
   /** Opens the target of a link, or a reparse point such as a socket itself. */

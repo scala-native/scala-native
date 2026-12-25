@@ -67,6 +67,15 @@ object FileApi {
     DWord
   ]
 
+  /** Creation, last access, last write and change time, file attributes */
+  type FileBasicInformation = CStruct5[
+    LargeInteger,
+    LargeInteger,
+    LargeInteger,
+    LargeInteger,
+    DWord
+  ]
+
   type Win32FileAttributeData = CStruct6[
     DWord,
     FileTimeStruct,
@@ -255,6 +264,12 @@ object FileApi {
     extern
   def SetFileAttributesW(filename: CWString, fileAttributes: DWord): Boolean =
     extern
+  def SetFileInformationByHandle(
+      file: Handle,
+      informationClass: CInt,
+      fileInformation: CVoidPtr,
+      bufferSize: DWord
+  ): Boolean = extern
   def SetFilePointerEx(
       file: Handle,
       distanceToMove: LargeInteger,
@@ -316,6 +331,7 @@ object FileApiExt {
 
   final val GetFileExInfoStandard = 0
   final val FindStreamInfoStandard = 0
+  final val FileBasicInfo = 0
 
   final val FILE_TYPE_UNKNOWN = 0.toUInt
   final val FILE_TYPE_DISK = 1.toUInt

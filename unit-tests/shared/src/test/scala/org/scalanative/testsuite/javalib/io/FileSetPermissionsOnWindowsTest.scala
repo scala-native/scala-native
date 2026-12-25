@@ -86,6 +86,26 @@ class FileSetPermissionsOnWindowsTest {
       }
     }
 
+  @Test def otherAttributesArePreserved(): Unit =
+    for {
+      hidden <- booleans
+      archive <- booleans
+    } withFile(directory = false) { file =>
+      val view = dosView(file)
+      view.setHidden(hidden)
+      view.setArchive(archive)
+      val time = 1000000000000L
+      assertTrue(file.setLastModified(time))
+      for (readOnly <- Seq(true, false)) {
+        assertTrue(file.setWritable(!readOnly))
+        check(file, readOnly, canWrite = !readOnly)
+        val attributes = view.readAttributes()
+        assertEquals("hidden", hidden, attributes.isHidden())
+        assertEquals("archive", archive, attributes.isArchive())
+        assertEquals("lastModified", time, file.lastModified())
+      }
+    }
+
   @Test def setReadableAndSetExecutableChangeNothing(): Unit =
     for {
       directory <- booleans
