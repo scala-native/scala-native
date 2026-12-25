@@ -72,8 +72,8 @@ class NetworkChannelOptionsTest {
     try {
       ch.setOption(SSO.SO_SNDBUF, int(64 * 1024))
       ch.setOption(SSO.SO_RCVBUF, int(64 * 1024))
-      assertTrue(ch.getOption(SSO.SO_SNDBUF).intValue() > 0)
-      assertTrue(ch.getOption(SSO.SO_RCVBUF).intValue() > 0)
+      assertEquals(int(64 * 1024), ch.getOption(SSO.SO_SNDBUF))
+      assertEquals(int(64 * 1024), ch.getOption(SSO.SO_RCVBUF))
       assertThrows(
         classOf[IllegalArgumentException],
         ch.setOption(SSO.SO_SNDBUF, int(-1))

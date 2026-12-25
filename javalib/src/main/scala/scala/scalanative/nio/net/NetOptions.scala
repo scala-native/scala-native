@@ -79,7 +79,11 @@ object NetOptions {
         val v = Net.intOption(fd, level, opt)
         if (name.`type` == classOf[java.lang.Boolean])
           java.lang.Boolean.valueOf(v != 0)
-        else Integer.valueOf(v)
+        else if (name == SSO.SO_SNDBUF || name == SSO.SO_RCVBUF) {
+          // Linux reports twice the size that was set.
+          val size = if (isLinux) v / 2 else v
+          Integer.valueOf(size)
+        } else Integer.valueOf(v)
       }
     }
 
