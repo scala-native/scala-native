@@ -1,0 +1,80 @@
+# Disabled files, or single tests when using `<file>#<method>`
+
+# Compiled as a part of the main sources
+tools/AssertUtil.scala
+
+# Replaced with the Scala Native implementation in src/test/scala-3
+tools/AllocationTest.scala
+
+# Java serialization
+scala/MatchErrorTest.scala#canSerializeMatchError
+scala/PartialFunctionTest.scala#canSerializeAndThen
+scala/PartialFunctionTest.scala#canSerializeEmpty
+scala/PartialFunctionTest.scala#canSerializeLifted
+scala/PartialFunctionTest.scala#canSerializeLiteral
+scala/PartialFunctionTest.scala#canSerializeOrElse
+scala/PartialFunctionTest.scala#canSerializeUnlifted
+scala/collection/convert/WrapperSerializationTest.scala
+scala/collection/immutable/LazyListLazinessTest.scala#serialization_properlyLazy
+scala/collection/immutable/LazyListTest.scala#racySerialization
+scala/collection/immutable/LazyListTest.scala#serialization
+scala/collection/immutable/SerializationTest.scala
+scala/collection/mutable/MutableTreeMap.scala
+scala/collection/mutable/MutableTreeSet.scala
+scala/collection/mutable/PriorityQueueTest.scala#canSerialize
+scala/collection/mutable/PriorityQueueTest.scala#maintainsStateWhenDeserialized
+scala/collection/mutable/SerializationTest.scala
+scala/concurrent/duration/SerializationTest.scala
+scala/jdk/FunctionConvertersTest.scala#wrappersSerializable
+
+# Reflection, also used by AssertUtil.assertNotReachable
+scala/collection/IteratorTest.scala#`flatMap is memory efficient in previous element`
+scala/collection/IteratorTest.scala#`grouped does not hold elements`
+scala/collection/IteratorTest.scala#`sliding must hold elements`
+scala/collection/MapTest.scala#`map is reachable from its keyset`
+scala/collection/immutable/IntMapTest.scala
+scala/collection/immutable/LazyListTest.scala#lazyAppendedAllExecutesOnce
+scala/collection/immutable/LongMapTest.scala
+scala/collection/immutable/VectorTest.scala#factoryReuseArraySet
+scala/collection/mutable/AnyRefMapTest.scala#testClearMemoryReuse
+scala/collection/mutable/ArrayBufferTest.scala#t12176_indexOutOfBoundsExceptionMessage
+scala/collection/mutable/PriorityQueueTest.scala#`pq does not hold onto elements`
+scala/concurrent/FutureTest.scala#`bug/issues#10513 firstCompletedOf must not leak references`
+scala/concurrent/FutureTest.scala#t13058
+scala/sys/process/PipedProcessTest.scala#aFailed
+scala/sys/process/PipedProcessTest.scala#bFailed
+scala/sys/process/PipedProcessTest.scala#firstInterrupted
+scala/sys/process/PipedProcessTest.scala#normallyEnd
+scala/sys/process/PipedProcessTest.scala#runloopInterrupted
+scala/sys/process/PipedProcessTest.scala#secondInterrupted
+scala/sys/process/PipedProcessTest.scala#shouldSyncRunAndExitValue
+scala/sys/process/PipedProcessTest.scala#sinkInterrupted
+scala/sys/process/PipedProcessTest.scala#sourceInterrupted
+tools/ReflectUtil.scala
+
+# Not implemented parts of JDK: java.time, java.text formatting
+scala/jdk/DurationConvertersTest.scala
+scala/lang/StringContextTest.scala
+scala/math/OrderingTest.scala#supertypeOrdering
+
+# Missing org.hamcrest.CoreMatchers.either
+scala/collection/LazyZipOpsTest.scala
+
+# Expects references to be collected, not guaranteed by conservative garbage collectors
+scala/collection/immutable/LazyListGCTest.scala
+scala/collection/immutable/StreamTest.scala#filter_all_foreach_allows_GC
+scala/collection/immutable/StreamTest.scala#foreach_allows_GC
+scala/collection/immutable/StreamTest.scala#tails_zipWithIndex_foreach_allowsGC
+scala/collection/immutable/StreamTest.scala#withFilter_after_first_foreach_allows_GC
+scala/collection/immutable/StreamTest.scala#withFilter_after_first_withFilter_foreach_allows_GC
+
+# Requires embedded resources of the standard library
+scala/io/SourceTest.scala#loadFromResource
+
+## Bugs of Scala Native, to be enabled when fixed
+
+# BoxesRunTime.equalsNumChar(null, char) throws NullPointerException
+scala/runtime/BoxesRunTimeTest.scala#`compare null Num and Char`
+
+# String.split by a surrogate character splits surrogate pairs
+scala/collection/StringOpsTest.scala#splitByChar

@@ -1154,7 +1154,7 @@ object Build {
         scalacOptions --= Seq(
           "-Werror"
         ),
-        // Not cross-compiled to Scala 3 yet
+        // Sources of the Scala 3 integration depend on the fetched compiler tests
         bspEnabled := ideScalaVersion.startsWith("2."),
         noPublishSettings,
         shouldPartestSetting,
@@ -1171,7 +1171,7 @@ object Build {
             .partialVersion(ver)
             .collect {
               case (2, _) => "https://github.com/scala/scala.git" -> s"v$ver"
-              case (3, _) => "https://github.com/lampepfl/dotty.git" -> ver
+              case (3, _) => "https://github.com/scala/scala3.git" -> ver
             }
             .getOrElse(throw new RuntimeException("Invalid Scala version"))
 
@@ -1179,7 +1179,7 @@ object Build {
           trgDir
         },
         Compile / unmanagedSourceDirectories ++= {
-          if (!shouldPartest.value) Nil
+          if (!shouldPartest.value || scalaBinaryVersion.value == "3") Nil
           else Seq(sourceDirectory.value / "main" / "new-partest")
         },
         libraryDependencies ++= {
@@ -1191,6 +1191,10 @@ object Build {
           else (Compile / sources).value
         }
       )
+      .mapBinaryVersions {
+        case "3" => _.settings(vulpixSettings)
+        case _   => identity
+      }
       .dependsOn(nscPlugin, toolsJVM)
 
   lazy val scalaPartestTests =
@@ -1200,58 +1204,178 @@ object Build {
         shouldPartestSetting,
         bspEnabled := false,
         Test / fork := true,
-        Test / javaOptions += "-Xmx1G",
         // Override the dependency of partest - see Scala.js issue #1889
         dependencyOverrides += Deps.ScalaLibrary(scalaVersion.value) % "test",
-        testFrameworks ++= {
-          if (shouldPartest.value)
-            Seq(new TestFramework("scala.tools.partest.scalanative.Framework"))
-          else Seq.empty
-        },
         scalacOptions -= "-Xsource:3"
       )
-      .zippedSettings(
-        Seq("scalaPartest", "auxlib", "scalalib", "scalaPartestRuntime"),
-        versionsProjectReplacement = scalalibProjectSelect
-      ) {
-        case Seq(scalaPartest, auxlib, scalalib, scalaPartestRuntime) =>
-          Def.settings(
-            Test / definedTests ++= Def
-              .taskDyn[Seq[sbt.TestDefinition]] {
-                if (!shouldPartest.value) Def.task(Seq.empty)
-                else
-                  Def.task {
-                    val _ = (scalaPartest / fetchScalaSource).value
-                    Seq(
-                      new sbt.TestDefinition(
-                        s"partest-${scalaVersion.value}",
-                        // marker fingerprint since there are no test classes
-                        // to be discovered by sbt:
-                        new sbt.testing.AnnotatedFingerprint {
-                          def isModule = true
-                          def annotationName = "partest"
-                        },
-                        true,
-                        Array()
-                      )
-                    )
-                  }
-              }
-              .value,
-            testOptions += {
-              val nativeCp = Seq(
-                (auxlib / Compile / packageBin).value,
-                (scalalib / Compile / packageBin).value,
-                (scalaPartestRuntime / Compile / packageBin).value
-              )
-                .map(fileConverter.value.toPath(_).toAbsolutePath)
-                .mkString(pathSeparator)
-
-              Tests.Argument(s"--nativeClasspath=$nativeCp")
-            }
+      .mapBinaryVersions {
+        case "3" => _.settings(vulpixTestsSettings)
+        case v   =>
+          _.settings(
+            Test / javaOptions += "-Xmx1G",
+            testFrameworks ++= {
+              if (shouldPartest.value)
+                Seq(new TestFramework("scala.tools.partest.scalanative.Framework"))
+              else Seq.empty
+            },
+            partestTestsSettings(
+              scalaPartest = scalaPartest.forBinaryVersion(v),
+              nativeLibraries = Seq(auxlib, scalalib, scalaPartestRuntime).map(_.forBinaryVersion(v))
+            )
           )
       }
       .dependsOn(scalaPartest % "test", javalib)
+
+  /** Tests of the Scala 2 compiler, executed using its partest framework */
+  private def partestTestsSettings(scalaPartest: Project, nativeLibraries: Seq[Project]) = Def.settings(
+    Test / definedTests ++= Def
+      .taskDyn[Seq[sbt.TestDefinition]] {
+        if (!shouldPartest.value) Def.task(Seq.empty)
+        else
+          Def.task {
+            val _ = (scalaPartest / fetchScalaSource).value
+            Seq(
+              new sbt.TestDefinition(
+                s"partest-${scalaVersion.value}",
+                // marker fingerprint since there are no test classes
+                // to be discovered by sbt:
+                new sbt.testing.AnnotatedFingerprint {
+                  def isModule = true
+                  def annotationName = "partest"
+                },
+                true,
+                Array()
+              )
+            )
+          }
+      }
+      .value,
+    testOptions += {
+      val nativeCp = nativeLibraries
+        .map(_ / Compile / packageBin)
+        .join
+        .value
+        .map(fileConverter.value.toPath(_).toAbsolutePath)
+        .mkString(pathSeparator)
+
+      Tests.Argument(s"--nativeClasspath=$nativeCp")
+    }
+  )
+
+  /** Evaluates the task, which might fetch the upstream sources, only if the Scala version is tested */
+  private def ifPartest[T](task: Def.Initialize[Task[Seq[T]]]): Def.Initialize[Task[Seq[T]]] =
+    Def.taskDyn { if (shouldPartest.value) task else Def.task(Seq.empty[T]) }
+
+  /** Compiles Vulpix, the test framework of the Scala 3 compiler, which is not published, using the sources matching
+   *  the tested version of Scala.
+   */
+  private def vulpixSettings = Def.settings(
+    noJavaReleaseSettings(Compile),
+    libraryDependencies ++= {
+      if (shouldPartest.value) Deps.Vulpix(scalaVersion.value) else Nil
+    },
+    Compile / unmanagedSources ++= Def.uncached {
+      ifPartest(Def.task {
+        val testsDir = fetchScalaSource.value / "compiler" / "test" / "dotty"
+        val tools = testsDir / "tools"
+        val vulpix = ((tools / "vulpix") * ("*.scala" || "*.java"))
+          .get()
+          .filterNot(f => f.getName.endsWith("Tests.scala") || f.getName == "ParallelTesting.scala")
+        val dependencies = Seq(
+          testsDir / "Properties.scala",
+          tools / "TestSources.scala",
+          tools / "utils.scala",
+          tools / "debug" / "Debugger.scala",
+          tools / "debug" / "DebugStepAssert.scala",
+          tools / "debug" / "ExpressionEvaluator.scala",
+          tools / "dotc" / "CoverageSupport.scala",
+          tools / "dotc" / "reporting" / "TestReporter.scala"
+        )
+        vulpix ++ dependencies
+      }).value
+    },
+    // On JDK 21 threads of a ForkJoinPool can be interrupted after its shutdown when
+    // all of them are blocked, Vulpix does it directly after submitting the tests.
+    // It also gives up on a group of tests after 20 minutes, no matter how many tests there are.
+    Compile / sourceGenerators += Def.uncached {
+      ifPartest(Def.task {
+        val original =
+          fetchScalaSource.value / "compiler" / "test" / "dotty" / "tools" / "vulpix" / "ParallelTesting.scala"
+        val replacements = Seq(
+          "JExecutors.newWorkStealingPool(" -> "JExecutors.newFixedThreadPool(",
+          "awaitTermination(20, TimeUnit.MINUTES)" -> "awaitTermination(1, TimeUnit.DAYS)"
+        )
+        val content = replacements.foldLeft(IO.read(original)) {
+          case (content, (from, to)) =>
+            if (!content.contains(from)) throw new MessageOnlyException(s"Expected $from in $original")
+            content.replace(from, to)
+        }
+        val patched = (Compile / sourceManaged).value / "vulpix" / "ParallelTesting.scala"
+        IO.write(patched, content)
+        Seq(patched)
+      })
+    }
+  )
+
+  /** Tests of the Scala 3 compiler, executed using Vulpix from JUnit tests */
+  private def vulpixTestsSettings = Def.settings(
+    libraryDependencies ++= {
+      if (shouldPartest.value) Deps.JUnitJvm else Nil
+    },
+    Test / sources := {
+      if (shouldPartest.value) (Test / sources).value else Nil
+    },
+    testOptions += Tests.Argument(TestFrameworks.JUnit, "-a", "-s", "-v"),
+    // Vulpix is parallel on its own
+    Test / parallelExecution := false,
+    // Vulpix looks for the tests in the working directory
+    Test / forkOptions := Def.uncached {
+      val options = (Test / forkOptions).value
+      if (!shouldPartest.value) options
+      else {
+        val scalaSources = (scalaPartest.v3 / fetchScalaSource / artifactPath).value
+        options.withWorkingDirectory(fileConverter.value.toPath(scalaSources).toFile)
+      }
+    },
+    Test / javaOptions ++= Def.uncached {
+      ifPartest(Def.task {
+        val _ = (scalaPartest.v3 / fetchScalaSource).value
+        val converter = fileConverter.value
+        def absolutePath(ref: xsbti.HashedVirtualFileRef) = converter.toPath(ref).toAbsolutePath.toString
+
+        val testClasspath = (Test / externalDependencyClasspath).value.map(attr => absolutePath(attr.data))
+        val compilerArtifacts = Seq(
+          "dottyInterfaces" -> "scala3-interfaces",
+          "dottyCompiler" -> "scala3-compiler_3",
+          "tastyCore" -> "tasty-core_3",
+          "compilerInterface" -> "compiler-interface",
+          "scalaLibrary" -> "scala-library",
+          "asm" -> "asm"
+        ).flatMap { (property, artifact) =>
+          testClasspath
+            // No version in the Scala library provided by sbt
+            .find(path => file(path).getName.matches(s"${java.util.regex.Pattern.quote(artifact)}(-\\d.*)?\\.jar"))
+            .map(path => s"-Ddotty.tests.classes.$property=$path")
+        }
+        val nativeClasspath = (scala3lib.v3 / Compile / fullClasspathAsJars).value
+          .map(attr => absolutePath(attr.data)) ++ Seq(
+          (javalib.v3 / Compile / packageBin).value,
+          (posixlib.v3 / Compile / packageBin).value,
+          (windowslib.v3 / Compile / packageBin).value
+        ).map(absolutePath(_))
+
+        compilerArtifacts ++ Seq(
+          // Compiles and links multiple tests in parallel
+          s"-Xmx${sys.env.getOrElse("SCALANATIVE_PARTEST_MAX_HEAP", "6G")}",
+          "-Xss4M",
+          s"-Dscalanative.partest.scalaVersion=${scalaVersion.value}",
+          s"-Dscalanative.partest.compilerPlugin=${absolutePath((nscPlugin.v3 / Compile / packageBin).value)}",
+          s"-Dscalanative.partest.nativeCp=${nativeClasspath.distinct.mkString(pathSeparator)}",
+          s"-Dscalanative.partest.workDir=${(crossTarget.value / "partest").getAbsolutePath}"
+        )
+      }).value
+    }
+  )
 
   lazy val scalaPartestRuntime =
     MultiScalaProject("scalaPartestRuntime", base = "scala-partest-runtime")
@@ -1324,7 +1448,9 @@ object Build {
             val upstreamDir = (scalaPartest / fetchScalaSource).value
             CrossVersion.partialVersion(scalaVersion.value) match {
               case Some((2, 12)) => Seq.empty[File]
-              case _             =>
+              case Some((3, _))  =>
+                Seq(upstreamDir / "library/test/tools/AssertUtil.scala")
+              case _ =>
                 Seq(
                   upstreamDir / "src/testkit/scala/tools/testkit/AssertUtil.scala"
                 )
@@ -1350,16 +1476,60 @@ object Build {
               base ++ requiringMultithreading
             }
 
+            val upstreamDir = (scalaPartest / fetchScalaSource).value
+            val isScala3 = scalaBinaryVersion.value == "3"
             val jUnitTestsPath =
-              (scalaPartest / fetchScalaSource).value / "test" / "junit"
+              if (isScala3) upstreamDir / "library" / "test"
+              else upstreamDir / "test" / "junit"
             val scalaScalaJUnitSources = allScalaFromDir(jUnitTestsPath)
-            checkDenylistCoherency(denylist, scalaScalaJUnitSources)
+            // Single tests are disabled using `<file>#<method>`
+            val (denylistedMethods, denylistedFiles) = denylist.partition(_.contains("#"))
+            checkDenylistCoherency(
+              denylistedFiles ++ denylistedMethods.map(_.takeWhile(_ != '#')),
+              scalaScalaJUnitSources
+            )
+            val methodsByFile = denylistedMethods.toSeq
+              .map(_.split("#", 2))
+              .groupMap(_.head)(_.last)
+            // Timeouts of the tests are not supported by the Scala 3 JUnit compiler plugin
+            def removeTimeouts(content: String) =
+              if (isScala3) content.replaceAll("""@Test\(timeout ?= ?\d+L?\)""", "@Test")
+              else content
+            val patchedDir = (Test / sourceManaged).value / "partest-junit"
             scalaScalaJUnitSources.collect {
-              case (rel, file) if !denylist.contains(rel) => file
+              case (rel, file) if !denylistedFiles.contains(rel) =>
+                val original = IO.read(file)
+                // Without the annotation method becomes unreachable, so it's not linked
+                val content = methodsByFile
+                  .getOrElse(rel, Nil)
+                  .foldLeft(removeTimeouts(original)) { (content, method) =>
+                    val test = s"""@Test([^\\n]*\\s+(?:final )?def \\Q$method\\E(?!\\w))"""
+                    val patched = content.replaceAll(test, "$1")
+                    if (patched == content)
+                      throw new MessageOnlyException(s"Not found denylisted test $rel#$method")
+                    patched
+                  }
+                if (content == original) file
+                else {
+                  val patched = patchedDir / rel
+                  IO.write(patched, content)
+                  patched
+                }
             }
           }
         }
       )
+    }
+    .mapBinaryVersions {
+      case "3" =>
+        _.settings(
+          libraryDependencies ++= {
+            if (shouldPartest.value) Seq(Deps.ScalaCheckNative % "test") else Nil
+          },
+          // Published ScalaCheck contains NIR of older plugin, rejected by the checks
+          nativeConfig ~= { _.withCheck(false) }
+        )
+      case _ => identity
     }
     .withNativeCompilerPlugin
     .withJUnitPlugin
