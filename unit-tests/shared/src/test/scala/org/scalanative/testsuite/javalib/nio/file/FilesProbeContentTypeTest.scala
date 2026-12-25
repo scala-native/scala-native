@@ -8,6 +8,9 @@ import org.junit.Assert._
 import org.junit.Assume.{assumeFalse, assumeTrue}
 import org.junit.Test
 
+import org.scalanative.testsuite.javalib.lang.ProcessUtils.{
+  assertProcessExitOrTimeout, readInputStream
+}
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 import org.scalanative.testsuite.utils.Platform.isWindows
 
@@ -36,9 +39,9 @@ class FilesProbeContentTypeTest {
       new ProcessBuilder("reg", "query", s"HKCR\\.$ext", "/v", "Content Type")
         .redirectErrorStream(true)
         .start()
-    val output = new String(process.getInputStream().readAllBytes())
-    process.waitFor()
-    output.split("REG_SZ").drop(1).headOption.map(_.trim())
+    val output = readInputStream(process.getInputStream())
+    assertProcessExitOrTimeout(process)
+    output.split("REG_SZ").lift(1).map(_.trim())
   }
 
   /** The type configured on this machine, which may differ from the usual. */
@@ -129,8 +132,8 @@ class FilesProbeContentTypeTest {
   @Test def mimeTypesFiles(): Unit = {
     assumeFalse(isWindows)
     assumeFalse("No mime.types file", mimeTypes.isEmpty())
-    mimeTypes.forEach { (ext, tpe) =>
-      assertEquals(ext, tpe.toLowerCase(), probe("missing." + ext))
+    mimeTypes.keySet().forEach { ext =>
+      assertEquals(ext, configuredType(ext).get, probe("missing." + ext))
     }
   }
 
