@@ -982,34 +982,91 @@ class IdentityHashMapTest extends MapTest {
     assertMappings(subClone, mappings)
   }
 
-  @Test def putAllPreSizesAndPreservesIteratorsOnReplacement(): Unit = {
-    val count = 10000
-    val source = new IdentityHashMap[AnyRef, AnyRef](count)
-    var i = 0
-    while (i < count) {
-      val k = new Object
-      source.put(k, k)
-      i += 1
-    }
-    val allocated = allocatedBytes {
-      val target = new IdentityHashMap[AnyRef, AnyRef]()
-      target.putAll(source)
-      assertEquals(count, target.size())
-    }
-    assertTrue(s"putAll allocated $allocated bytes", allocated < 100 * count)
-
-    // Replacing existing keys via putAll must not rehash or break active iterators
-    val small = distinctMappings(6)
-    val m = identityMap(small: _*)
+  // Neither adds a mapping, so iterators stay valid
+  @Test def putAllOfExistingKeysKeepsIteratorsValid(): Unit = {
+    val mappings = distinctMappings(40)
+    val replaced = mappings.map { case (k, _) => (k, equalB) }
+    val m = identityMap(mappings: _*)
+    val seen = identityMap()
     val it = m.keySet().iterator()
-    val first = it.next()
-    val updates = identityMap(small.map { case (k, _) => k -> equalB }: _*)
-    m.putAll(updates)
-    val seen = new ArrayList[AnyRef]()
-    seen.add(first)
-    while (it.hasNext()) seen.add(it.next())
-    assertEquals(small.size, seen.size())
-    assertMappings(m, small.map { case (k, _) => k -> equalB })
+    while (it.hasNext()) {
+      seen.put(it.next(), null)
+      if (seen.size() == 10) m.putAll(identityMap(replaced: _*))
+      if (seen.size() == 20) m.putAll(m)
+    }
+    assertMappings(seen, mappings.map { case (k, _) => (k, null) })
+    assertMappings(m, replaced)
+  }
+
+  /* Once sealed, takes no new keys: put() ignores them, or uses `canonicalKey`
+   * instead if that is not null.
+   */
+  private class SealableMap(canonicalKey: AnyRef)
+      extends IdentityHashMap[AnyRef, AnyRef] {
+    var isSealed: Boolean = false
+
+    override def put(key: AnyRef, value: AnyRef): AnyRef =
+      if (!isSealed || containsKey(key)) super.put(key, value)
+      else if (canonicalKey ne null) super.put(canonicalKey, value)
+      else null
+  }
+
+  /* Calls putAll() with many new keys in the middle of each kind of traversal.
+   * The map keeps its keys, so each must be visited exactly once.
+   */
+  private def assertPutAllKeepsTraversalsValid(
+      mappings: Seq[(AnyRef, AnyRef)],
+      canonicalKey: AnyRef
+  )(check: (SealableMap, ju.Map[AnyRef, AnyRef]) => Unit): Unit = {
+    val traversals = Seq[(String, (SealableMap, AnyRef => Unit) => Unit)](
+      "iterator" -> { (m, visit) =>
+        val it = m.keySet().iterator()
+        while (it.hasNext()) visit(it.next())
+      },
+      "keySet" -> ((m, visit) => m.keySet().forEach(k => visit(k))),
+      "entrySet" -> ((m, visit) =>
+        m.entrySet().forEach(e => visit(e.getKey()))
+      ),
+      "map" -> ((m, visit) => m.forEach((k, _) => visit(k)))
+    )
+    val added = identityMap(distinctMappings(1000): _*)
+    for ((name, traverse) <- traversals) {
+      val m = new SealableMap(canonicalKey)
+      fill[SealableMap](m)(mappings: _*).isSealed = true
+      val seen = identityMap()
+      var visits = 0
+      traverse(
+        m,
+        { k =>
+          visits += 1
+          seen.put(k, null)
+          if (visits == mappings.size / 2) m.putAll(added)
+        }
+      )
+      // The JVM rearranges its table here and skips mappings
+      if (!executingInJVM) {
+        assertEquals(name, mappings.size, visits)
+        assertMappings(seen, mappings.map { case (k, _) => (k, null) })
+      }
+      check(m, added)
+    }
+  }
+
+  @Test def putAllOfIgnoredKeysKeepsTraversalsValid(): Unit = {
+    val mappings = distinctMappings(100)
+    assertPutAllKeepsTraversalsValid(mappings, canonicalKey = null) { (m, _) =>
+      assertMappings(m, mappings)
+    }
+  }
+
+  @Test def putAllOfCanonicalizedKeysKeepsTraversalsValid(): Unit = {
+    val mappings = distinctMappings(100)
+    val canonicalKey = mappings.head._1
+    assertPutAllKeepsTraversalsValid(mappings, canonicalKey) { (m, added) =>
+      val value = m.get(canonicalKey)
+      assertTrue(added.containsValue(value))
+      assertMappings(m, (canonicalKey -> value) +: mappings.tail)
+    }
   }
 
   @Test def expectedSizeIsOnlyAHint(): Unit = {

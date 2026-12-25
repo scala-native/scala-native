@@ -102,23 +102,6 @@ class IdentityHashMap[K, V](expectedMaxSize: Int)
     }
   }
 
-  override def putAll(m: Map[_ <: K, _ <: V]): Unit = {
-    val n = m.size()
-    val minTableSize =
-      if (n > 0 && (m ne this))
-        tableSizeFor(
-          Math.min(MaxTableSize.toLong, contentSize.toLong + n).toInt
-        )
-      else 0
-    m.entrySet().scalaOps.foreach { e =>
-      val k = e.getKey()
-      val v = e.getValue()
-      if (minTableSize > table.length && (findNode(k) eq null))
-        resizeTable(minTableSize)
-      put(k, v)
-    }
-  }
-
   override def remove(key: Any): V = {
     val node = findNode(key)
     if (removeNode(node)) node.value
@@ -178,12 +161,10 @@ class IdentityHashMap[K, V](expectedMaxSize: Int)
     table(bucket) = node
   }
 
-  private def growTable(): Unit =
-    resizeTable(table.length * 2)
-
-  private def resizeTable(newLength: Int): Unit = {
+  /** Only for insertions: iterators notice it by the change of modCount. */
+  private def growTable(): Unit = {
     val oldTable = table
-    val newTable = new Array[Node[K, V]](newLength)
+    val newTable = new Array[Node[K, V]](oldTable.length * 2)
     var i = 0
     while (i < oldTable.length) {
       var node = oldTable(i)
