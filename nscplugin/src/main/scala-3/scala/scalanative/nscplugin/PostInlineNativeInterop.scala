@@ -338,11 +338,23 @@ class PostInlineNativeInterop extends PluginPhase with VarHandleInterop {
       case _ =>
         false
     }
+    // A cast that only restates the static type of its class token, e.g.
+    // classOf[Node[?]].asInstanceOf[Class[Node[?]]], promises nothing beyond
+    // the uncast token, so it does not enable the stricter bounds check.
+    // Neither does the cast the compiler itself inserts around getClass calls.
+    def isGetClassCall(tree: Tree): Boolean = tree match {
+      case Apply(TypeApply(Select(_, _), _), Nil) => tree.symbol == getClass
+      case _                                      => false
+    }
     def hasClassCast(tree: Tree): Boolean = tree match {
-      case TypeApply(Select(_, selName), List(castTpt))
+      case TypeApply(Select(inner, selName), List(castTpt))
           if (tree.symbol == defn.Any_asInstanceOf || selName.toString == "$asInstanceOf$") &&
             stripNullType(castTpt.tpe).derivesFrom(defn.ClassClass) =>
-        true
+        val compilerInserted =
+          selName.toString == "$asInstanceOf$" && isGetClassCall(inner)
+        val restatesType =
+          stripNullType(castTpt.tpe) =:= stripNullType(inner.tpe)
+        (!compilerInserted && !restatesType) || hasClassCast(inner)
       case Typed(inner, _)     => hasClassCast(inner)
       case Inlined(_, _, body) => hasClassCast(body)
       case Block(_, expr)      => hasClassCast(expr)

@@ -153,6 +153,49 @@ class AtomicFieldUpdaterTests {
        |"""
   )
 
+  @Test def acceptsTypePreservingClassCasts(): Unit = compile(
+    """|
+       |import java.util.concurrent.atomic.AtomicReferenceFieldUpdater
+       |
+       |class Node[A <: AnyRef] {
+       |  @volatile var next: Node[A] = null
+       |  @volatile var elem: A = null.asInstanceOf[A]
+       |}
+       |object Node {
+       |  val castTargetElemUpdater = AtomicReferenceFieldUpdater.newUpdater(
+       |    classOf[Node[?]].asInstanceOf[Class[Node[?]]], classOf[AnyRef], "elem"
+       |  )
+       |  val castValueElemUpdater = AtomicReferenceFieldUpdater.newUpdater(
+       |    classOf[Node[?]], classOf[AnyRef].asInstanceOf[Class[AnyRef]], "elem"
+       |  )
+       |  val castNextUpdater = AtomicReferenceFieldUpdater.newUpdater(
+       |    classOf[Node[?]].asInstanceOf[Class[Node[?]]],
+       |    classOf[Node[?]].asInstanceOf[Class[Node[?]]],
+       |    "next"
+       |  )
+       |}
+       |"""
+  )
+
+  @Test def acceptsGetClassReceiversOfGenericClasses(): Unit = compile(
+    """|
+       |import java.util.concurrent.atomic.AtomicReferenceFieldUpdater
+       |
+       |class Node[A <: AnyRef] {
+       |  @volatile var next: Node[A] = null
+       |  @volatile var elem: A = null.asInstanceOf[A]
+       |  def fromThisElem =
+       |    AtomicReferenceFieldUpdater.newUpdater(this.getClass, classOf[AnyRef], "elem")
+       |  def fromThisNext =
+       |    AtomicReferenceFieldUpdater.newUpdater(this.getClass, classOf[Node[?]], "next")
+       |}
+       |object Node {
+       |  def fromVariable(node: Node[?]) =
+       |    AtomicReferenceFieldUpdater.newUpdater(node.getClass, classOf[AnyRef], "elem")
+       |}
+       |"""
+  )
+
   @Test def compilesWithExplicitNulls(): Unit = {
     if (scala.util.Properties.versionNumberString.startsWith("3.")) {
       compile(

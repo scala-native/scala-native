@@ -672,11 +672,15 @@ abstract class PrepNativeInterop[G <: Global with Singleton](
         case _ =>
           false
       }
+      // A cast that only restates the static type of its class token, e.g.
+      // classOf[Node[_]].asInstanceOf[Class[Node[_]]], promises nothing beyond
+      // the uncast token, so it does not enable the stricter bounds check.
       def hasClassCast(tree: Tree): Boolean = tree match {
-        case TypeApply(Select(_, _), List(castTpt))
+        case TypeApply(Select(inner, _), List(castTpt))
             if (tree.symbol == Any_asInstanceOf || tree.symbol == Object_asInstanceOf) &&
               castTpt.tpe.dealiasWiden.typeSymbol == ClassClass =>
-          true
+          val restatesType = castTpt.tpe.dealias =:= inner.tpe.dealiasWiden
+          !restatesType || hasClassCast(inner)
         case Typed(inner, _) => hasClassCast(inner)
         case Block(_, expr)  => hasClassCast(expr)
         case _               => false
