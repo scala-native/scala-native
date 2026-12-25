@@ -99,7 +99,7 @@ class FileSetPermissionsOnWindowsTest {
       for (readOnly <- booleans) {
         assertTrue(file.setWritable(!readOnly))
         check(file, readOnly, canWrite = !readOnly)
-        val attributes = view.readAttributes()
+        val attributes = dosView(file).readAttributes()
         assertEquals("hidden", hidden, attributes.isHidden())
         assertEquals("archive", archive, attributes.isArchive())
         assertEquals("lastModified", time, file.lastModified())
