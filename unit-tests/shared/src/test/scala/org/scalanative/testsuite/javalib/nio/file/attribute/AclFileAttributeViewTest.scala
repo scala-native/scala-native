@@ -141,6 +141,121 @@ class AclFileAttributeViewTest {
     finally view.setAcl(original)
   }
 
+  private def allow(permissions: AclEntryPermission*): ju.List[AclEntry] =
+    ju.Collections.singletonList(
+      AclEntry
+        .newBuilder()
+        .setType(AclEntryType.ALLOW)
+        .setPrincipal(currentUser)
+        .setPermissions(permissions: _*)
+        .build()
+    )
+
+  private val everything = AclEntryPermission.values().toSeq
+
+  // A file and a free path for a link to it, in separate directories
+  private def withTempTree(fn: (Path, Path) => Unit): Unit =
+    IoTestHelpers.withTemporaryDirectory { root =>
+      val fileDir = Files.createDirectory(root.toPath().resolve("files"))
+      val linkDir = Files.createDirectory(root.toPath().resolve("links"))
+      val file = Files.createFile(fileDir.resolve("file"))
+      val link = linkDir.resolve("link")
+      try fn(file, link)
+      finally {
+        Seq(fileDir, linkDir, file).foreach(
+          aclView(_, LinkOption.NOFOLLOW_LINKS).setAcl(allow(everything: _*))
+        )
+        Files.deleteIfExists(link)
+      }
+    }
+
+  // Without listing, attributes of the children need their own permission
+  private def denyListing(dir: Path): Unit =
+    aclView(dir).setAcl(
+      allow(everything.filter(_ != AclEntryPermission.LIST_DIRECTORY): _*)
+    )
+
+  @Test def noFollowLinksNeedsOnlyAclPermissions(): Unit = withTempTree {
+    (file, _) =>
+      val view = aclView(file, LinkOption.NOFOLLOW_LINKS)
+      val owner = Files.getOwner(file)
+      val acl = allow(AclEntryPermission.READ_ACL)
+
+      def check(): Unit = {
+        view.setAcl(acl)
+        assertEquals(acl, view.getAcl())
+        assertEquals(owner, view.getOwner())
+      }
+
+      check()
+      assertEquals(acl, aclView(file).getAcl())
+      denyListing(file.getParent())
+      check()
+      view.setAcl(
+        allow(AclEntryPermission.READ_ACL, AclEntryPermission.WRITE_OWNER)
+      )
+      view.setOwner(currentUser)
+  }
+
+  @Test def followLinksNeedsReadAttributes(): Unit = withTempTree { (file, _) =>
+    denyListing(file.getParent())
+    val view = aclView(file)
+    val acl = allow(AclEntryPermission.READ_ACL)
+    aclView(file, LinkOption.NOFOLLOW_LINKS).setAcl(acl)
+
+    assertThrows(classOf[AccessDeniedException], view.getAcl())
+    assertThrows(classOf[AccessDeniedException], view.setAcl(acl))
+    assertThrows(classOf[AccessDeniedException], view.getOwner())
+  }
+
+  private def withTempLink(fn: (Path, Path) => Unit): Unit = {
+    assumeTrue(
+      "Symbolic link creation requires admin privileges or Developer Mode",
+      Platform.canCreateSymbolicLinks
+    )
+    withTempTree { (file, link) =>
+      Files.createSymbolicLink(link, file)
+      fn(file, link)
+    }
+  }
+
+  @Test def symbolicLinkToRestrictedFile(): Unit = withTempLink {
+    (file, link) =>
+      val view = aclView(link)
+      val targetView = aclView(file, LinkOption.NOFOLLOW_LINKS)
+
+      val denied = allow(AclEntryPermission.READ_ACL)
+      targetView.setAcl(denied)
+      for (hidden <- Seq(false, true)) {
+        if (hidden) denyListing(file.getParent())
+        val ex = assertThrows(classOf[AccessDeniedException], view.getAcl())
+        assertEquals(link.toString(), ex.getFile())
+        assertThrows(classOf[AccessDeniedException], view.setAcl(denied))
+        assertThrows(classOf[AccessDeniedException], Files.getOwner(link))
+        assertNotEquals(
+          denied,
+          aclView(link, LinkOption.NOFOLLOW_LINKS).getAcl()
+        )
+      }
+
+      val readable = allow(
+        AclEntryPermission.READ_ACL,
+        AclEntryPermission.READ_ATTRIBUTES,
+        AclEntryPermission.SYNCHRONIZE
+      )
+      targetView.setAcl(readable)
+      assertEquals(readable, view.getAcl())
+  }
+
+  @Test def followsSymbolicLinkInUnlistableDirectory(): Unit = withTempLink {
+    (file, link) =>
+      aclView(link, LinkOption.NOFOLLOW_LINKS).setAcl(allow(everything: _*))
+      val acl = allow(everything.filter(_ != AclEntryPermission.EXECUTE): _*)
+      aclView(file).setAcl(acl)
+      denyListing(link.getParent())
+      assertEquals(acl, aclView(link).getAcl())
+  }
+
   @Test def setAclRejectsForeignPrincipal(): Unit = withTempFile { file =>
     val foreign = new UserPrincipal { def getName(): String = "foreign" }
     val entry = AclEntry

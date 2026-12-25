@@ -21,7 +21,6 @@ class WindowsFileOwnerAttributeView(path: Path, options: Array[LinkOption])
   def name(): String = "owner"
 
   private val followLinks = !options.contains(LinkOption.NOFOLLOW_LINKS)
-  private val openFlags = WindowsLinks.openFlags(options)
 
   def getOwner(): UserPrincipal = {
     val owner = stackalloc[SIDPtr]()
@@ -32,7 +31,7 @@ class WindowsFileOwnerAttributeView(path: Path, options: Array[LinkOption])
 
   def setOwner(owner: UserPrincipal): Unit = Zone.acquire { implicit z =>
     val sid = WindowsAclFileAttributeView.toWindowsPrincipal(owner).sid
-    setSecurityInfo(OWNER_SECURITY_INFORMATION, WRITE_OWNER, sid, null)
+    setSecurityInfo(OWNER_SECURITY_INFORMATION, sid, null)
   }
 
   override def asMap: ju.HashMap[String, Object] = {
@@ -51,8 +50,33 @@ class WindowsFileOwnerAttributeView(path: Path, options: Array[LinkOption])
   protected def notRecognized(attr: String): Nothing =
     throw new IllegalArgumentException(s"'${name()}:$attr' not recognized")
 
-  private def namedPath()(implicit z: Zone): CWString =
-    toWindowsPath(WindowsLinks.followSymbolicLink(path).toString)
+  // The named APIs act on a symbolic link itself. Like the JDK, following links
+  // needs access to the attributes of the file.
+  private def namedPath()(implicit z: Zone): CWString = {
+    val file = toWindowsPath(path.toString)
+    if (followLinks && isSymbolicLink(file)) {
+      // toRealPath reports a target denying access as missing
+      open(FILE_FLAG_BACKUP_SEMANTICS)(_ => ())
+      toWindowsPath(path.toRealPath(Array.empty).toString)
+    } else file
+  }
+
+  private def isSymbolicLink(file: CWString)(implicit z: Zone): Boolean = {
+    val attributes = FileApi.GetFileAttributesW(file)
+    if (attributes == INVALID_FILE_ATTRIBUTES)
+      throw WindowsException.onPath(path.toString)
+    (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0.toUInt &&
+      open(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT) {
+        handle =>
+          val res = FileApi.isSymbolicLink(handle)
+          if (res < 0) throw WindowsException.onPath(path.toString)
+          res != 0
+      }
+  }
+
+  private def open[T](flags: DWord)(fn: HandleApi.Handle => T)(implicit
+      z: Zone
+  ): T = withFileOpen(path.toString, access = 0.toUInt, attributes = flags)(fn)
 
   protected def withSecurityInfo[T](
       info: SecurityInformation,
@@ -60,60 +84,37 @@ class WindowsFileOwnerAttributeView(path: Path, options: Array[LinkOption])
       dacl: Ptr[ACLPtr] = null
   )(fn: => T): T = Zone.acquire { implicit z =>
     val descriptor = stackalloc[Ptr[SecurityDescriptor]]()
-    val err =
-      if (followLinks)
-        GetNamedSecurityInfoW(
-          namedPath(),
-          SE_FILE_OBJECT,
-          info,
-          owner,
-          null,
-          dacl,
-          null,
-          descriptor
-        )
-      else
-        withFileOpen(path.toString, READ_CONTROL, attributes = openFlags) {
-          GetSecurityInfo(
-            _,
-            SE_FILE_OBJECT,
-            info,
-            owner,
-            null,
-            dacl,
-            null,
-            descriptor
-          )
-        }
+    val err = GetNamedSecurityInfoW(
+      namedPath(),
+      SE_FILE_OBJECT,
+      info,
+      owner,
+      null,
+      dacl,
+      null,
+      descriptor
+    )
     if (err != 0.toUInt)
       throw WindowsException.onPathWithLastEror(path.toString, err)
     try fn
     finally LocalFree(!descriptor)
   }
 
-  // The named APIs need only READ_CONTROL / WRITE_DAC, and setting propagates
-  // inheritable ACEs to existing children.
+  // Setting propagates inheritable ACEs to existing children.
   protected def setSecurityInfo(
       info: SecurityInformation,
-      access: DWord,
       owner: SIDPtr,
       dacl: ACLPtr
   ): Unit = Zone.acquire { implicit z =>
-    val err =
-      if (followLinks)
-        SetNamedSecurityInfoW(
-          namedPath(),
-          SE_FILE_OBJECT,
-          info,
-          owner,
-          null,
-          dacl,
-          null
-        )
-      else
-        withFileOpen(path.toString, access, attributes = openFlags) {
-          SetSecurityInfo(_, SE_FILE_OBJECT, info, owner, null, dacl, null)
-        }
+    val err = SetNamedSecurityInfoW(
+      namedPath(),
+      SE_FILE_OBJECT,
+      info,
+      owner,
+      null,
+      dacl,
+      null
+    )
     if (err != 0.toUInt)
       throw WindowsException.onPathWithLastEror(path.toString, err)
   }
@@ -176,7 +177,6 @@ class WindowsAclFileAttributeView(path: Path, options: Array[LinkOption])
     }
     setSecurityInfo(
       DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-      WRITE_DAC,
       null,
       newAcl
     )

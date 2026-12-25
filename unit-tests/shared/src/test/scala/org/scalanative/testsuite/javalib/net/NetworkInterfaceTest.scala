@@ -117,6 +117,10 @@ class NetworkInterfaceTest {
     )
   }
 
+  @Test def getByNameEmpty(): Unit = {
+    assertNull(NetworkInterface.getByName(""))
+  }
+
   @Test def getByName(): Unit = {
     val sought = loopbackIfName
     val netIf = NetworkInterface.getByName(sought)
