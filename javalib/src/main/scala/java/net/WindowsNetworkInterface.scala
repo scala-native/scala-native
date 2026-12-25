@@ -181,16 +181,14 @@ private[net] object WindowsNetworkInterface {
   private def withRow[T](
       name: String
   )(ifMissing: => T)(f: Ptr[MIB_IF_ROW2] => T): T =
-    if (name.isEmpty()) ifMissing // toCWideStringUTF16LE fails on ""
-    else
-      Zone.acquire { implicit z =>
-        val row = stackalloc[MIB_IF_ROW2]()
-        val status = ConvertInterfaceNameToLuidW(
-          toCWideStringUTF16LE(name),
-          row.interfaceLuid
-        )
-        if (status == ERROR_SUCCESS && loadRow(row)) f(row) else ifMissing
-      }
+    Zone.acquire { implicit z =>
+      val row = stackalloc[MIB_IF_ROW2]()
+      val status = ConvertInterfaceNameToLuidW(
+        toCWideStringUTF16LE(name),
+        row.interfaceLuid
+      )
+      if (status == ERROR_SUCCESS && loadRow(row)) f(row) else ifMissing
+    }
 
   private def withExistingRow[T](
       name: String

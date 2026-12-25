@@ -203,15 +203,10 @@ word_t *LargeAllocator_lazySweep(LargeAllocator *largeAllocator, Heap *heap,
     // lazy sweep will happen
     Stats_DefineOrNothing(stats, heap->stats);
     Stats_RecordTime(stats, start_ns);
-    // mark as active
-    heap->lazySweep.lastActivity = BlockRange_Pack(1, heap->sweep.cursor);
     while (object == NULL && heap->sweep.cursor < heap->sweep.limit) {
-        Sweeper_Sweep(heap->stats, &heap->lazySweep.cursorDone,
-                      LAZY_SWEEP_MIN_BATCH, currentMutatorThread);
+        Sweeper_LazySweep(heap);
         object = LargeAllocator_tryAlloc(largeAllocator, size);
     }
-    // mark as inactive
-    heap->lazySweep.lastActivity = BlockRange_Pack(0, heap->sweep.cursor);
     while (object == NULL && !Sweeper_IsSweepDone(heap)) {
         object = LargeAllocator_tryAlloc(largeAllocator, size);
         if (object == NULL) {

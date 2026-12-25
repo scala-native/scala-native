@@ -2637,45 +2637,27 @@ class FilesTest {
     }
   }
 
-  @Test def filesMoveFailingOnOtherFileSystemKeepsTarget(): Unit = {
-    val shm = Paths.get("/dev/shm")
-    assumeTrue("no second file system", Files.isWritable(shm))
+  @Test def filesMoveFailingToReplaceKeepsTarget(): Unit = {
+    assumeFalse("POSIX permissions", isWindows)
     withTemporaryDirectory { dirFile =>
-      val source = Files.createDirectory(dirFile.toPath().resolve("source"))
-      val other = Files.createTempDirectory(shm, "FilesTest")
-      val target = other.resolve("target")
-      try {
-        val sameFileSystem =
-          try {
-            Files.move(source, target, ATOMIC_MOVE)
-            Files.move(target, source, ATOMIC_MOVE)
-            true
-          } catch { case _: AtomicMoveNotSupportedException => false }
-        assumeFalse("no second file system", sameFileSystem)
-
-        Files.write(target, Array[Byte](2))
-        if (Try(Files.move(source, target, REPLACE_EXISTING)).isFailure) {
-          assertTrue(Files.exists(source))
-          assertArrayEquals(Array[Byte](2), Files.readAllBytes(target))
-        } else {
-          Files.createDirectory(source)
-          Files.delete(target)
-          Files.write(target, Array[Byte](2))
-        }
-
-        Files.write(source.resolve("f"), Array[Byte](1))
-        assertThrows(
-          classOf[IOException],
-          Files.move(source, target, REPLACE_EXISTING)
-        )
-        assertTrue(Files.exists(source.resolve("f")))
-        // The JVM deletes the target first
-        if (!Platform.executingInJVM)
-          assertArrayEquals(Array[Byte](2), Files.readAllBytes(target))
-      } finally {
-        Files.deleteIfExists(target)
-        Files.delete(other)
-      }
+      val dir = dirFile.toPath()
+      val source = Files.createDirectory(dir.resolve("source"))
+      val target = Files.createDirectory(dir.resolve("d")).resolve("target")
+      Files.write(target, Array[Byte](2))
+      // A directory which can't be written can't get another parent
+      Files.setPosixFilePermissions(
+        source,
+        PosixFilePermissions.fromString("r-xr-xr-x")
+      )
+      assumeFalse("permissions are ignored", Files.isWritable(source))
+      assertThrows(
+        classOf[AccessDeniedException],
+        Files.move(source, target, REPLACE_EXISTING)
+      )
+      assertTrue(Files.exists(source))
+      // The JVM deletes the target first
+      if (!Platform.executingInJVM)
+        assertArrayEquals(Array[Byte](2), Files.readAllBytes(target))
     }
   }
 

@@ -243,7 +243,10 @@ bool Heap_Collect(Heap *heap, bool allowHeapGrowth, bool clearSoftReferences) {
     if (!Synchronizer_acquire())
         return false;
     Stats_RecordTime(Stats_OrNull(heap->stats), stopped_ns);
-    while (!Sweeper_IsSweepDone(heap)) {
+    // A GC thread still active in a finished phase could otherwise take work of
+    // this collection: nullify weak references before marking is done, or sweep
+    // a batch unnoticed by coalescing
+    while (!Sweeper_IsSweepDone(heap) || GCThread_AnyActive(heap)) {
         // Unlock mutator threads list to allow registration of new threads
         // WriteLock has higher priority then ReadLock - it does NOT wait until
         // all readers would release a resource GC Threads executing sweep might
@@ -262,7 +265,7 @@ bool Heap_Collect(Heap *heap, bool allowHeapGrowth, bool clearSoftReferences) {
     // GC sweep workers also run in a single-mutator build. Explicit System.gc
     // can arrive before the preceding concurrent sweep finishes; starting a
     // new mark/sweep cycle then would race with its allocator metadata updates.
-    while (!Sweeper_IsSweepDone(heap))
+    while (!Sweeper_IsSweepDone(heap) || GCThread_AnyActive(heap))
         thread_yield();
 #endif
     // Stored before the phase change, so the sweeping thread sees it.

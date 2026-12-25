@@ -90,7 +90,7 @@ void Phase_Init(Heap *heap, uint32_t initialBlockCount) {
 #endif
 
     heap->sweep.cursor = initialBlockCount;
-    heap->lazySweep.cursorDone = initialBlockCount;
+    BlockRange_Clear(&heap->lazySweep.inFlight);
     heap->sweep.limit = initialBlockCount;
     heap->sweep.coalesceDone = initialBlockCount;
     heap->sweep.postSweepDone = true;
@@ -146,10 +146,7 @@ void Phase_StartSweep(Heap *heap) {
     heap->sweep.cursor = 0;
     uint32_t blockCount = heap->blockCount;
     heap->sweep.limit = blockCount;
-    heap->lazySweep.cursorDone = 0;
-    // mark as unitialized
-    heap->lazySweep.lastActivity = BlockRange_Pack(2, 0);
-    heap->lazySweep.lastActivityObserved = BlockRange_Pack(2, 0);
+    BlockRange_Clear(&heap->lazySweep.inFlight);
     heap->sweep.coalesceDone = 0;
     heap->sweep.postSweepDone = false;
 

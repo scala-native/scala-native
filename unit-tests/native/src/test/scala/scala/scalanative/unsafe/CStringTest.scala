@@ -1,7 +1,8 @@
 package scala.scalanative
 package unsafe
 
-import java.nio.charset.Charset
+import java.nio.CharBuffer
+import java.nio.charset.{Charset, StandardCharsets}
 
 import org.junit.Assert._
 import org.junit.Test
@@ -135,6 +136,37 @@ class CStringTest {
       assertEquals(cstr2(2), piArr.get(1))
       assertEquals(cstr2(3), 'r')
       assertEquals(cstr2(4), 0)
+    }
+  }
+
+  @Test def emptyStringsAreTerminated(): Unit = {
+    Zone.acquire { implicit z =>
+      def check(name: String, ptr: Ptr[_], charSize: Int): Unit = {
+        assertNotNull(name, ptr)
+        val bytes = ptr.asInstanceOf[Ptr[Byte]]
+        for (i <- 0 until charSize)
+          assertEquals(s"$name, byte $i", 0, bytes(i).toInt)
+      }
+      def buf = CharBuffer.wrap("")
+      val utf8 = StandardCharsets.UTF_8
+      val utf16 = StandardCharsets.UTF_16LE
+
+      check("toCString", toCString(""), 1)
+      check("toCString charset", toCString("", utf8), 1)
+      check("toCString buffer", toCString(buf), 1)
+      check("toCString buffer charset", toCString(buf, utf8), 1)
+
+      check("toCWideString", toCWideString(""), WideCharSize)
+      check("toCWideString charset", toCWideString("", utf16), WideCharSize)
+      check("toCWideString buffer", toCWideString(buf), WideCharSize)
+      check(
+        "toCWideString buffer charset",
+        toCWideString(buf, utf16),
+        WideCharSize
+      )
+
+      check("toCWideStringUTF16LE", toCWideStringUTF16LE(""), 2)
+      check("toCWideStringUTF16LE buffer", toCWideStringUTF16LE(buf), 2)
     }
   }
 
