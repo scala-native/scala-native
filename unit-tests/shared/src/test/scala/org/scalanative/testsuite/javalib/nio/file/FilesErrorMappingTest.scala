@@ -160,8 +160,10 @@ class FilesErrorMappingTest {
       val real = dir.toRealPath()
       val link =
         Files.createSymbolicLink(real.resolve("link"), real.resolve("missing"))
-      assertThrows(classOf[NoSuchFileException], link.toRealPath())
-      assertEquals(link, link.toRealPath(LinkOption.NOFOLLOW_LINKS))
+      try {
+        assertThrows(classOf[NoSuchFileException], link.toRealPath())
+        assertEquals(link, link.toRealPath(LinkOption.NOFOLLOW_LINKS))
+      } finally Files.delete(link)
     }
   }
 
