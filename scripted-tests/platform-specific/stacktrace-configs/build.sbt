@@ -52,7 +52,21 @@ runStackTraceTest := {
         !config.sourceLevelDebuggingConfig.generateFunctionSourcePositions)
       "module-offsets"
     else "symbols"
-  val result = Process(bin.getAbsolutePath, None, "FRAME_NAMES" -> names).!
+  val declaration = """ def (\w+)\(""".r.unanchored
+  val methodLines = (Compile / sources).value
+    .filter(_.getName == "Main.scala")
+    .flatMap(IO.readLines(_))
+    .zipWithIndex
+    .collect { case (declaration(name), idx) => s"$name=${idx + 1}" }
+    .mkString(",")
+  // On macOS dsymutil does not find the object file of an LTO link
+  val hasLines =
+    config.sourceLevelDebuggingConfig.generateFunctionSourcePositions &&
+      !(isMac && config.lto != LTO.none)
+  val expectedLines =
+    if (hasLines) Seq("METHOD_LINES" -> methodLines) else Nil
+  val env = ("FRAME_NAMES" -> names) +: expectedLines
+  val result = Process(bin.getAbsolutePath, None, env: _*).!
   if (result != 0) {
     throw new RuntimeException(
       s"Stack trace test failed with exit code $result"

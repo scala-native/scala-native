@@ -75,6 +75,21 @@ private[scalanative] class Interflow(val config: build.Config)(implicit
     }
   def pushTodo(name: nir.Global.Member): Unit =
     if (reached.add(name)) todo.synchronized { todo.enqueue(name) }
+
+  private val visitedTargets = java.util.concurrent.ConcurrentHashMap
+    .newKeySet[(linker.ScopeInfo, nir.Sig, Boolean)]()
+
+  /** True only the first time it is asked for a `scope`, `sig` and kind of
+   *  visit: call sites of widely implemented methods have thousands of targets,
+   *  visiting them once is enough.
+   */
+  def shallVisitTargets(
+      scope: linker.ScopeInfo,
+      sig: nir.Sig,
+      asEntries: Boolean
+  ): Boolean =
+    visitedTargets.add((scope, sig, asEntries))
+
   def allTodo(): Seq[nir.Global.Member] =
     todo.synchronized {
       todo.toSeq
