@@ -1,6 +1,6 @@
 package scala.scalanative.runtime
 
-import java.util.concurrent.FutureTask
+import java.util.concurrent.{CountDownLatch, FutureTask}
 
 import org.junit.Assert._
 import org.junit.{BeforeClass, Test}
@@ -38,10 +38,13 @@ class NativeThreadPriorityTest {
   }
 
   private def onThread(priority: Int)(task: => Unit): Thread = {
-    val future = new FutureTask[Unit](() => task)
+    // Thread.start sets the priority when the thread is already running
+    val started = new CountDownLatch(1)
+    val future = new FutureTask[Unit](() => { started.await(); task })
     val thread = new Thread(future)
     thread.setPriority(priority)
     thread.start()
+    started.countDown()
     future.get()
     thread.join()
     thread
@@ -59,8 +62,6 @@ class NativeThreadPriorityTest {
     for (_ <- 0 until 200) {
       Thread.sleep(1)
       terminated = onThread(Thread.MIN_PRIORITY) {
-        // Thread.start sets the priority after this thread is running
-        Thread.currentThread().setPriority(Thread.MIN_PRIORITY)
         terminated.setPriority(Thread.MAX_PRIORITY)
         assertNativePriority((min, _) => min)
       }
