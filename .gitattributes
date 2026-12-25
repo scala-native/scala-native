@@ -1,0 +1,2 @@
+# Patches must use LF: upstream Scala sources are LF and git apply is line-ending sensitive.
+*.patch text eol=lf
