@@ -59,7 +59,8 @@ static inline void stackOverflowGuards_setFlag(bool *flag, bool value) {
         *flag = value;
         int32_t before = atomic_fetch_add(
             &scalanative_StackOverflowGuards_pendingCount, value ? 1 : -1);
-        if (before == (value ? 0 : 1))
+        // Closed before this thread goes on, whoever else is updating it
+        if (value || before == 1)
             scalanative_StackOverflowGuards_syncTrap();
     }
 }

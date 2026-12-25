@@ -6,6 +6,8 @@
 #include <sys/resource.h>
 #include <sys/mman.h>
 #include <signal.h>
+#include <pthread.h>
+#include <sched.h>
 #include <unistd.h>
 #endif
 
@@ -57,22 +59,44 @@ bool scalanative_StackOverflowGuards_isTrapFault(void *addr) {
            isInRange(addr, trap, (char *)trap + resolvePageSize());
 }
 
-/* Called when the count leaves or reaches zero, also from signal handlers: no
- * lock. Opening the trap is followed by another read of the count: a raise in
- * between, which may have armed the trap before it was opened, arms it again.
- */
+static int trapProtection() {
+    return atomic_load(&scalanative_StackOverflowGuards_pendingCount)
+               ? PROT_NONE
+               : PROT_READ | PROT_WRITE;
+}
+
+/* The thread updating the trap's protection, tagged with 1 when its own
+ * signal handler changes the count meanwhile. Reading the count and applying
+ * it are one step: a thread descheduled in between would leave the page open
+ * while another has a raised flag, or closed for good. */
+static _Atomic uintptr_t trapOwner = 0;
+
+/* Called when a flag is raised or the count reaches zero, also from signal
+ * handlers. */
 void scalanative_StackOverflowGuards_syncTrap() {
     void *trap = atomic_load(&stackOverflowTrap);
     if (trap == NULL)
         return;
-    const char *error =
-        SN_FATAL_ERROR_MSG("StackOverflowGuards trap protection failed");
-    if (atomic_load(&scalanative_StackOverflowGuards_pendingCount) == 0) {
-        protectOrExit(trap, resolvePageSize(), PROT_READ | PROT_WRITE, error);
-        if (atomic_load(&scalanative_StackOverflowGuards_pendingCount) == 0)
-            return;
+    uintptr_t self = (uintptr_t)&currentThreadInfo;
+    if ((atomic_load(&trapOwner) | 1) == (self | 1)) {
+        // Only this thread writes it while it owns it
+        atomic_store(&trapOwner, self | 1);
+        return;
     }
-    protectOrExit(trap, resolvePageSize(), PROT_NONE, error);
+    uintptr_t none = 0;
+    while (!atomic_compare_exchange_weak(&trapOwner, &none, self)) {
+        none = 0;
+        sched_yield();
+    }
+    for (;;) {
+        protectOrExit(
+            trap, resolvePageSize(), trapProtection(),
+            SN_FATAL_ERROR_MSG("StackOverflowGuards trap protection failed"));
+        uintptr_t owned = self;
+        if (atomic_compare_exchange_strong(&trapOwner, &owned, 0))
+            return;
+        atomic_store(&trapOwner, self); // changed meanwhile: apply it again
+    }
 }
 #else
 void scalanative_StackOverflowGuards_setTrap(void *page) { (void)page; }
@@ -468,7 +492,27 @@ static void setupSignalHandler(int signal) {
     }
 }
 
+// Only this thread is left: the flags of the others are gone, and so is the
+// trap's owner if another thread was updating it.
+static void afterForkChild(void) {
+    atomic_store(&trapOwner, 0);
+    atomic_store(&scalanative_StackOverflowGuards_pendingCount,
+                 (int32_t)currentThreadInfo.pendingStackOverflowException +
+                     (int32_t)currentThreadInfo.stackGuardOpen);
+    scalanative_StackOverflowGuards_syncTrap();
+}
+
+static void registerForkHandler(void) {
+    if (pthread_atfork(NULL, NULL, afterForkChild) != 0) {
+        fprintf(stderr, "%s Failed to register stack overflow fork handler\n",
+                SN_FATAL_ERROR_PREFIX);
+        exit(1);
+    }
+}
+
 void scalanative_StackOverflowGuards_setup(bool isMainThread) {
+    static pthread_once_t forkHandlerOnce = PTHREAD_ONCE_INIT;
+    pthread_once(&forkHandlerOnce, registerForkHandler);
     setupStackOverflowGuards();
 
     static bool isHandlerConfigured = false;

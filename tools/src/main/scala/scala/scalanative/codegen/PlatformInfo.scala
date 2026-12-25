@@ -1,6 +1,6 @@
 package scala.scalanative.codegen
 
-import scala.scalanative.build.{Config, TargetTriple}
+import scala.scalanative.build.{Config, GC, TargetTriple}
 
 private[scalanative] case class PlatformInfo(
     targetTriple: Option[String],
@@ -27,7 +27,9 @@ private[scalanative] object PlatformInfo {
     useGCYieldPointTraps = config.useTrapBasedGCYieldPoints,
     // Where the GC's trap handler can throw at the poll: see Lower.StackOverflowPoll
     useStackOverflowPollTraps =
-      config.useTrapBasedGCYieldPoints && !config.usingCppExceptions &&
+      // Experimental has the GC trap but no stack overflow trap to map
+      config.useTrapBasedGCYieldPoints && config.gc != GC.Experimental &&
+        !config.usingCppExceptions &&
         (config.targetsLinux || config.targetsApple) &&
         (config.targetsAarch64 || config.targetsX86_64),
     handlersCallOnCatch = config.targetsWindows || config.usingCppExceptions,
