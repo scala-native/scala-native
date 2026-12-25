@@ -3,7 +3,7 @@
 package org.scalanative.testsuite.javalib.util
 
 import java.lang.management.ManagementFactory
-import java.lang.ref.WeakReference
+import java.lang.ref.{ReferenceQueue, WeakReference}
 import java.util._
 import java.{util => ju}
 
@@ -765,7 +765,30 @@ class IdentityHashMapTest extends MapTest {
     assertMappings(m, mappings.map { case (k, _) => (k, k) })
   }
 
+  /* Starts the background reference handler (if not already running) and drains
+   * pending weak-reference processing so a collection during `op` does not bill
+   * earlier tests' queued reference cleanup to the current thread.
+   */
+  @noinline private def drainPendingReferenceCleanup(
+      queue: ReferenceQueue[AnyRef]
+  ): Unit = {
+    var i = 0
+    while (i < 16) {
+      new WeakReference(new Object, queue)
+      i += 1
+    }
+    System.gc()
+  }
+
+  private lazy val prepareAllocationMeasurement: Unit = {
+    val queue = new ReferenceQueue[AnyRef]()
+    drainPendingReferenceCleanup(queue)
+    new WeakReference(new Object, queue)
+    System.gc()
+  }
+
   // The number of bytes that this thread allocates during `op`
+  @annotation.nowarn // Thread.getId is deprecated since JDK 19
   private def allocatedBytes(op: => Unit): Long = {
     val bean = ManagementFactory.getThreadMXBean() match {
       case bean: com.sun.management.ThreadMXBean => bean
@@ -775,6 +798,7 @@ class IdentityHashMapTest extends MapTest {
       "allocations are not counted",
       (bean ne null) && bean.isThreadAllocatedMemoryEnabled()
     )
+    prepareAllocationMeasurement
     val thread = Thread.currentThread().getId()
     val before = bean.getThreadAllocatedBytes(thread)
     op
@@ -789,6 +813,8 @@ class IdentityHashMapTest extends MapTest {
     keys.foreach(k => m.put(k, k))
 
     def assertAllocatesNothing(name: String)(op: AnyRef => Unit): Unit = {
+      // Load the closure class and warm the call site without removing live keys
+      op(missing(0))
       val allocated = allocatedBytes {
         var i = 0
         while (i < count) {
@@ -927,6 +953,63 @@ class IdentityHashMapTest extends MapTest {
     c.put(equalA, equalA)
     assertTrue(m.isEmpty())
     assertEquals(21, c.size())
+  }
+
+  @Test def clonePreservesSubclassType(): Unit = {
+    class SubMap extends IdentityHashMap[AnyRef, AnyRef] {
+      var tag: Int = 7
+      var puts: Int = 0
+      override def put(key: AnyRef, value: AnyRef): AnyRef = {
+        puts += 1
+        super.put(key, value)
+      }
+    }
+
+    val mappings = distinctMappings(20) :+ ((null, equalA))
+    val sub = new SubMap
+    fill[SubMap](sub)(mappings: _*)
+    sub.tag = 99
+    sub.puts = 0
+
+    val cloned = sub.clone()
+    assertSame(classOf[SubMap], cloned.getClass())
+    val subClone = cloned.asInstanceOf[SubMap]
+    assertEquals(99, subClone.tag)
+    assertEquals(0, subClone.puts)
+    assertMappings(subClone, mappings)
+
+    sub.clear()
+    assertMappings(subClone, mappings)
+  }
+
+  @Test def putAllPreSizesAndPreservesIteratorsOnReplacement(): Unit = {
+    val count = 10000
+    val source = new IdentityHashMap[AnyRef, AnyRef](count)
+    var i = 0
+    while (i < count) {
+      val k = new Object
+      source.put(k, k)
+      i += 1
+    }
+    val allocated = allocatedBytes {
+      val target = new IdentityHashMap[AnyRef, AnyRef]()
+      target.putAll(source)
+      assertEquals(count, target.size())
+    }
+    assertTrue(s"putAll allocated $allocated bytes", allocated < 100 * count)
+
+    // Replacing existing keys via putAll must not rehash or break active iterators
+    val small = distinctMappings(6)
+    val m = identityMap(small: _*)
+    val it = m.keySet().iterator()
+    val first = it.next()
+    val updates = identityMap(small.map { case (k, _) => k -> equalB }: _*)
+    m.putAll(updates)
+    val seen = new ArrayList[AnyRef]()
+    seen.add(first)
+    while (it.hasNext()) seen.add(it.next())
+    assertEquals(small.size, seen.size())
+    assertMappings(m, small.map { case (k, _) => k -> equalB })
   }
 
   @Test def expectedSizeIsOnlyAHint(): Unit = {

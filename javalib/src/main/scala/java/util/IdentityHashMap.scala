@@ -48,8 +48,29 @@ class IdentityHashMap[K, V](expectedMaxSize: Int)
     modCount += 1
   }
 
-  override def clone(): AnyRef =
-    new IdentityHashMap[K, V](this)
+  override def clone(): AnyRef = {
+    val result = super.clone().asInstanceOf[IdentityHashMap[K, V]]
+    val oldTable = table
+    val newTable = new Array[Node[K, V]](oldTable.length)
+    var i = 0
+    while (i < oldTable.length) {
+      var node = oldTable(i)
+      var head: Node[K, V] = null
+      var tail: Node[K, V] = null
+      while (node ne null) {
+        val copy = new Node(node.key, node.value)
+        if (head eq null) head = copy
+        else tail.next = copy
+        tail = copy
+        node = node.next
+      }
+      newTable(i) = head
+      i += 1
+    }
+    result.table = newTable
+    result.modCount = 0
+    result
+  }
 
   override def containsKey(key: Any): Boolean =
     findNode(key) ne null
@@ -78,6 +99,23 @@ class IdentityHashMap[K, V](expectedMaxSize: Int)
     } else {
       insert(key, value)
       null.asInstanceOf[V]
+    }
+  }
+
+  override def putAll(m: Map[_ <: K, _ <: V]): Unit = {
+    val n = m.size()
+    val minTableSize =
+      if (n > 0 && (m ne this))
+        tableSizeFor(
+          Math.min(MaxTableSize.toLong, contentSize.toLong + n).toInt
+        )
+      else 0
+    m.entrySet().scalaOps.foreach { e =>
+      val k = e.getKey()
+      val v = e.getValue()
+      if (minTableSize > table.length && (findNode(k) eq null))
+        resizeTable(minTableSize)
+      put(k, v)
     }
   }
 
@@ -140,9 +178,12 @@ class IdentityHashMap[K, V](expectedMaxSize: Int)
     table(bucket) = node
   }
 
-  private def growTable(): Unit = {
+  private def growTable(): Unit =
+    resizeTable(table.length * 2)
+
+  private def resizeTable(newLength: Int): Unit = {
     val oldTable = table
-    val newTable = new Array[Node[K, V]](oldTable.length * 2)
+    val newTable = new Array[Node[K, V]](newLength)
     var i = 0
     while (i < oldTable.length) {
       var node = oldTable(i)
@@ -315,10 +356,12 @@ object IdentityHashMap {
   private final val MaxTableSize = 1 << 30
 
   /** One bucket per expected mapping, rounded up to a power of 2. */
-  private def tableSizeFor(expectedSize: Int): Int = {
-    val size = Math.max(MinTableSize, Math.min(expectedSize, MaxTableSize))
-    Integer.highestOneBit(2 * size - 1)
-  }
+  private def tableSizeFor(expectedSize: Int): Int =
+    if (expectedSize >= MaxTableSize) MaxTableSize
+    else {
+      val size = Math.max(MinTableSize, expectedSize)
+      Integer.highestOneBit(2 * size - 1)
+    }
 
   /* Identity hash codes are addresses: the lowest bits don't vary, and objects
    * allocated in a row are evenly spaced. Multiplying by 2^32 divided by the

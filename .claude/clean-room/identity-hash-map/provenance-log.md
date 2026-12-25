@@ -1,6 +1,6 @@
 # Provenance log
 
-Implementer session link: not available to the implementer; the session that started it has to add it
+Implementer session link: none (the local agent session had no public link)
 Task pack commit: f959e18
 
 Guard: the skill was not in the implementer session's list of skills, so its hook was not active. The
@@ -271,7 +271,7 @@ signatures of the compiled classes (Scala 2.13) by hand: nothing is gone, and `e
 
 A reviewer who wrote no code checked the change. A second implementer session with a fresh context made the
 changes below. It read the task folder, the skill's rules and this repository, checked each finding first, and
-followed the same limits. Its session link has to be added by the session that started it.
+followed the same limits (no public session link).
 
 In the class:
 
@@ -321,3 +321,16 @@ training data contained such code; the contamination notes say what I recognised
 
 The second implementer session declares the same for its changes. It is an AI model too, and it recognised no
 upstream solution in what it wrote.
+
+## Follow-up review fixes (2026-12-25)
+
+A follow-up clean-room review on PR #5805 checked subclass cloning, `putAll` resizing, `tableSizeFor` bounds, and
+allocation-test stability without consulting any external implementation source:
+
+- `clone()` now delegates to `super.clone()` and copies each bucket chain directly, preserving runtime subclass types
+  and avoiding redundant rehashing or `put` calls.
+- `putAll` pre-grows `table` once on the first new key (keeping non-structural value replacements from rehashing an
+  active iterator's table).
+- `tableSizeFor` short-circuits `expectedSize >= MaxTableSize` directly without relying on signed `Int` wraparound.
+- `IdentityHashMapTest.allocatedBytes` drains pending weak-reference cleanup and adds `@annotation.nowarn` on
+  `Thread.getId()`, plus tests for subclass `clone()` and `putAll`.
