@@ -152,6 +152,15 @@ class DWARFTest {
     }
   }
 
+  @Test def interruptDoesNotCloseFile(): Unit = {
+    Thread.currentThread().interrupt()
+    val positions =
+      try
+        describe(unit()(method(0x1000)), lines(4)(program))(0x1000, 0x1010)
+      finally assertTrue(Thread.interrupted())
+    assertEquals(Seq("method(A.file:10)", "method(A.file:30)"), positions)
+  }
+
   @Test def skipsUnsupportedAndDamagedUnits(): Unit =
     Seq(
       "version 5" -> unit(version = 5)(u8(1, 8, 0, 0, 0, 0, 127)),

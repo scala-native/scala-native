@@ -1,19 +1,11 @@
 package scala.scalanative.runtime.dwarf
 
-import java.io.{DataInputStream, RandomAccessFile}
-import java.nio.channels.Channels
-
-import scalanative.unsafe._
 import scalanative.unsigned._
 
 import Endianness.{BIG, LITTLE}
-import MachO._
 
 private[runtime] object CommonParsers {
-  final val BYTE = 1
-  final val SHORT = 2
   final val INT = 4
-  final val LONG = 8
 
   def uint8()(implicit endi: Endianness, bf: BinaryFile): UByte =
     bf.readUnsignedByte()

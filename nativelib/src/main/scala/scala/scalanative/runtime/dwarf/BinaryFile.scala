@@ -1,26 +1,24 @@
 package scala.scalanative.runtime.dwarf
 
 import java.io.{EOFException, File, RandomAccessFile}
-import java.nio.ByteBuffer
-import java.nio.channels.FileChannel
 
 import scalanative.unsigned._
 
-/** Buffered big-endian reader. Reads at absolute positions of the channel, so
- *  that readers in many threads can share it.
+/** Buffered big-endian reader. Readers in many threads can share the file. It
+ *  is not read through its channel, as an interrupt of the thread would close
+ *  it.
  */
-private[runtime] class BinaryFile private (channel: FileChannel) {
-  def this(file: File) = this(new RandomAccessFile(file, "r").getChannel())
+private[runtime] class BinaryFile private (file: RandomAccessFile) {
+  def this(file: File) = this(new RandomAccessFile(file, "r"))
 
-  private val buffer = ByteBuffer.allocate(BinaryFile.BufferSize)
-  private val bytes = buffer.array()
+  private val bytes = new Array[Byte](BinaryFile.BufferSize)
   // Position of the buffer in the file
   private var origin = 0L
   private var count = 0
   private var idx = 0
 
   /** Another reader of the same file, for use by another thread. */
-  def reader(): BinaryFile = new BinaryFile(channel)
+  def reader(): BinaryFile = new BinaryFile(file)
 
   def position(): Long = origin + idx
 
@@ -39,8 +37,10 @@ private[runtime] class BinaryFile private (channel: FileChannel) {
     origin += count
     count = 0
     idx = 0
-    buffer.clear()
-    val n = channel.read(buffer, origin)
+    val n = file.synchronized {
+      file.seek(origin)
+      file.read(bytes)
+    }
     if (n <= 0) throw new EOFException()
     count = n
   }
@@ -98,7 +98,7 @@ private[runtime] class BinaryFile private (channel: FileChannel) {
 
   def skipNBytes(n: Long): Unit = seek(position() + n)
 
-  def close(): Unit = channel.close()
+  def close(): Unit = file.close()
 }
 private object BinaryFile {
   final val BufferSize = 8192

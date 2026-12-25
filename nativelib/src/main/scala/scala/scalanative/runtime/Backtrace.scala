@@ -8,25 +8,18 @@ import scala.scalanative.meta.LinktimeInfo
 import scala.scalanative.runtime.dwarf.{BinaryFile, DWARF, ELF, MachO, PE, PIE}
 
 private[runtime] object Backtrace {
+
+  /** @param slide
+   *    from the addresses in the debug info to these at runtime, which are
+   *    different in every run of a position independent binary (ASLR)
+   */
   private class DebugInfo(
       dwarf: DWARF.DebugInfo,
-      /** ASLR offset (minus __PAGEZERO size for macho); runtime load base on
-       *  Windows
-       */
-      offset: Long,
-      isPositionIndependentBinary: Boolean,
-      /** PE preferred ImageBase from the file header (Windows only) */
-      preferredImageBase: Long
+      slide: Long,
+      isPositionIndependentBinary: Boolean
   ) {
     def positionOf(pc: Long): Position = {
-      // The address (DW_AT_(low|high)_address) in debug information has the file offset (the offset in the executable + __PAGEZERO in macho).
-      // While the pc address retrieved from libunwind at runtime has the location of the memory into the virtual memory
-      // at runtime. which has a random offset (called ASLR offset or slide) that is different for every run because of
-      // Address Space Layout Randomization (ASLR) when the executable is built as PIE.
-      // Subtract the offset to match the pc address from libunwind (runtime) and address in debug info (compile/link time).
-      // preferredImageBase is non-zero only for PE; it re-bases runtime PCs to
-      // link-time VAs used in DWARF (ImageBase + RVA).
-      val address = pc - offset + preferredImageBase
+      val address = pc - slide
       val virtualAddress =
         if (LinktimeInfo.isLinux) {
           if (isPositionIndependentBinary) PIE.virtualAddress(address)
@@ -134,7 +127,7 @@ private[runtime] object Backtrace {
               else None
             } else None
           }
-          .map(new DebugInfo(_, offset, false, 0L))
+          .map(new DebugInfo(_, offset, false))
       } else None
     } else if (magic == ELF_MAGIC) {
       val elf = ELF.parse(file)
@@ -147,21 +140,15 @@ private[runtime] object Backtrace {
             DWARF.Section(section.offset, section.size)
         }
       readDwarf(file, sections)
-        .map(new DebugInfo(_, offset, elf.isPositionIndependentBinary, 0L))
+        .map(new DebugInfo(_, offset, elf.isPositionIndependentBinary))
     } else if ((magic >>> 16) == MZ_MAGIC) {
       val pe = PE.parse(file)
       val sections = pe.sectionHeaders.toSeq.map { section =>
         section.name.stripPrefix(".") ->
           DWARF.Section(section.offset, section.size)
       }
-      readDwarf(file, sections).map(
-        new DebugInfo(
-          _,
-          offset,
-          pe.isPositionIndependentBinary,
-          pe.preferredImageBase
-        )
-      )
+      readDwarf(file, sections)
+        .map(new DebugInfo(_, offset - pe.preferredImageBase, false))
     } else None
   }
 }
