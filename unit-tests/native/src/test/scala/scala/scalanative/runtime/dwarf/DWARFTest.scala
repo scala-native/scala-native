@@ -203,10 +203,10 @@ class DWARFTest {
     }
 
   @Test def endsNameWithItsSectionOrUnit(): Unit = {
-    val inline =
+    val unterminated =
       unit()(u8(6) ++ u64(0x5000) ++ u32(0x10) ++ "inline".getBytes())
     val other = unit()(method(0x1000))
-    Seq(inline ++ other, other ++ inline).foreach { info =>
+    Seq(unterminated ++ other, other ++ unterminated).foreach { info =>
       assertEquals(
         Seq("inline(null:0)", "method(A.file:7)"),
         describe(info, lines(4)(program), strings.init)(0x5000, 0x1040)
