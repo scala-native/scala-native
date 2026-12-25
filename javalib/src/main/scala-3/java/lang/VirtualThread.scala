@@ -2,11 +2,11 @@
 
 package java.lang
 
-import java.util.Objects
 import java.util.concurrent.locks.LockSupport
 import java.util.concurrent.{
   CountDownLatch, Executors, ForkJoinTask, RejectedExecutionException, ScheduledThreadPoolExecutor, TimeUnit
 }
+import java.util.{ArrayDeque, IdentityHashMap, Objects}
 
 import scala.noinline
 
@@ -1503,7 +1503,7 @@ object VirtualThread {
     override def run(): Unit = {
       future = null
       if (cancelled) return
-      try WakeRetry.dispatcher.execute(() => attempt())
+      try WakeRetry.dispatch(vt.scheduler, () => attempt())
       catch {
         case ex: Throwable =>
           vt.wakeRetryAtomic.compareExchangeStrong(this, null: WakeRetry)
@@ -1534,10 +1534,8 @@ object VirtualThread {
       if (vt.claimWakeFailureReport(generation)) {
         val ex = new RejectedExecutionException(s"$vt cannot continue: its scheduler does not run it", cause)
         try {
-          WakeRetry.dispatcher.execute(() =>
-            try vt.getUncaughtExceptionHandler().uncaughtException(vt, ex)
-            catch { case _: Throwable => () }
-          )
+          val handler = vt.getUncaughtExceptionHandler()
+          WakeRetry.dispatch(handler, () => handler.uncaughtException(vt, ex))
         } catch {
           case _: Throwable => ()
         }
@@ -1548,7 +1546,7 @@ object VirtualThread {
     final val MinDelayNanos = 100000L // 0.1 ms
     final val MaxDelayNanos = 1000000000L // 1 s
 
-    /** Timer thread only triggers delays and hands submissions to `dispatcher`, so a scheduler that blocks in `execute`
+    /** Timer thread only triggers delays and hands submissions to `dispatch`, so a scheduler that blocks in `execute`
      *  neither holds up the default scheduler's timers nor delays retries for virtual threads on other schedulers.
      */
     private val timer = {
@@ -1575,6 +1573,41 @@ object VirtualThread {
         .name("VirtualThread-waker-dispatch-", 0L)
         .factory()
     )
+
+    /** For each scheduler or handler with a dispatch thread: the tasks which wait for that thread. */
+    private val queued = new IdentityHashMap[AnyRef, ArrayDeque[Runnable]]
+
+    /** Calls `target`, a scheduler or a handler, in `task` on another thread. One that blocks holds up neither the
+     *  caller nor other targets. Calls to the same target run one after another: with a thread for each, thousands of
+     *  virtual threads whose scheduler rejects or blocks would start as many platform threads.
+     */
+    private def dispatch(target: AnyRef, task: Runnable): Unit =
+      queued.synchronized {
+        val waiting = queued.get(target)
+        if (waiting != null) waiting.add(task)
+        else {
+          queued.put(target, new ArrayDeque[Runnable])
+          try dispatcher.execute(() => runAll(target, task))
+          catch {
+            case ex: Throwable => // no memory or no thread
+              queued.remove(target)
+              throw ex
+          }
+        }
+      }
+
+    private def runAll(target: AnyRef, first: Runnable): Unit = {
+      var task = first
+      while (task != null) {
+        try task.run()
+        catch { case _: Throwable => () }
+        task = queued.synchronized {
+          val next = queued.get(target).poll()
+          if (next == null) queued.remove(target)
+          next
+        }
+      }
+    }
   }
 
   /** Run-loop queue phase for scheduled continuations: prevents duplicate submits and supports coalesced wakeups. */

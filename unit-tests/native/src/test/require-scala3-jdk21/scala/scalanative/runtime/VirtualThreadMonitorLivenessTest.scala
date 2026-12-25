@@ -530,6 +530,53 @@ class VirtualThreadMonitorLivenessTest {
     }
   }
 
+  /** A scheduler that blocks costs one thread, not one for each virtual thread
+   *  whose wakeup it has rejected.
+   */
+  @Test def wakeRetriesOfOneSchedulerRunOneAfterAnother(): Unit = {
+    AssumesHelper.assumeSupportsVirtualThreads()
+
+    val count = 32
+    val lock = new Object
+    val entered = new CountDownLatch(count)
+    val concurrent = new AtomicInteger(0)
+    val maxConcurrent = new AtomicInteger(0)
+    @volatile var slow = false
+    val scheduler = new RejectingScheduler {
+      override def execute(task: Runnable): Unit =
+        if (!slow) super.execute(task)
+        else {
+          val running = concurrent.incrementAndGet()
+          maxConcurrent.accumulateAndGet(running, Math.max(_, _))
+          Thread.sleep(5)
+          concurrent.decrementAndGet()
+          super.execute(task)
+        }
+    }
+
+    try {
+      val entrants = lock.synchronized {
+        inflate(lock)
+        val entrants = Seq.fill(count)(
+          scheduler.newThread(() => lock.synchronized { entered.countDown() })
+        )
+        entrants.foreach(_.start())
+        entrants.foreach(awaitState(_, Thread.State.BLOCKED))
+        scheduler.awaitUnmounted()
+        scheduler.reject = true
+        entrants
+      }
+      // Leaving the monitor has tried all of them, so each one retries now
+      assertTrue(scheduler.rejections.get() >= count)
+      slow = true
+      scheduler.reject = false
+      await(entered)
+      entrants.foreach(join)
+      // The owner that leaves the monitor calls the scheduler as well
+      assertTrue(s"${maxConcurrent.get()}", maxConcurrent.get() <= 2)
+    } finally scheduler.shutdown()
+  }
+
   /** A virtual thread cannot suspend inside a multi-shot boundary: it blocks
    *  its carrier until it can enter the monitor.
    */
