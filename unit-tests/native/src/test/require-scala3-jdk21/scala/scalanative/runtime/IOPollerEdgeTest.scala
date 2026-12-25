@@ -180,7 +180,7 @@ class IOPollerEdgeTest {
     try
       inVirtual {
         makePersistent(a)
-        shutdownPeer(b)
+        shutdownBoth(b)
         assertTrue(parkOwned(a, IOPoller.Read, deadlineIn(Bound)))
         assertTrue(parkOwned(a, IOPoller.Write, deadlineIn(Bound)))
       }
