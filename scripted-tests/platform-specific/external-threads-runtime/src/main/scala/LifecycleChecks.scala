@@ -1,3 +1,4 @@
+import scala.scalanative.meta.LinktimeInfo
 import scala.scalanative.runtime.{Intrinsics, fromRawPtr, toRawPtr}
 import scala.scalanative.unsafe._
 
@@ -21,7 +22,7 @@ object ExternalLifecycleChecks {
   def setPriorityLater(
       await: CFuncPtr0[Long],
       done: CFuncPtr0[Long]
-  ): Unit = {
+  ): Unit = if (LinktimeInfo.isMultithreadingEnabled) {
     val target = Thread.currentThread()
     new Thread(() => {
       NativeBridge.blockingCall(await)
