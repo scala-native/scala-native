@@ -9,9 +9,10 @@ import java.util.concurrent.{
 }
 
 import org.junit.Assert._
-import org.junit.Test
+import org.junit.{Assume, Test}
 
 import scala.scalanative.junit.utils.AssumesHelper
+import scala.scalanative.meta.LinktimeInfo.isMultiShotContinuationsSupported
 
 /** Interleavings which once left a thread blocked on a free monitor, or a
  *  monitor owned by a thread which had left it.
@@ -353,8 +354,6 @@ class VirtualThreadMonitorLivenessTest {
 
     val lock = new Object
     val rounds = 20000
-    // Slow machines do fewer rounds
-    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(1)
     val waiting = new SingleCarrierScheduler
     val interrupting = new RejectingScheduler
     val failure = new AtomicReference[java.lang.Throwable]()
@@ -362,7 +361,10 @@ class VirtualThreadMonitorLivenessTest {
     @volatile var done = false
     val waiter = waiting.newThread { () =>
       try {
-        while (interrupted < rounds && System.nanoTime() < deadline)
+        // Start the deadline inside the waiter after startup, and require at least one round
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(1)
+        while (interrupted == 0 ||
+            (interrupted < rounds && System.nanoTime() < deadline))
           try lock.synchronized { lock.wait() }
           catch { case _: InterruptedException => interrupted += 1 }
       } catch { case ex: java.lang.Throwable => failure.set(ex) }
@@ -372,6 +374,7 @@ class VirtualThreadMonitorLivenessTest {
     // endless row would keep that lock busy, and starve the waiter on a loaded
     // machine.
     val interrupter = interrupting.newThread { () =>
+      interrupting.reject = true
       while (!done) {
         val seen = interrupted
         (1 to 16).foreach(_ => waiter.interrupt())
@@ -382,10 +385,10 @@ class VirtualThreadMonitorLivenessTest {
     try {
       waiter.start()
       interrupter.start()
-      interrupting.reject = true
       join(waiter)
       join(interrupter)
       assertNull(failure.get())
+      assertTrue(interrupted > 0)
       assertEquals(0, interrupting.rejections.get())
     } finally {
       done = true
@@ -414,7 +417,7 @@ class VirtualThreadMonitorLivenessTest {
       })
       stalled.setUncaughtExceptionHandler((_, _) => {
         handlerEntered.countDown()
-        releaseHandler.await(Timeout, TimeUnit.SECONDS)
+        releaseHandler.await()
       })
 
       val recovered = recoveringScheduler.newThread(() => {
@@ -454,6 +457,143 @@ class VirtualThreadMonitorLivenessTest {
       stalledScheduler.shutdown()
       recoveringScheduler.shutdown()
     }
+  }
+
+  @Test def blockingSchedulerExecuteDoesNotStallOtherWakeRetries(): Unit = {
+    AssumesHelper.assumeSupportsVirtualThreads()
+
+    val executeEntered = new CountDownLatch(1)
+    val releaseExecute = new CountDownLatch(1)
+    val blockNextExecute = new AtomicBoolean(false)
+    val stalledScheduler = new RejectingScheduler {
+      override def execute(task: Runnable): Unit = {
+        if (blockNextExecute.compareAndSet(true, false)) {
+          executeEntered.countDown()
+          releaseExecute.await()
+        }
+        super.execute(task)
+      }
+    }
+    val recoveringScheduler = new RejectingScheduler
+    val stalledDone = new CountDownLatch(1)
+    val recoveredDone = new CountDownLatch(1)
+    val lockA = new Object
+    val lockB = new Object
+
+    try {
+      val stalled = stalledScheduler.newThread(() => {
+        lockA.synchronized {
+          stalledDone.countDown()
+        }
+      })
+      val recovered = recoveringScheduler.newThread(() => {
+        lockB.synchronized {
+          recoveredDone.countDown()
+        }
+      })
+
+      // Reject initial wake on lockA exit, then block inside `execute` on the first WakeRetry
+      lockA.synchronized {
+        inflate(lockA)
+        stalled.start()
+        awaitState(stalled, Thread.State.BLOCKED)
+        stalledScheduler.awaitUnmounted()
+        stalledScheduler.onFirstRejection = () => {
+          stalledScheduler.reject = false
+          blockNextExecute.set(true)
+        }
+        stalledScheduler.reject = true
+      }
+      await(executeEntered)
+
+      // While `stalled`'s retry is blocked inside `execute`, `recovered` on another scheduler must still recover
+      lockB.synchronized {
+        inflate(lockB)
+        recovered.start()
+        awaitState(recovered, Thread.State.BLOCKED)
+        recoveringScheduler.awaitUnmounted()
+        recoveringScheduler.reject = true
+      }
+      recoveringScheduler.awaitRejection()
+      recoveringScheduler.reject = false
+      await(recoveredDone)
+      join(recovered)
+
+      releaseExecute.countDown()
+      await(stalledDone)
+      join(stalled)
+    } finally {
+      releaseExecute.countDown()
+      stalledScheduler.shutdown()
+      recoveringScheduler.shutdown()
+    }
+  }
+
+  @Test def failedCaptureRestoresRunningState(): Unit = {
+    AssumesHelper.assumeSupportsVirtualThreads()
+    Assume.assumeTrue(isMultiShotContinuationsSupported)
+
+    val held = new Object
+    val waitLock = new Object
+    val nextLock = new Object
+    val scheduler = new SingleCarrierScheduler
+    val failure = new AtomicReference[java.lang.Throwable]()
+    val caughtCount = new AtomicInteger(0)
+    val reachedNextLock = new CountDownLatch(1)
+    val acquiredNext = new CountDownLatch(1)
+
+    def expectFailedCapture(op: => Unit): Unit = {
+      try {
+        Continuations.multi.boundary[Unit] {
+          // Single-shot continuation capture across a multi-shot boundary throws before `onSuspend`
+          op
+        }
+      } catch {
+        case _: IllegalStateException =>
+          caughtCount.incrementAndGet()
+      }
+      assertEquals(Thread.State.RUNNABLE, Thread.currentThread().getState())
+    }
+
+    val vt = scheduler.newThread(() =>
+      try {
+        expectFailedCapture(
+          java.util.concurrent.locks.LockSupport.park()
+        )
+        expectFailedCapture(
+          waitLock.synchronized { waitLock.wait() }
+        )
+        expectFailedCapture(
+          held.synchronized {}
+        )
+        reachedNextLock.countDown()
+        // Must still be unpinned and able to unmount on a subsequent contended monitor
+        nextLock.synchronized {
+          acquiredNext.countDown()
+        }
+      } catch {
+        case ex: java.lang.Throwable =>
+          failure.set(ex)
+          reachedNextLock.countDown()
+      }
+    )
+
+    try {
+      nextLock.synchronized {
+        inflate(nextLock)
+        held.synchronized {
+          inflate(held)
+          vt.start()
+          await(reachedNextLock)
+        }
+        awaitState(vt, Thread.State.BLOCKED)
+        scheduler.awaitUnmounted()
+      }
+      await(acquiredNext)
+      join(vt)
+      assertNull(failure.get())
+      assertEquals(3, caughtCount.get())
+    } finally scheduler.shutdown()
   }
 }
 

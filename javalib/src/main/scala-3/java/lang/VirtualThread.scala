@@ -5,7 +5,7 @@ package java.lang
 import java.util.Objects
 import java.util.concurrent.locks.LockSupport
 import java.util.concurrent.{
-  CountDownLatch, ForkJoinTask, RejectedExecutionException, ScheduledThreadPoolExecutor, TimeUnit
+  CountDownLatch, Executors, ForkJoinTask, RejectedExecutionException, ScheduledThreadPoolExecutor, TimeUnit
 }
 
 import scala.noinline
@@ -80,7 +80,10 @@ private[java] final class VirtualThread(
   )(onSuspend: Continuation => Unit): Unit = {
     onContinuationStack = false
     try Continuations.suspend[Unit](onSuspend)(using label)
-    finally onContinuationStack = true
+    finally {
+      onContinuationStack = true
+      state = State.Running
+    }
   }
 
   @volatile private[java] var resumeExecution: Continuation | Null = compiletime.uninitialized
@@ -347,35 +350,37 @@ private[java] final class VirtualThread(
     val label = currentBoundaryOrThrow("blockForMonitorWait")
     setBlockPermit(false)
     state = if (nanos == 0) State.Blocked else State.TimedBlocked
-    suspendOnContinuationStack(label) { resume =>
-      val generation = publishResume(resume)
-      try {
-        setResume(resume, generation)
-        currentWaitResume = resume
-        currentWaitResumeGeneration = generation
-        if (nanos == 0) {
-          // Do not park the carrier; notify will call unblock(resume).
-        } else {
-          deferTimeout(nanos, TimeUnit.NANOSECONDS, generation) {
-            // Timeout wakeup follows the same path as notify wakeup.
-            unblock(resume, generation)
+    try
+      suspendOnContinuationStack(label) { resume =>
+        val generation = publishResume(resume)
+        try {
+          setResume(resume, generation)
+          currentWaitResume = resume
+          currentWaitResumeGeneration = generation
+          if (nanos == 0) {
+            // Do not park the carrier; notify will call unblock(resume).
+          } else {
+            deferTimeout(nanos, TimeUnit.NANOSECONDS, generation) {
+              // Timeout wakeup follows the same path as notify wakeup.
+              unblock(resume, generation)
+            }
           }
+          // interrupt() sets the flag and looks for the continuation under this
+          // lock, so either it finds this one or the flag is set here
+          if (interruptLock.synchronized(interruptedState)) unblock(resume, generation)
+        } catch {
+          case ex: Throwable =>
+            consumeResume()
+            currentWaitResume = null
+            currentWaitResumeGeneration = 0L
+            state = State.Running
+            throw ex
         }
-        // interrupt() sets the flag and looks for the continuation under this
-        // lock, so either it finds this one or the flag is set here
-        if (interruptLock.synchronized(interruptedState)) unblock(resume, generation)
-      } catch {
-        case ex: Throwable =>
-          consumeResume()
-          currentWaitResume = null
-          currentWaitResumeGeneration = 0L
-          state = State.Running
-          throw ex
       }
+    finally {
+      currentWaitResume = null
+      currentWaitResumeGeneration = 0L
     }
-    currentWaitResume = null
-    currentWaitResumeGeneration = 0L
-    state = State.Running
   }
 
   /** Block for contended monitor enter: suspend so the carrier can run other VTs; monitor exit will call
@@ -399,7 +404,6 @@ private[java] final class VirtualThread(
           throw ex
       }
     }
-    state = State.Running
   }
 
   /** A notified Object.wait() VT is no longer waiting for notification; it is queued to re-enter the monitor.
@@ -647,7 +651,6 @@ private[java] final class VirtualThread(
           // us to Unparked while suspension was being established.
           compareAndSetState(State.TimedParking, State.TimedParked)
         }
-        state = State.Running
 
       case s if isMonitorSuspendState(s) =>
         // Keep monitor block states visible to concurrent notify/exit unblock,
@@ -701,7 +704,6 @@ private[java] final class VirtualThread(
           // us to Unparked while suspension was being established.
           compareAndSetState(State.Parking, State.Parked)
         }
-        state = State.Running
 
       case s if isMonitorSuspendState(s) =>
         // Keep monitor block states visible to concurrent notify/exit unblock,
@@ -1465,7 +1467,7 @@ object VirtualThread {
    *  when it accepts tasks again, so this has to ask, at growing intervals.
    */
   private final class WakeRetry(vt: VirtualThread, resume: Continuation, val generation: scala.Long) extends Runnable {
-    private var delayNanos = WakeRetry.MinDelayNanos
+    @volatile private var delayNanos = WakeRetry.MinDelayNanos
     @volatile private var cancelled = false
     @volatile private var future: java.util.concurrent.ScheduledFuture[?] | Null = null
 
@@ -1497,33 +1499,41 @@ object VirtualThread {
     override def run(): Unit = {
       future = null
       if (cancelled) return
+      try WakeRetry.dispatcher.execute(() => attempt())
+      catch {
+        case ex: Throwable =>
+          vt.wakeRetryAtomic.compareExchangeStrong(this, null: WakeRetry)
+          onFailure(ex)
+      }
+    }
+
+    private def attempt(): Unit = {
+      if (cancelled) return
       vt.wakeRetryAtomic.compareExchangeStrong(this, null: WakeRetry)
       // Does nothing when the thread was resumed meanwhile
       try vt.submitUnblocked(resume, generation, tentatively = true)
       catch {
         case ex: Throwable =>
-          val reachesMaxDelay = delayNanos < WakeRetry.MaxDelayNanos && delayNanos * 2 >= WakeRetry.MaxDelayNanos
-          delayNanos = (delayNanos * 2).min(WakeRetry.MaxDelayNanos)
-          if (!cancelled) vt.retryUnblock(this)
-          // Once per suspension generation, asynchronously so a blocking handler cannot stall `timer`
-          if (reachesMaxDelay) reportOnce(ex)
+          onFailure(ex)
       }
+    }
+
+    private def onFailure(ex: Throwable): Unit = {
+      val reachesMaxDelay = delayNanos < WakeRetry.MaxDelayNanos && delayNanos * 2 >= WakeRetry.MaxDelayNanos
+      delayNanos = (delayNanos * 2).min(WakeRetry.MaxDelayNanos)
+      if (!cancelled) vt.retryUnblock(this)
+      // Once per suspension generation, asynchronously so a blocking handler cannot stall retry dispatch
+      if (reachesMaxDelay) reportOnce(ex)
     }
 
     private def reportOnce(cause: Throwable): Unit =
       if (vt.claimWakeFailureReport(generation)) {
         val ex = new RejectedExecutionException(s"$vt cannot continue: its scheduler does not run it", cause)
         try {
-          Thread
-            .ofPlatform()
-            .daemon()
-            .group(ThreadGroup.System)
-            .inheritInheritableThreadLocals(false)
-            .name("VirtualThread-waker-report")
-            .start(() =>
-              try vt.getUncaughtExceptionHandler().uncaughtException(vt, ex)
-              catch { case _: Throwable => () }
-            )
+          WakeRetry.dispatcher.execute(() =>
+            try vt.getUncaughtExceptionHandler().uncaughtException(vt, ex)
+            catch { case _: Throwable => () }
+          )
         } catch {
           case _: Throwable => ()
         }
@@ -1534,7 +1544,8 @@ object VirtualThread {
     final val MinDelayNanos = 100000L // 0.1 ms
     final val MaxDelayNanos = 1000000000L // 1 s
 
-    /** With a thread of its own: a scheduler that blocks in `execute` must not hold up the timers of the default one.
+    /** Timer thread only triggers delays and hands submissions to `dispatcher`, so a scheduler that blocks in `execute`
+     *  neither holds up the default scheduler's timers nor delays retries for virtual threads on other schedulers.
      */
     private val timer = {
       val exec = new ScheduledThreadPoolExecutor(
@@ -1550,6 +1561,16 @@ object VirtualThread {
       exec.setRemoveOnCancelPolicy(true)
       exec
     }
+
+    private val dispatcher = Executors.newCachedThreadPool(
+      Thread
+        .ofPlatform()
+        .daemon()
+        .group(ThreadGroup.System)
+        .inheritInheritableThreadLocals(false)
+        .name("VirtualThread-waker-dispatch-", 0L)
+        .factory()
+    )
   }
 
   /** Run-loop queue phase for scheduled continuations: prevents duplicate submits and supports coalesced wakeups. */
