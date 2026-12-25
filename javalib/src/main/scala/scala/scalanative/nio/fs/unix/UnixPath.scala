@@ -3,6 +3,7 @@ package scala.scalanative.nio.fs.unix
 import java.io.File
 import java.net.URI
 import java.nio.file._
+import java.nio.file.attribute.BasicFileAttributes
 import java.util.Iterator
 
 import scala.scalanative.nio.fs.PathNames
@@ -193,8 +194,10 @@ class UnixPath(private val fs: UnixFileSystem, rawPath: String) extends Path {
   override def toAbsolutePath(): Path = absPath
 
   override def toRealPath(options: Array[LinkOption]): Path = {
-    if (options.contains(LinkOption.NOFOLLOW_LINKS)) toAbsolutePath()
-    else {
+    if (options.contains(LinkOption.NOFOLLOW_LINKS)) {
+      Files.readAttributes(absPath, classOf[BasicFileAttributes], options)
+      absPath
+    } else {
       new UnixPath(fs, toFile().getCanonicalPath()) match {
         case p if Files.exists(p, Array.empty) => p
         case p => throw new NoSuchFileException(p.path)

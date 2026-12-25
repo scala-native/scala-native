@@ -154,6 +154,26 @@ class FilesErrorMappingTest {
       )
     }
 
+  @Test def toRealPathOfDanglingLinkWithoutFollowingLinks(): Unit = {
+    assumeTrue("symbolic links", Platform.canCreateSymbolicLinks)
+    withTempDirectory { dir =>
+      val real = dir.toRealPath()
+      val link =
+        Files.createSymbolicLink(real.resolve("link"), real.resolve("missing"))
+      assertThrows(classOf[NoSuchFileException], link.toRealPath())
+      assertEquals(link, link.toRealPath(LinkOption.NOFOLLOW_LINKS))
+    }
+  }
+
+  @Test def toRealPathInUntraversableDirectoryThrowsAccessDenied(): Unit =
+    withUntraversableDirectory { link =>
+      val e = assertThrows(
+        classOf[AccessDeniedException],
+        link.toRealPath(LinkOption.NOFOLLOW_LINKS)
+      )
+      assertEquals(link.toString, e.getFile())
+    }
+
   @Test def toRealPathOfChildOfFileOnWindows(): Unit = {
     assumeTrue(isWindows)
     withTempDirectory { dir =>
@@ -228,8 +248,15 @@ class FilesErrorMappingTest {
       )
     }
 
-  @Test def readSymbolicLinkInUntraversableDirectoryThrowsAccessDenied()
-      : Unit = {
+  @Test def readSymbolicLinkInUntraversableDirectoryThrowsAccessDenied(): Unit =
+    withUntraversableDirectory { link =>
+      assertThrows(
+        classOf[AccessDeniedException],
+        Files.readSymbolicLink(link)
+      )
+    }
+
+  private def withUntraversableDirectory(use: Path => Unit): Unit = {
     assumeFalse(isWindows)
     withTempDirectory { dir =>
       val sub = Files.createDirectory(dir.resolve("sub"))
@@ -243,10 +270,7 @@ class FilesErrorMappingTest {
           "running with permission-bypassing privileges",
           sub.toFile().list() == null
         )
-        assertThrows(
-          classOf[AccessDeniedException],
-          Files.readSymbolicLink(link)
-        )
+        use(link)
       } finally
         Files.setPosixFilePermissions(
           sub,
