@@ -1,17 +1,23 @@
-package scala.scalanative.runtime
+package org.scalanative.testsuite.runtime
+
+import java.lang.ref.WeakReference
 
 import scala.util.control.NoStackTrace
 
-import org.junit.Assert.{assertEquals, assertNull, fail}
+import org.junit.Assert.{assertEquals, assertFalse, assertNull, fail}
 import org.junit.Assume.assumeTrue
 import org.junit.{Before, Test}
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 
-import scala.scalanative.meta.LinktimeInfo.isWindows
+import scala.scalanative.meta.LinktimeInfo.{isWeakReferenceSupported, isWindows}
 import scala.scalanative.unsafe._
 
-/** Exceptions crossing C++ and SEH frames between Scala frames on Windows */
+/** Exceptions crossing C++ and SEH frames between Scala frames on Windows.
+ *
+ *  Must stay outside of `scala.scalanative.runtime`, whose callbacks do not
+ *  register the exception as a GC root.
+ */
 class ExceptionsThroughHostFramesTest {
   import ExceptionsThroughHostFramesTest._
 
@@ -62,10 +68,18 @@ class ExceptionsThroughHostFramesTest {
     assertEquals(10, caught(Native.rethrow(throwing, 10)))
   }
 
-  @Test def keepsExceptionAlive(): Unit = if (isWindows) {
+  // The host keeps this exception on the stack, where the GC finds it anyway
+  @Test def collectsInHostCatchBlock(): Unit = if (isWindows)
+    checkCollections(Native.callInCatch(throwingTracked, collecting, _))
+
+  @Test def keepsSavedExceptionAlive(): Unit = if (isWindows)
+    checkCollections(Native.rethrowSaved(throwingTracked, collecting, _))
+
+  private def checkCollections(rethrow: Int => Unit): Unit = {
     var i = 0
-    while (i < 20000) {
-      assertEquals(i, caught(Native.rethrow(allocating, i)))
+    while (i < 20) {
+      assertEquals(i, caught(rethrow(i)))
+      assertFalse("exception was collected", collected)
       i += 1
     }
   }
@@ -89,6 +103,9 @@ object ExceptionsThroughHostFramesTest {
   private var finallyRuns = 0
   private var lastCaught = 0
   private var frames = 0
+  private var thrown: WeakReference[Boom] = _
+  private var collected = false
+  private var garbage: Boom = _
 
   private def caught(body: => Unit): Int =
     try { body; -1 }
@@ -117,10 +134,24 @@ object ExceptionsThroughHostFramesTest {
         finally finallyRuns += 1
     }
 
-  private val allocating: Callback =
+  private val throwingTracked: Callback =
     CFuncPtr1.fromScalaFunction[CInt, Unit] { i =>
-      val garbage = new scala.Array[Byte](4096)
-      throw new Boom(i + garbage(i % garbage.length))
+      val exception = new Boom(i)
+      // Without weak references support it would keep the exception alive
+      if (isWeakReferenceSupported) thrown = new WeakReference(exception)
+      throw exception
+    }
+
+  private val collecting: Callback =
+    CFuncPtr1.fromScalaFunction[CInt, Unit] { _ =>
+      System.gc()
+      if (isWeakReferenceSupported) collected = thrown.get() == null
+      // Reuse the freed memory
+      var i = 0
+      while (!collected && i < 10000) {
+        garbage = new Boom(-2)
+        i += 1
+      }
     }
 
   private val overflowing: Callback =
@@ -138,6 +169,10 @@ object ExceptionsThroughHostFramesTest {
     def destructor(fn: Callback, arg: CInt, count: Ptr[CInt]): Unit = extern
     @name("scalanative_test_eh_rethrow")
     def rethrow(fn: Callback, arg: CInt): Unit = extern
+    @name("scalanative_test_eh_call_in_catch")
+    def callInCatch(fn: Callback, inCatch: Callback, arg: CInt): Unit = extern
+    @name("scalanative_test_eh_rethrow_saved")
+    def rethrowSaved(fn: Callback, between: Callback, arg: CInt): Unit = extern
     @name("scalanative_test_eh_catch_all")
     def catchAll(fn: Callback, arg: CInt): CInt = extern
     @name("scalanative_test_eh_except")
