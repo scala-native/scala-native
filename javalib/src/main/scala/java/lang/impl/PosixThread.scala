@@ -121,7 +121,7 @@ private[java] class PosixThread(
 
   override def onTermination(): Unit = {
     if (isMultithreadingEnabled) {
-      this.synchronized { terminated = true }
+      terminated = true
       UnparkGuard.close(unparkGuardAtomic)
       pthread_cond_destroy(condition(0))
       pthread_cond_destroy(condition(1))
@@ -132,16 +132,18 @@ private[java] class PosixThread(
 
   override def setPriority(
       priority: CInt
-  ): Unit = if (isMultithreadingEnabled) this.synchronized {
-    // The handle is not valid after the thread exits
-    if (!terminated) {
-      val schedParam = stackalloc[sched_param]()
-      val policy = stackalloc[CInt]()
-      if (0 == pthread_getschedparam(handle, policy, schedParam)) {
-        schedParam.priority = priorityMapping(priority, !policy)
-        pthread_setschedparam(handle, !policy, schedParam)
-      }
-    }
+  ): Unit = if (isMultithreadingEnabled) {
+    // The handle is not valid after the thread exits.
+    val guard = unparkGuardAtomic
+    if (UnparkGuard.tryEnter(guard))
+      try {
+        val schedParam = stackalloc[sched_param]()
+        val policy = stackalloc[CInt]()
+        if (0 == pthread_getschedparam(handle, policy, schedParam)) {
+          schedParam.priority = priorityMapping(priority, !policy)
+          pthread_setschedparam(handle, !policy, schedParam)
+        }
+      } finally UnparkGuard.exit(guard)
   }
 
   override protected def setOSThreadName(

@@ -64,4 +64,20 @@ class NativeThreadPriorityTest {
       }
     }
   }
+
+  // Contending for a monitor allocates, an OutOfMemoryError would skip cleanup
+  @Test def terminationDoesNotTakeMonitorOfNativeThread(): Unit =
+    if (!isWindows) {
+      val release = new CountDownLatch(1)
+      val thread = new Thread(() => release.await())
+      thread.start()
+      NativeThread.Registry.getByIdOrNull(thread.getId()).synchronized {
+        release.countDown()
+        // Not join, whose wait would need the monitor held by a blocked thread
+        val deadline = System.nanoTime() + 10000000000L
+        while (thread.isAlive() && System.nanoTime() < deadline)
+          Thread.sleep(1)
+        assertFalse(thread.isAlive())
+      }
+    }
 }
