@@ -11,6 +11,7 @@ import scala.collection.mutable.UnrolledBuffer
 import scala.reflect.ClassTag
 
 import scala.scalanative.nio.fs.unix.UnixException
+import scala.scalanative.nio.fs.windows.WindowsLinks
 import scala.scalanative.windows.ErrorHandlingApi._
 import scala.scalanative.windows.FileApi._
 import scala.scalanative.windows.FileApiExt._
@@ -42,15 +43,11 @@ object FileHelpers {
       else if (tpe == DT_DIR) Directory
       else Normal
 
-    private[scalanative] def windowsFileType(attributes: DWord) = {
-      def isSet(attr: DWord): Boolean = {
-        (attributes & attr) == attr
-      }
-
-      if (isSet(FILE_ATTRIBUTE_REPARSE_POINT)) Link
-      else if (isSet(FILE_ATTRIBUTE_DIRECTORY)) Directory
+    private[scalanative] def windowsFileType(data: Ptr[Win32FindDataW]) =
+      if (WindowsLinks.isSymbolicLink(data)) Link
+      else if ((data.fileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0.toUInt)
+        Directory
       else Normal
-    }
   }
 
   def list[T: ClassTag](
@@ -108,7 +105,7 @@ object FileHelpers {
           while ({
             collectFile(
               fromCWideString(fileData.fileName, StandardCharsets.UTF_16LE),
-              FileType.windowsFileType(fileData.fileAttributes)
+              FileType.windowsFileType(fileData)
             )
             FileApi.FindNextFileW(searchHandle, fileData)
           }) ()
@@ -171,7 +168,8 @@ object FileHelpers {
       mode: Int = 0x1b6 // 0666, masked by umask
   ): Boolean =
     Zone.acquire { implicit z =>
-      if (isWindows) {
+      if (path.indexOf(0) >= 0) throw new IOException("Invalid file path")
+      else if (isWindows) {
         val handle = CreateFileW(
           toWindowsPath(path),
           desiredAccess = FILE_GENERIC_WRITE,

@@ -32,6 +32,17 @@ sealed trait SemanticsConfig {
     * When enabled every invocation of foreign function would notify the GC about the thread state which guarantees no deadlocks introduced by waiting for threads executing foreign code, but might reduce overall performance.
     */
   def withStrictExternCallSemantics(value: Boolean): SemanticsConfig
+
+  /**
+    * Controls casts to arrays of references. When enabled (default) casts check the element type, e.g. an `Object[]` cannot be cast to `String[]`.
+    * When disabled they accept any array of references, as before 0.5.15. Disable it for libraries that create arrays with wrong element types.
+    * Type tests and pattern matches always check the element type.
+    */
+  def strictArrayCasts: Boolean
+  /**
+    * Sets behaviour of casts to arrays of references, see `strictArrayCasts`.
+    */
+  def withStrictArrayCasts(value: Boolean): SemanticsConfig
 // format: on
 
   private[scalanative] def show(indent: String): String
@@ -41,12 +52,14 @@ object SemanticsConfig {
   val default: SemanticsConfig =
     Impl(
       finalFields = JVMMemoryModelCompliance.Relaxed,
-      strictExternCallSemantics = false
+      strictExternCallSemantics = false,
+      strictArrayCasts = true
     )
 
   private[build] case class Impl(
       finalFields: JVMMemoryModelCompliance,
-      strictExternCallSemantics: Boolean
+      strictExternCallSemantics: Boolean,
+      strictArrayCasts: Boolean
   ) extends SemanticsConfig {
     override def withFinalFields(
         value: JVMMemoryModelCompliance
@@ -54,12 +67,16 @@ object SemanticsConfig {
     override def withStrictExternCallSemantics(
         value: Boolean
     ): SemanticsConfig = copy(strictExternCallSemantics = value)
+    override def withStrictArrayCasts(
+        value: Boolean
+    ): SemanticsConfig = copy(strictArrayCasts = value)
 
     override def toString: String = show(indent = " ")
     override private[scalanative] def show(indent: String): String = {
       s"""|SemanticsConfig(
           |$indent- finalFields: ${finalFields}
           |$indent- strictExternCallSemantics: ${strictExternCallSemantics}
+          |$indent- strictArrayCasts: ${strictArrayCasts}
           |$indent)""".stripMargin
     }
   }

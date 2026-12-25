@@ -40,6 +40,7 @@ sealed abstract class Array[T]
 
   /** Number of elements of the array. */
   @inline def length: Int = {
+    // Mostly unused, typically Array.length is emitted as nir.Op.ArrayLength op
     val rawptr = castObjectToRawPtr(this)
     val lenptr = elemRawPtr(rawptr, MemoryLayout.Array.LengthOffset)
     loadInt(lenptr)
@@ -96,9 +97,9 @@ object Array {
     if (from == null || to == null) {
       throw new NullPointerException()
     } else if (!from.isInstanceOf[Array[_]]) {
-      throw new IllegalArgumentException("from argument must be an array")
+      throwNotAnArray("from", from)
     } else if (!to.isInstanceOf[Array[_]]) {
-      throw new IllegalArgumentException("to argument must be an array")
+      throwNotAnArray("to", to)
     } else {
       copy(from.asInstanceOf[Array[_]],
            fromPos,
@@ -115,8 +116,13 @@ object Array {
            len: Int): Unit = {
     if (from == null || to == null) {
       throw new NullPointerException()
-    } else if (from.getClass != to.getClass) {
-      throw new ArrayStoreException("Invalid array copy.")
+    }
+    val sameClass = ObjectHeader.rtti(castObjectToRawPtr(from)) ==
+      ObjectHeader.rtti(castObjectToRawPtr(to))
+    if (!sameClass &&
+        !(from.isInstanceOf[ObjectArray] && to.isInstanceOf[ObjectArray])) {
+      // Arrays of different primitives, or of primitives and references
+      throwIncompatible(from, to)
     } else if (len < 0) {
       throw new ArrayIndexOutOfBoundsException("length is negative")
     } else if (len == 0) {
@@ -125,16 +131,72 @@ object Array {
       throwOutOfBounds(fromPos, from.length)
     } else if (toPos < 0 || len > to.length - toPos) {
       throwOutOfBounds(toPos, to.length)
-    } else {
+    } else if (sameClass || isAssignable(from, to)) {
       val fromPtr = from.atRawUnsafe(fromPos)
       val toPtr   = to.atRawUnsafe(toPos)
       val size    = to.stride * len
       if (to.isInstanceOf[ObjectArray] || to.isInstanceOf[BlobArray])
         GC.writeBarrier(to)
       ffi.memmove(toPtr, fromPtr, castIntToRawSizeUnsigned(size))
+    } else {
+      checkedCopy(from.asInstanceOf[ObjectArray], fromPos,
+                  to.asInstanceOf[ObjectArray], toPos, len)
     }
   }
 
+  @noinline private def throwNotAnArray(what: String, value: AnyRef): Nothing =
+    throw storeError("Cannot copy " + what + " ", value, ", not an array", null)
+
+  @noinline private def throwIncompatible(from: Array[_], to: Array[_]): Nothing =
+    throw storeError("Cannot copy from an array of class ", from,
+                     " to an array of class ", to)
+
+  // Names the classes of `first` and of `second`, unless null. Shared to keep
+  // the error paths small.
+  @noinline private def storeError(prefix: String,
+                                   first: AnyRef,
+                                   middle: String,
+                                   second: AnyRef): ArrayStoreException = {
+    val message = new java.lang.StringBuilder(prefix)
+    message.append(first.getClass.getName).append(middle)
+    if (second != null) message.append(second.getClass.getName)
+    new ArrayStoreException(message.toString)
+  }
+
+  // Whether every element of `from` can be stored in `to`
+  @noinline private def isAssignable(from: Array[_], to: Array[_]): Boolean =
+    to.getClass.isAssignableFrom(from.getClass)
+
+  // Copies elements until one cannot be stored in `to`, then throws
+  @noinline private def checkedCopy(from: ObjectArray,
+                                    fromPos: Int,
+                                    to: ObjectArray,
+                                    toPos: Int,
+                                    len: Int): Unit = {
+    val component = to.getClass.getComponentType
+    // Consecutive elements often have the same class: test it only when it
+    // changes
+    var checked: RawPtr = null
+    var i = 0
+    while (i < len) {
+      val elem = loadObject(from.atRawUnsafe(fromPos + i))
+      if (elem != null) {
+        val cls = ObjectHeader.rtti(castObjectToRawPtr(elem))
+        if (cls != checked) {
+          if (!component.isInstance(elem))
+            throw storeError("Cannot store an instance of ", elem,
+                             " in an array of class ", to)
+          checked = cls
+        }
+      }
+      storeObject(to.atRawUnsafe(toPos + i), elem)
+      i += 1
+    }
+  }
+
+  @deprecated(
+     "Incorrect results, will be removed. Use `java.util.Arrays` instead",
+     "0.5.9")
   def compare(left: AnyRef,
               leftPos: Int,
               right: AnyRef,
@@ -155,6 +217,9 @@ object Array {
     }
   }
 
+  @deprecated(
+     "Incorrect results, will be removed. Use `java.util.Arrays` instead",
+     "0.5.9")
   def compare(left: Array[_],
               leftPos: Int,
               right: Array[_],
@@ -163,7 +228,7 @@ object Array {
     if (left == null || right == null) {
       throw new NullPointerException()
     } else if (left.getClass != right.getClass) {
-      throw new ArrayStoreException("Invalid array copy.")
+      throw new ArrayStoreException("Invalid array comparison.")
     } else if (len < 0) {
       throw new ArrayIndexOutOfBoundsException("length is negative")
     } else if (leftPos < 0 || len > left.length - leftPos) {
@@ -257,9 +322,14 @@ final class ${T}Array private () extends Array[${Repr}] {
 % end
 
   @inline override def clone(): ${T}Array = {
-    val arrcls  = classOf[${T}Array]
-    val arr     = GC.alloc_array(arrcls, castIntToRawSizeUnsigned(length), castIntToRawSize(${sizeT}))
     val src     = castObjectToRawPtr(this)
+  % if T == 'Object':
+    // Keeps the class of this array, which can be a subclass of ObjectArray
+    val arrcls  = ObjectHeader.rtti(src)
+  % else:
+    val arrcls  = castObjectToRawPtr(classOf[${T}Array])
+  % end
+    val arr     = GC.alloc_array(arrcls, castIntToRawSizeUnsigned(length), castIntToRawSize(${sizeT}))
     ffi.memcpy(
       elemRawPtr(arr, MemoryLayout.Array.ValuesOffset),
       elemRawPtr(src, MemoryLayout.Array.ValuesOffset),
@@ -275,12 +345,56 @@ final class ${T}Array private () extends Array[${Repr}] {
 
 object ${T}Array {
 
+% if T == 'Object':
+  @inline def alloc(length: Int): ObjectArray =
+    alloc(length, castObjectToRawPtr(classOf[ObjectArray]))
+
+  @inline def alloc(length: Int, zone: SafeZone): ObjectArray =
+    alloc(length, castObjectToRawPtr(classOf[ObjectArray]), zone)
+
+  @inline def snapshot(length: Int, data: RawPtr): ObjectArray =
+    snapshot(length, castObjectToRawPtr(classOf[ObjectArray]), data)
+
+  // Allocates an array of the same class as `array`, which must not be null
+  @inline def allocLike(array: ObjectArray, length: Int): ObjectArray =
+    alloc(length, ObjectHeader.rtti(castObjectToRawPtr(array)))
+
+  // `arrayClass` is the RTTI of the array class, see ArrayClasses
+  @inline def alloc(length: Int, arrayClass: RawPtr): ObjectArray = {
+    if (length < 0) {
+      throw new NegativeArraySizeException
+    }
+    val arr = GC.alloc_array(arrayClass, castIntToRawSizeUnsigned(length), castIntToRawSize(${sizeT}))
+    castRawPtrToObject(arr).asInstanceOf[ObjectArray]
+  }
+
+  @inline def alloc(length: Int, arrayClass: RawPtr, zone: SafeZone): ObjectArray = {
+    if (length < 0) {
+      throw new NegativeArraySizeException
+    }
+    val arrsize = castIntToRawSizeUnsigned(MemoryLayout.Array.ValuesOffset + ${sizeT} * length)
+    val arr = zone.allocImpl(arrayClass, arrsize)
+    storeInt(elemRawPtr(arr, MemoryLayout.Array.LengthOffset), length)
+    storeInt(elemRawPtr(arr, MemoryLayout.Array.StrideOffset), ${sizeT})
+    castRawPtrToObject(arr).asInstanceOf[ObjectArray]
+  }
+
+  @inline def snapshot(length: Int, arrayClass: RawPtr, data: RawPtr): ObjectArray = {
+    val arr  = alloc(length, arrayClass)
+    if(length > 0) {
+      val dst  = arr.atRawUnsafe(0)
+      val size = castIntToRawSizeUnsigned(${sizeT} * length)
+      ffi.memcpy(dst, data, size): Unit
+    }
+    arr
+  }
+% else:
   @inline def alloc(length: Int): ${T}Array = {
     if (length < 0) {
       throw new NegativeArraySizeException
     }
-    val arrcls  = classOf[${T}Array]
-    val arr = GC.alloc_array(arrcls, castIntToRawSizeUnsigned(length), castIntToRawSize(${sizeT})) 
+    val arrcls  = castObjectToRawPtr(classOf[${T}Array])
+    val arr = GC.alloc_array(arrcls, castIntToRawSizeUnsigned(length), castIntToRawSize(${sizeT}))
     val array = castRawPtrToObject(arr).asInstanceOf[${T}Array]
   % if T == 'Blob':
     array.setScannableLimitUnsafe(length)
@@ -311,9 +425,10 @@ object ${T}Array {
       val dst  = arr.atRawUnsafe(0)
       val src  = data
       val size = castIntToRawSizeUnsigned(${sizeT} * length)
-      ffi.memcpy(dst, src, size)
+      ffi.memcpy(dst, src, size): Unit
     }
     arr
   }
+% end
 }
 % end

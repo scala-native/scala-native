@@ -543,10 +543,14 @@ INLINE word_t *Allocator_Alloc(Heap *heap, uint32_t size) {
 
     Allocator *allocator = &currentMutatorThread->allocator;
     word_t *start = allocator->cursor;
+    // No run yet: test before offsetting, adding to NULL is undefined
+    if (start == NULL) {
+        return Allocator_allocSlow(allocator, heap, size);
+    }
     word_t *end = (word_t *)((uint8_t *)start + size);
 
     // Checks if the end of the block overlaps with the limit
-    if (start == NULL || end > allocator->limit) {
+    if (end > allocator->limit) {
         return Allocator_allocSlow(allocator, heap, size);
     }
 

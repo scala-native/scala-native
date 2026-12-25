@@ -66,6 +66,9 @@ object Global {
     override def member(sig: Sig): Global.Member =
       Global.Member(this, sig)
 
+    // The hash String caches, not a product hash computed on each lookup
+    override def hashCode: Int = id.hashCode
+
   }
 
   /** A member of some top-level symbol having its own signature.
@@ -81,6 +84,14 @@ object Global {
 
     override def member(sig: Sig): Global.Member =
       throw new Exception("Global.Member can't have any members.")
+
+    // Both hashes are cached by their Strings
+    override def hashCode: Int = owner.hashCode * 31 + sig.hashCode
+    override def equals(other: Any): Boolean =
+      (this eq other.asInstanceOf[AnyRef]) || (other match {
+        case other: Member => sig == other.sig && owner == other.owner
+        case _             => false
+      })
   }
 
   /** The order between global symbols. */

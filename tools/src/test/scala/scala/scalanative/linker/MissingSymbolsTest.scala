@@ -122,7 +122,11 @@ class MissingSymbolsTest extends LinkerSpec {
         )
 
         result.unreachable
-          .find(_.symbol.name == "java.sql.Time")
+          .find { unreachable =>
+            // Both the type and its constructor are reported
+            unreachable.symbol.name == "java.sql.Time" &&
+            unreachable.symbol.kind == "type"
+          }
           .map { symbol =>
             val from = symbol.backtrace.head
             assertEquals("type", from.symbol.kind)

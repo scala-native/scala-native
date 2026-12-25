@@ -126,7 +126,7 @@ private[interflow] final class State(
   private def arrayClass(elemty: nir.Type)(implicit
       analysis: ReachabilityAnalysis.Result
   ): Class =
-    analysis.infos(nir.Type.toArrayClass(elemty)).asInstanceOf[Class]
+    analysis.infos(nir.Type.arrayClassName(elemty)).asInstanceOf[Class]
   def allocBox(boxname: nir.Global, value: nir.Val)(implicit
       analysis: ReachabilityAnalysis.Result,
       srcPosition: nir.SourcePosition,

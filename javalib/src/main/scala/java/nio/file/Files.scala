@@ -20,12 +20,14 @@ import java.{lang => jl}
 import scalanative.libc.{errno => _, _}
 import scalanative.meta.LinktimeInfo.isWindows
 import scalanative.nio.fs.unix.UnixException
-import scalanative.nio.fs.{FileHelpers, GenericFileSystemProvider}
+import scalanative.nio.fs.{
+  DiscardableOutput, FileHelpers, GenericFileSystemProvider
+}
 import scalanative.posix.dirent._
 import scalanative.posix.direntOps._
 import scalanative.posix.errno._
 import scalanative.posix.sys.stat
-import scalanative.posix.{fcntl, limits, unistd}
+import scalanative.posix.{fcntl, limits, time, unistd}
 import scalanative.unsafe._
 import scalanative.unsigned._
 import scalanative.windows.ErrorHandlingApi._
@@ -92,8 +94,69 @@ object Files {
       target,
       Array(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
     )
-    try in.transferTo(out)
-    finally out.close()
+    transferOrDelete(in, out, target)
+  }
+
+  /* Copies `in` to `out`, the new file at `target`. A copy which fails is
+   * not left there: a provider may otherwise keep what was written as a
+   * whole file (an entry of an archive).
+   */
+  private def transferOrDelete(
+      in: InputStream,
+      out: OutputStream,
+      target: Path
+  ): Long = {
+    var transferred = false
+    try {
+      val n = in.transferTo(out)
+      transferred = true
+      out.close()
+      n
+    } catch {
+      case ex: Throwable =>
+        cleanUpAndThrow(ex) {
+          out match {
+            // Nothing appears at the target, so nothing is deleted by its name
+            case d: DiscardableOutput => d.discard()
+            case _                    =>
+              val closeFailure =
+                if (transferred) ex
+                else
+                  try { out.close(); null }
+                  catch { case e: Throwable => e }
+              if (closeFailure != null && (closeFailure ne ex))
+                ex.addSuppressed(closeFailure)
+              // A close which finds another file there has not made the target
+              if (!closeFailure.isInstanceOf[FileAlreadyExistsException])
+                providerOf(target).deleteIfExists(target)
+          }
+        }
+    }
+  }
+
+  // An error of the cleanup must not hide the one it follows
+  private[file] def cleanUpAndThrow(
+      ex: Throwable
+  )(cleanUp: => Unit): Nothing = {
+    try cleanUp
+    catch { case e: Throwable => if (e ne ex) ex.addSuppressed(e) }
+    throw ex
+  }
+
+  private def closing[T](resource: Closeable)(body: => T): T = {
+    val result =
+      try body
+      catch { case ex: Throwable => cleanUpAndThrow(ex)(resource.close()) }
+    resource.close()
+    result
+  }
+
+  private def requireEmpty(dir: Path): Unit = {
+    val entries = newDirectoryStream(dir)
+    closing(entries) {
+      if (entries.iterator().hasNext())
+        throw new DirectoryNotEmptyException(dir.toString)
+    }
   }
 
   /* Copy between file systems of two providers: neither of them knows the
@@ -139,16 +202,15 @@ object Files {
       createDirectory(target, Array.empty)
     } else {
       val in = newInputStream(source, Array.empty)
-      try {
+      closing(in) {
         replaceTarget()
         // CREATE_NEW: a file that appeared after the check is not replaced
         val out = newOutputStream(
           target,
           Array(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
         )
-        try in.transferTo(out)
-        finally out.close()
-      } finally in.close()
+        transferOrDelete(in, out, target)
+      }
     }
 
     if (copyAttributes) {
@@ -164,10 +226,7 @@ object Files {
           attrs.creationTime()
         )
       catch {
-        case ex: Throwable =>
-          try delete(target)
-          catch { case suppressed: Throwable => ex.addSuppressed(suppressed) }
-          throw ex
+        case ex: Throwable => cleanUpAndThrow(ex)(delete(target))
       }
     }
   }
@@ -197,20 +256,51 @@ object Files {
     val copyOptions =
       Array[CopyOption](COPY_ATTRIBUTES, LinkOption.NOFOLLOW_LINKS) ++
         options.filter(_ == REPLACE_EXISTING)
+    /* A source which cannot be deleted afterwards is refused before the
+     * target changes: one of a read-only file store, a directory with
+     * entries.
+     */
+    if (source.getFileName() == null)
+      throw new FileSystemException(
+        source.toString,
+        null,
+        "a root can not be moved"
+      )
+    val readOnlySource =
+      try getFileStore(source).isReadOnly()
+      catch { case _: UnsupportedOperationException | _: IOException => false }
+    if (readOnlySource) throw new ReadOnlyFileSystemException()
+    val attrs = readAttributes(
+      source,
+      classOf[BasicFileAttributes],
+      Array(LinkOption.NOFOLLOW_LINKS)
+    )
+    if (isJunction(attrs)) {
+      // Moved as an empty directory. Like the JVM, refuse a dangling one.
+      if (!exists(source, Array.empty))
+        throw new AccessDeniedException(source.toString)
+    } else if (attrs.isDirectory()) requireEmpty(source)
     copyAcrossProviders(source, target, copyOptions)
     // Paths of two providers may name the same file, now the moved one
-    if (!sameFileKey(source, target)) delete(source)
+    if (!sameFileKey(source, target, Array(LinkOption.NOFOLLOW_LINKS)))
+      delete(source)
   }
 
-  private def sameFileKey(path: Path, path2: Path): Boolean = {
-    def keyOf(p: Path): Object =
-      readAttributes(
-        p,
-        classOf[BasicFileAttributes],
-        Array(LinkOption.NOFOLLOW_LINKS)
-      ).fileKey()
-    val key = keyOf(path)
-    key != null && key == keyOf(path2)
+  // Like the JDK, a junction is reported as both a directory and other
+  private[file] def isJunction(attrs: BasicFileAttributes): Boolean =
+    attrs.isDirectory() && attrs.isOther()
+
+  private def fileKey(path: Path, options: Array[LinkOption]): Object =
+    readAttributes(path, classOf[BasicFileAttributes], options).fileKey()
+
+  private def sameFileKey(
+      path: Path,
+      path2: Path,
+      options: Array[LinkOption]
+  ): Boolean = {
+    val key = fileKey(path, options)
+    val key2 = fileKey(path2, options)
+    key != null && key == key2
   }
 
   private def foreignList(dir: Path): Stream[Path] = {
@@ -269,22 +359,15 @@ object Files {
     val noFollowOpts = Array(LinkOption.NOFOLLOW_LINKS)
 
     val out = {
-      if (Files.exists(target, noFollowOpts) && !replaceExisting) {
-        throw new FileAlreadyExistsException(target.toAbsolutePath().toString())
-      } else if (Files.isRegularFile(target, noFollowOpts)) {
+      if (Files.exists(target, noFollowOpts)) {
+        if (!replaceExisting)
+          throw new FileAlreadyExistsException(
+            target.toAbsolutePath().toString()
+          )
         /* Deleting and recreating a file in order to replace it is expensive
          * but also more certain than adjusting permissions when umask
          * is unknowable.
          */
-        Files.delete(target)
-      } else if (Files.isDirectory(target, noFollowOpts)) {
-        if (!target.toFile().list().isEmpty)
-          throw new DirectoryNotEmptyException(
-            target.toAbsolutePath().toString()
-          )
-        else
-          Files.delete(target)
-      } else if (Files.isSymbolicLink(target)) {
         Files.delete(target)
       }
 
@@ -316,18 +399,12 @@ object Files {
     } finally in.close()
   }
 
-  /* Precondition:
-   *   - an ancestor caller has ensured that cTarget is neither a directory
-   *     nor a symbolic link. Let fcntl.open() determine how other non-regular
-   *     existing files are handled.
-   */
-
+  // Precondition: the caller has deleted an existing target
   private def unixCopyFile(
       source: Path,
       target: Path,
-      copyOptions: Array[CopyOption],
       permissions: Set[PosixFilePermission]
-  ): Unit = {
+  )(onCopied: CInt => Unit): Unit = {
     if (isWindows)
       throw new IOException("Unix specific method; should never get here")
     else
@@ -369,19 +446,7 @@ object Files {
          *     under the expectation that in most cases the operation will
          *     succeed.
          *
-         *   - Some, but probably not all, rare and somewhat astonishing corner
-         *     conditions exist when the REPLACE_EXISTING option is present:
-         *
-         *     - Any kind of IOException, including but not limited to:
-         *           - source file can not be read
-         *       Action: target file is deleted.
-         *
-         *     - target file exists but does not have write permission,
-         *       e.g. r-xr-xr-x.
-         *       Action: copy proceeds but inode number changes.
-         *
-         *   - This method follows the practice from early Scala Native
-         *     development days of modifying files in-place.  This
+         *   - An existing target is deleted first, as on the JVM. This
          *     leaves a pretty wide window for misadventure, particularly
          *     if more than one thread or process is accessing the file.
          *
@@ -436,46 +501,6 @@ object Files {
           mode
         }
 
-        def openTarget(
-            cTarget: CString,
-            replaceExisting: Boolean,
-            cPerms: UInt
-        ): Int = {
-          val cOpenExtraFlags =
-            if (replaceExisting) fcntl.O_TRUNC
-            else fcntl.O_EXCL
-
-          val createFd = fcntl.open(
-            cTarget,
-            fcntl.O_WRONLY | fcntl.O_CREAT | cOpenExtraFlags,
-            cPerms
-          )
-
-          if (createFd != -1) {
-            createFd
-          } else if (replaceExisting && (errno == EACCES)) {
-            /* Handle what should be a vanishingly rare but possible
-             * corner case where cTarget exists but is not user writable;
-             * r-xr-xr-x, --xr-xr-x, and kin. O_TRUNC will fail in those cases.
-             *
-             * unlink() is a directory operation. If the permissions on that
-             * directory permit, the operation should succeed.
-             *
-             * Of course, if two or more threads/processes are accessing the
-             * same file without explicit synchronization, there are always
-             * timing issues, since the file unlink & subsequent creation
-             * are not atomic.
-             */
-            unistd.unlink(cTarget) // Handle error later.
-            openTarget(cTarget, replaceExisting = false, cPerms)
-          } else {
-            val msg = LibcExt.strError()
-            throw new IOException(
-              s"error opening target path '${cTarget}': ${msg}"
-            )
-          }
-        }
-
         def transferTo(inFd: Int, outFd: Int): Unit = {
           /* If measurement and/or experience shows this method to be a
            * performance bottleneck, a future Evolution could explore
@@ -486,8 +511,6 @@ object Files {
 
           val limit = 8192 // a guess of appropriate size, 2 * usual page size
           val buffer = new Array[Byte](limit).at(0)
-
-          errno = 0 // clearing is probably redundant but be defensive
 
           var doneRead = false
 
@@ -504,8 +527,12 @@ object Files {
             } else {
               // Be robust to partial writes.
               var nRemaining = nRead
-              while ((nRemaining > 0) && errno == 0) {
-                val nWritten = unistd.write(outFd, buffer, nRemaining.toCSize)
+              while (nRemaining > 0) {
+                val nWritten = unistd.write(
+                  outFd,
+                  buffer + (nRead - nRemaining),
+                  nRemaining.toCSize
+                )
                 if (nWritten < 0) {
                   val msg = LibcExt.strError()
                   throw new IOException(
@@ -528,37 +555,58 @@ object Files {
 
         errno = 0
 
-        /* Hold the 'source' read-lock the shortest amount of time.
-         * Do the potentially time-consuming open of 'target' first.
-         *
-         * Other Java I/O options probably do not make sense for uxix I/O.
-         * Time & experience will tell.
-         */
-        val outFd =
-          openTarget(cTarget, copyOptions.contains(REPLACE_EXISTING), cPerms)
+        val inFd = fcntl.open(cSource, fcntl.O_RDONLY, 0.toUInt)
+        if (inFd == -1) throw UnixException(source.toString, errno)
 
         try {
-          val inFd = fcntl.open(cSource, fcntl.O_RDONLY, 0.toUInt)
+          val outFd = fcntl.open(
+            cTarget,
+            fcntl.O_WRONLY | fcntl.O_CREAT | fcntl.O_EXCL,
+            cPerms
+          )
+          if (outFd == -1) throw UnixException(target.toString, errno)
 
-          if (inFd == -1) {
-            val msg = LibcExt.strError()
-            throw new IOException(
-              s"error opening source path '${absSource}': ${msg}"
-            )
+          try {
+            transferTo(inFd, outFd)
+            onCopied(outFd)
+          } catch {
+            case ex: Throwable =>
+              unistd.close(outFd)
+              unistd.unlink(cTarget) // leave no garbage
+              throw ex
           }
 
-          try
-            transferTo(inFd, outFd)
-          finally
-            unistd.close(inFd)
-
-        } catch {
-          case _: IOException => unistd.unlink(cTarget) // leave no garbage
-        } finally {
-          unistd.close(outFd)
-        }
+          /* A delayed write error may be reported only here. Never retry, the
+           * descriptor may be closed already. EINTR is a failure as well: it
+           * is not known if everything was written.
+           */
+          if (unistd.close(outFd) != 0) {
+            val err = errno
+            unistd.unlink(cTarget)
+            throw UnixException(target.toString, err)
+          }
+        } finally unistd.close(inFd)
       }
   }
+
+  // Copies also the alternate data streams, the user-defined attributes
+  private def windowsCopyFile(source: Path, target: Path): Unit =
+    Zone.acquire { implicit z =>
+      val copied = CopyFileExW(
+        toWindowsPath(source.toAbsolutePath().toString),
+        toWindowsPath(target.toAbsolutePath().toString),
+        progressRoutine = null,
+        data = null,
+        cancel = null,
+        flags = COPY_FILE_FAIL_IF_EXISTS
+      )
+      if (!copied)
+        throw WindowsException.onPaths(
+          source.toString,
+          target.toString,
+          GetLastError()
+        )
+    }
 
   def copy(source: Path, target: Path, options: Array[CopyOption]): Path = {
     if (isForeign(source) || isForeign(target)) {
@@ -573,42 +621,37 @@ object Files {
       if (isWindows) classOf[DosFileAttributes]
       else classOf[PosixFileAttributes]
 
-    val attrs = Files.readAttributes(source, attrsCls, linkOpts)
-    val targetExists = exists(target, linkOpts)
-    if (targetExists && !options.contains(REPLACE_EXISTING))
-      throw new FileAlreadyExistsException(target.toString)
+    val sourceOpts =
+      if (options.contains(LinkOption.NOFOLLOW_LINKS)) linkOpts
+      else Array.empty[LinkOption]
 
-    if (attrs.isSymbolicLink() &&
-        options.contains(LinkOption.NOFOLLOW_LINKS)) {
-      if (targetExists) Files.delete(target)
+    val attrs = Files.readAttributes(source, attrsCls, sourceOpts)
+    if (exists(target, linkOpts)) {
+      val sourceKey = attrs.fileKey()
+      if (sourceKey != null && sourceKey == fileKey(target, linkOpts))
+        return target
+      if (!options.contains(REPLACE_EXISTING))
+        throw new FileAlreadyExistsException(target.toString)
+      val isFile = !attrs.isDirectory() && !attrs.isSymbolicLink()
+      if (isFile && !isReadable(source))
+        throw new AccessDeniedException(source.toString)
+      // Like the JVM, also when it is a link the source goes through
+      Files.delete(target)
+    }
+
+    if (attrs.isSymbolicLink()) {
       createSymbolicLink(target, readSymbolicLink(source), Array.empty)
-    } else if (isDirectory(source, Array.empty)) {
-      /* createDirectory rejects every existing path. Copying a directory
-       * over an empty one succeeds, and over a non-empty one throws
-       * DirectoryNotEmptyException.
-       */
-      if (targetExists && isDirectory(target, linkOpts)) {
-        val children = list(target)
-        val nonEmpty =
-          try children.iterator().hasNext()
-          finally children.close()
-        if (nonEmpty)
-          throw new DirectoryNotEmptyException(target.toString)
-      } else createDirectory(target, Array.empty)
+    } else if (attrs.isDirectory()) {
+      createDirectory(target, Array.empty)
     } else if (!isWindows) {
       // Scala Native Issue #4382
       // Devos, ensure preconditions described at top of method endure.
       unixCopyFile(
         source,
         target,
-        options,
         attrs.asInstanceOf[PosixFileAttributes].permissions()
-      )
-    } else { // Windows
-      val in = newInputStream(source, Array.empty)
-      try copy(in, target, options.filter(_ == REPLACE_EXISTING))
-      finally in.close()
-    }
+      )(_ => ())
+    } else windowsCopyFile(source, target)
 
     /* Bug Alert! The following block appears to not copy Access Control Lists.
      * See Scala Native Issue #4381.
@@ -629,9 +672,11 @@ object Files {
           newAttrView.setPermissions(attrs.permissions())
         case (attrs: DosFileAttributes, newAttrView: DosFileAttributeView) =>
           newAttrView.setArchive(attrs.isArchive())
-          newAttrView.setHidden(attrs.isHidden())
-          newAttrView.setReadOnly(attrs.isReadOnly())
-          newAttrView.setSystem(attrs.isSystem())
+          if (!attrs.isRegularFile()) { // else kept by windowsCopyFile
+            newAttrView.setHidden(attrs.isHidden())
+            newAttrView.setReadOnly(attrs.isReadOnly())
+            newAttrView.setSystem(attrs.isSystem())
+          }
         case _ => ??? // ignore
       }
       newAttrView.setTimes(
@@ -643,29 +688,51 @@ object Files {
     target
   }
 
-  def createDirectories(dir: Path, attrs: Array[FileAttribute[_]]): Path =
-    if (exists(dir, Array.empty) && !isDirectory(dir, Array.empty))
-      throw new FileAlreadyExistsException(dir.toString)
-    else if (exists(dir, Array.empty)) dir
-    else {
-      val parent = dir.getParent()
-      if (parent != null) {
-        try
-          createDirectories(parent, attrs): Unit
-        catch {
-          case _: FileAlreadyExistsException
-              if isDirectory(parent, Array.empty) =>
-            ()
-        }
-      }
-      try
-        createDirectory(dir, attrs): Unit
+  def createDirectories(dir: Path, attrs: Array[FileAttribute[_]]): Path = {
+    def create(path: Path): Unit =
+      try createDirectory(path, attrs): Unit
       catch {
-        case _: FileAlreadyExistsException if isDirectory(dir, Array.empty) =>
+        case _: FileAlreadyExistsException if isDirectory(path, Array.empty) =>
           ()
       }
-      dir
+
+    if (!isForeign(dir)) {
+      // An existing directory does not excuse unsupported attributes
+      creationMode(attrs, default = 0): Unit
+      if (isDirectory(dir, Array.empty)) return dir
     }
+
+    // Asked first: the parents may be inaccessible or not exist
+    try {
+      create(dir)
+      return dir
+    } catch {
+      case ex: FileAlreadyExistsException => throw ex
+      case _: IOException                 => ()
+    }
+
+    def isMissing(path: Path): Boolean =
+      try {
+        providerOf(path).checkAccess(path, Array.empty)
+        false
+      } catch { case _: NoSuchFileException => true }
+
+    val target = dir.toAbsolutePath()
+    var parent = target.getParent()
+    while (parent != null && isMissing(parent)) parent = parent.getParent()
+    if (parent == null)
+      throw new FileSystemException(
+        dir.toString,
+        null,
+        "Unable to determine if root directory exists"
+      )
+    val names = parent.relativize(target).iterator()
+    while (names.hasNext()) {
+      parent = parent.resolve(names.next())
+      create(parent)
+    }
+    dir
+  }
 
   def createDirectory(dir: Path, attrs: Array[FileAttribute[_]]): Path = {
     if (isForeign(dir)) {
@@ -722,8 +789,13 @@ object Files {
     }
 
     val mode = creationMode(attrs, default = 0x1b6) // 0666
-    if (!FileHelpers.createNewFileExclusive(path.toString, mode))
+    if (!FileHelpers.createNewFileExclusive(path.toString, mode)) {
+      if (isWindows) Zone.acquire { implicit z =>
+        if (isDirectoryEntry(toWindowsPath(path.toString)))
+          throw new AccessDeniedException(path.toString)
+      }
       throw new FileAlreadyExistsException(path.toString)
+    }
     path
   }
 
@@ -961,13 +1033,17 @@ object Files {
   ): Path =
     createTempFile(null: File, prefix, suffix, attrs)
 
+  // Also true for junctions and symbolic links to directories
+  private def isDirectoryEntry(winPath: CWString): Boolean = {
+    val attrs = FileApi.GetFileAttributesW(winPath)
+    attrs != FileApiExt.INVALID_FILE_ATTRIBUTES &&
+      (attrs & FileApiExt.FILE_ATTRIBUTE_DIRECTORY) != 0.toUInt
+  }
+
   private def windowsDeletePath(path: Path): Unit = Zone.acquire { implicit z =>
     val winPath = toWindowsPath(path.toAbsolutePath().toString)
-    val attrs = FileApi.GetFileAttributesW(winPath)
-    val isDir = attrs != FileApiExt.INVALID_FILE_ATTRIBUTES &&
-      (attrs & FileApiExt.FILE_ATTRIBUTE_DIRECTORY) != 0.toUInt
     val deleted =
-      if (isDir) FileApi.RemoveDirectoryW(winPath)
+      if (isDirectoryEntry(winPath)) FileApi.RemoveDirectoryW(winPath)
       else FileApi.DeleteFileW(winPath)
     if (!deleted) throw WindowsException.onPath(path.toString)
   }
@@ -1006,7 +1082,12 @@ object Files {
     def fileExists = path.toFile().exists()
     def noFollowLinks = options.contains(LinkOption.NOFOLLOW_LINKS)
 
-    fileExists || (noFollowLinks && isSymbolicLink(path))
+    // A dangling junction exists too, but is not a symbolic link
+    def linkExists =
+      if (isWindows) foreignExists(path, options)
+      else isSymbolicLink(path)
+
+    fileExists || (noFollowLinks && linkExists)
   }
 
   def find(
@@ -1030,31 +1111,46 @@ object Files {
       attribute: String,
       options: Array[LinkOption]
   ): Object = {
-    val sepIndex = attribute.indexOf(":")
-    val (viewName, attrName) =
-      if (sepIndex == -1) ("basic", attribute)
-      else
-        (
-          attribute.substring(0, sepIndex),
-          attribute.substring(sepIndex + 1, attribute.length)
-        )
+    val attrName = splitAttribute(attribute)._2
     if (attrName == "*" || attrName.indexOf(',') >= 0)
       throw new IllegalArgumentException(
         s"'$attribute' does not name a single attribute"
       )
-    // The provider knows its own views, e.g. "zip"
-    if (isForeign(path))
-      return providerOf(path)
-        .readAttributes(path, attribute, options)
-        .get(attrName)
-    val viewClass = {
-      if (!viewNamesToClasses.containsKey(viewName))
-        throw new UnsupportedOperationException()
-      viewNamesToClasses.get(viewName)
+    readAttributes(path, attribute, options).get(attrName)
+  }
+
+  private def splitAttribute(attribute: String): (String, String) = {
+    val sepIndex = attribute.indexOf(':')
+    if (sepIndex == -1) ("basic", attribute)
+    else (attribute.substring(0, sepIndex), attribute.substring(sepIndex + 1))
+  }
+
+  // One class can implement several views
+  private def belongsToView(viewName: String, name: String): Boolean =
+    viewName match {
+      case "basic" => basicAttributeNames.contains(name)
+      case "owner" => name == "owner"
+      case _       => true
     }
 
-    val view = getFileAttributeView(path, viewClass, options)
-    view.getAttribute(attrName)
+  private def viewByName(
+      path: Path,
+      name: String,
+      options: Array[LinkOption]
+  ): FileAttributeView = {
+    if (!viewNamesToClasses.containsKey(name))
+      throw new UnsupportedOperationException(s"View '$name' not available")
+    requireView(path, viewNamesToClasses.get(name), options)
+  }
+
+  private def requireView[V <: FileAttributeView](
+      path: Path,
+      tpe: Class[V],
+      options: Array[LinkOption]
+  ): V = {
+    val view = getFileAttributeView(path, tpe, options)
+    if (view == null) throw new UnsupportedOperationException()
+    view
   }
 
   def getFileAttributeView[V <: FileAttributeView](
@@ -1076,10 +1172,7 @@ object Files {
   }
 
   def getOwner(path: Path, options: Array[LinkOption]): UserPrincipal = {
-    val view =
-      getFileAttributeView(path, classOf[FileOwnerAttributeView], options)
-    if (view == null) throw new UnsupportedOperationException()
-    view.getOwner()
+    requireView(path, classOf[FileOwnerAttributeView], options).getOwner()
   }
 
   def getPosixFilePermissions(
@@ -1130,7 +1223,7 @@ object Files {
 
   def isExecutable(path: Path): Boolean =
     if (isForeign(path)) foreignAccessible(path, AccessMode.EXECUTE)
-    else path.toFile().canExecute()
+    else path.toFile().isExecutable()
 
   def isHidden(path: Path): Boolean =
     if (isForeign(path)) providerOf(path).isHidden(path)
@@ -1138,7 +1231,7 @@ object Files {
 
   def isReadable(path: Path): Boolean =
     if (isForeign(path)) foreignAccessible(path, AccessMode.READ)
-    else path.toFile().canRead()
+    else path.toFile().isReadable()
 
   def isRegularFile(path: Path, options: Array[LinkOption]): Boolean =
     probeFileType(path, options, ProbeRegular) {
@@ -1150,8 +1243,9 @@ object Files {
 
   def isSameFile(path: Path, path2: Path): Boolean =
     if (isForeign(path)) providerOf(path).isSameFile(path, path2)
+    else if (path == path2) true
     else if (isForeign(path2)) false
-    else path.toFile().getCanonicalPath() == path2.toFile().getCanonicalPath()
+    else sameFileKey(path, path2, Array.empty)
 
   def isSymbolicLink(path: Path): Boolean = {
     val noFollow = Array(LinkOption.NOFOLLOW_LINKS)
@@ -1166,7 +1260,7 @@ object Files {
 
   def isWritable(path: Path): Boolean =
     if (isForeign(path)) foreignAccessible(path, AccessMode.WRITE)
-    else path.toFile().canWrite()
+    else path.toFile().isWritable()
 
   def lines(path: Path): Stream[String] =
     lines(path, StandardCharsets.UTF_8)
@@ -1447,21 +1541,22 @@ object Files {
 
     lazy val replaceExisting = options.contains(REPLACE_EXISTING)
     val atomicMove = options.contains(ATOMIC_MOVE)
+    val noFollow = Array(LinkOption.NOFOLLOW_LINKS)
 
-    if (!exists(source.toAbsolutePath(), Array(LinkOption.NOFOLLOW_LINKS))) {
+    if (!exists(source.toAbsolutePath(), noFollow)) {
       throw new NoSuchFileException(source.toString)
     } else if (atomicMove) {
       /* An atomic move is a single rename(2) / MoveFileEx call, which replaces
        * an existing target. Every other option is ignored, as on the JVM.
        */
       moveImpl(source, target, replaceExisting = true, atomicMove = true)
-    } else if (!exists(
-          target.toAbsolutePath(),
-          Array.empty
-        ) || replaceExisting) {
-      moveImpl(source, target, replaceExisting, atomicMove = false)
     } else {
-      throw new FileAlreadyExistsException(target.toString)
+      val targetExists = exists(target.toAbsolutePath(), noFollow)
+      if (!targetExists || !sameFileKey(source, target, noFollow)) {
+        if (targetExists && !replaceExisting)
+          throw new FileAlreadyExistsException(target.toString)
+        moveImpl(source, target, replaceExisting, atomicMove = false)
+      }
     }
     target
   }
@@ -1480,27 +1575,13 @@ object Files {
        * rename(2) replaces an empty directory, and MoveFileEx is given
        * MOVEFILE_REPLACE_EXISTING below.
        */
-      if (!atomicMove && replaceExisting && target.toFile().isDirectory()) {
-        val mustDeleteTarget =
-          if (isWindows) {
-            // We can not replace directory at all, it must be removed first.
-            true
-          } else {
-            // We can not replace a directory with a file on unix-like.
-            (!source.toFile().isDirectory())
-          }
-
-        if (mustDeleteTarget)
-          Files.delete(target) // will detect & throw if target is not empty.
-      }
-
       if (isWindows) {
         val sourceCString = toWindowsPath(sourceAbs)
         val targetCString = toWindowsPath(targetAbs)
 
-        // stdio.rename on Windows does not replace existing file
-        if (!atomicMove && replaceExisting && target.toFile().isDirectory())
-          Files.delete(target)
+        // We can not replace directory at all, it must be removed first.
+        if (!atomicMove && replaceExisting && isDirectoryEntry(targetCString))
+          Files.delete(target) // will detect & throw if target is not empty.
 
         val flags =
           if (atomicMove)
@@ -1530,24 +1611,145 @@ object Files {
       } else {
         val sourceCString = toCString(sourceAbs)
         val targetCString = toCString(targetAbs)
-        if (stdio.rename(sourceCString, targetCString) != 0) {
-          if (atomicMove && errno == EXDEV)
+
+        def rename(): CInt =
+          if (stdio.rename(sourceCString, targetCString) == 0) 0 else errno
+
+        def fail(err: CInt): Nothing =
+          if (atomicMove && err == EXDEV)
             throw new AtomicMoveNotSupportedException(
               sourceAbs,
               targetAbs,
               "Unable to move file to a different file system"
             )
-          // POSIX rename permits either ENOTEMPTY or EEXIST when the
-          // target is a non-empty directory. glibc returns ENOTEMPTY;
-          // musl returns EEXIST. Normalise EEXIST to ENOTEMPTY so the
-          // JDK-compatible DirectoryNotEmptyException is raised
-          // instead of FileAlreadyExistsException.
-          throw UnixException(
-            target.toString,
-            if (errno == EEXIST) ENOTEMPTY else errno
-          )
+          else
+            // POSIX rename permits either ENOTEMPTY or EEXIST when the
+            // target is a non-empty directory. glibc returns ENOTEMPTY;
+            // musl returns EEXIST. Normalise EEXIST to ENOTEMPTY so the
+            // JDK-compatible DirectoryNotEmptyException is raised
+            // instead of FileAlreadyExistsException.
+            throw UnixException(
+              target.toString,
+              if (err == EEXIST) ENOTEMPTY else err
+            )
+
+        def renameOrCopy(): Unit = {
+          val err = rename()
+          if (err == EXDEV && !atomicMove) moveByCopy(source, target)
+          else if (err != 0) fail(err)
         }
+
+        // rename(2) replaces a directory only with a directory
+        val err = rename()
+        if (err == EXDEV || err == ENOTDIR || err == EISDIR) {
+          if (!atomicMove && replaceExisting &&
+              exists(target, Array(LinkOption.NOFOLLOW_LINKS)))
+            replacing(target)(renameOrCopy())
+          else if (err == EXDEV) renameOrCopy()
+          else fail(err)
+        } else if (err != 0) fail(err)
       }
+    }
+
+  /* Keeps the target under another name until the body, which creates a new
+   * one, succeeds. Restores it after a failure.
+   */
+  private def replacing(target: Path)(body: => Unit): Unit = {
+    if (isDirectory(target, Array(LinkOption.NOFOLLOW_LINKS)))
+      requireEmpty(target)
+    val backup = moveAside(target)
+    try body
+    catch {
+      case ex: Throwable => cleanUpAndThrow(ex)(unixRename(backup, target))
+    }
+    delete(backup)
+  }
+
+  private def moveByCopy(source: Path, target: Path): Unit = {
+    if (isDirectory(source, Array(LinkOption.NOFOLLOW_LINKS))) {
+      // Like rename(2) of a directory to another parent
+      if (!isWritable(source)) throw new AccessDeniedException(source.toString)
+      requireEmpty(source)
+    }
+    unixCopyForMove(source, target)
+    try deleteIfExists(source): Unit
+    catch {
+      case ex: Throwable => cleanUpAndThrow(ex)(delete(target))
+    }
+  }
+
+  // Renames to an unused name in the same directory
+  private def moveAside(path: Path): Path = {
+    val parent = path.toAbsolutePath().getParent()
+    createTempPath(parent.toString, ".", ".tmp") { name =>
+      val aside = Path.of(name, Array.empty)
+      val unused = !exists(aside, Array(LinkOption.NOFOLLOW_LINKS))
+      if (unused) unixRename(path, aside)
+      unused
+    }
+  }
+
+  private def unixRename(from: Path, to: Path): Unit = Zone.acquire {
+    implicit z =>
+      if (stdio.rename(toCString(from.toString), toCString(to.toString)) != 0)
+        throw UnixException(from.toString, errno)
+  }
+
+  // Keeps the owner, all mode bits and the times. Leaves nothing after a failure.
+  private def unixCopyForMove(source: Path, target: Path): Unit =
+    Zone.acquire { implicit z =>
+      import scala.scalanative.posix.sys.statOps.statOps
+
+      val cTarget = toCString(target.toString)
+      val attrs = alloc[stat.stat]()
+      if (stat.lstat(toCString(source.toString), attrs) != 0)
+        throw UnixException(source.toString, errno)
+      val mode = attrs.st_mode
+      val isDir = stat.S_ISDIR(mode) != 0
+
+      def check(result: CInt): Unit =
+        if (result != 0) throw UnixException(target.toString, errno)
+
+      def copyAttributes(fd: CInt): Unit = {
+        // Only a privileged user can keep a foreign owner
+        val ownerKept = unistd.fchown(fd, attrs.st_uid, attrs.st_gid) == 0
+        // 07777, or 01777 without the set-user-ID and set-group-ID bits
+        val modeMask = if (ownerKept) 0xfff.toUInt else 0x3ff.toUInt
+        check(stat.fchmod(fd, mode & modeMask))
+        val times = alloc[time.timespec](2)
+        times(0) = attrs.st_atim
+        times(1) = attrs.st_mtim
+        check(stat.futimens(fd, times))
+      }
+
+      if (stat.S_ISLNK(mode) != 0) {
+        createSymbolicLink(target, readSymbolicLink(source), Array.empty)
+        unistd.lchown(cTarget, attrs.st_uid, attrs.st_gid): Unit
+      } else if (isDir || stat.S_ISFIFO(mode) != 0) {
+        val ownerOnly = 0x1c0.toUInt // 0700
+        check(
+          if (isDir) stat.mkdir(cTarget, ownerOnly)
+          else stat.mkfifo(cTarget, ownerOnly)
+        )
+        try {
+          val fd = fcntl.open(
+            cTarget,
+            fcntl.O_RDONLY | fcntl.O_NOFOLLOW | fcntl.O_NONBLOCK
+          )
+          if (fd == -1) throw UnixException(target.toString, errno)
+          try copyAttributes(fd)
+          finally unistd.close(fd)
+        } catch {
+          case ex: Throwable => cleanUpAndThrow(ex)(delete(target))
+        }
+      } else if (stat.S_ISREG(mode) != 0)
+        unixCopyFile(source, target, Collections.emptySet())(copyAttributes)
+      else
+        throw new FileSystemException(
+          source.toString,
+          target.toString,
+          "devices and sockets can not be moved to another file system"
+        )
     }
 
   def newBufferedReader(path: Path): BufferedReader =
@@ -1758,8 +1960,7 @@ object Files {
         throw new UnsupportedOperationException()
       attributesClassesToViews.get(tpe)
     }
-    val view = getFileAttributeView(path, viewClass, options)
-    view.readAttributes().asInstanceOf[A]
+    requireView(path, viewClass, options).readAttributes().asInstanceOf[A]
   }
 
   def readAttributes(
@@ -1770,28 +1971,22 @@ object Files {
     if (isForeign(path))
       return providerOf(path).readAttributes(path, attributes, options)
 
-    val parts = attributes.split(":")
-    val (viewName, atts) =
-      if (parts.length == 1) ("basic", parts(0))
-      else (parts(0), parts(1))
-
-    if (atts == "*") {
-      val viewClass = {
-        if (!viewNamesToClasses.containsKey(viewName))
-          throw new UnsupportedOperationException()
-        viewNamesToClasses.get(viewName)
+    val (viewName, names) = splitAttribute(attributes)
+    val view = viewByName(path, viewName, options)
+    val map = new HashMap[String, Object]()
+    if (names == "*")
+      view.asMap.forEach { (name, value) =>
+        if (belongsToView(viewName, name)) map.put(name, value)
       }
-      getFileAttributeView(path, viewClass, options).asMap
-    } else {
-      val attrs = atts.split(",")
-      val map = new HashMap[String, Object]()
-      attrs.foreach { att =>
-        val value = getAttribute(path, viewName + ":" + att, options)
-        if (value != null)
-          map.put(att, value)
+    else
+      names.split(",").foreach { name =>
+        val recognized = belongsToView(viewName, name)
+        val value = if (recognized) view.getAttribute(name) else null
+        if (!recognized || (value == null && name != "fileKey"))
+          throw new IllegalArgumentException(s"'$name' not recognized")
+        map.put(name, value)
       }
-      map
-    }
+    map
   }
 
   // Since: Java 11
@@ -1867,20 +2062,10 @@ object Files {
       return path
     }
 
-    val sepIndex = attribute.indexOf(":")
-    val (viewName, attrName) =
-      if (sepIndex == -1) ("basic", attribute)
-      else
-        (
-          attribute.substring(0, sepIndex),
-          attribute.substring(sepIndex + 1, attribute.length)
-        )
-    val viewClass = {
-      if (!viewNamesToClasses.containsKey(viewName))
-        throw new UnsupportedOperationException()
-      viewNamesToClasses.get(viewName)
-    }
-    val view = getFileAttributeView(path, viewClass, options)
+    val (viewName, attrName) = splitAttribute(attribute)
+    val view = viewByName(path, viewName, options)
+    if (!belongsToView(viewName, attrName))
+      throw new IllegalArgumentException(s"'$attribute' not recognized")
     view.setAttribute(attrName, value)
     path
   }
@@ -1893,10 +2078,8 @@ object Files {
   }
 
   def setOwner(path: Path, owner: UserPrincipal): Path = {
-    val view =
-      getFileAttributeView(path, classOf[FileOwnerAttributeView], Array.empty)
-    if (view == null) throw new UnsupportedOperationException()
-    view.setOwner(owner)
+    requireView(path, classOf[FileOwnerAttributeView], Array.empty)
+      .setOwner(owner)
     path
   }
 
@@ -1904,9 +2087,8 @@ object Files {
       path: Path,
       perms: Set[PosixFilePermission]
   ): Path = {
-    val view =
-      getFileAttributeView(path, classOf[PosixFileAttributeView], Array.empty)
-    view.setPermissions(perms)
+    requireView(path, classOf[PosixFileAttributeView], Array.empty)
+      .setPermissions(perms)
     path
   }
 
@@ -2026,6 +2208,20 @@ object Files {
 
     map
   }
+
+  private val basicAttributeNames = Arrays.asList(
+    Array(
+      "lastModifiedTime",
+      "lastAccessTime",
+      "creationTime",
+      "size",
+      "isRegularFile",
+      "isDirectory",
+      "isSymbolicLink",
+      "isOther",
+      "fileKey"
+    )
+  )
 
   private val viewNamesToClasses: Map[String, Class[_ <: FileAttributeView]] = {
     val map = new HashMap[String, Class[_ <: FileAttributeView]]()

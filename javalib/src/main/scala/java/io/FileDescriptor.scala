@@ -87,6 +87,7 @@ object FileDescriptor {
 
   private[io] def openReadOnly(file: File): FileDescriptor =
     Zone.acquire { implicit z =>
+      file.requireValidPath()
       def fail() =
         throw new FileNotFoundException("No such file " + file.getPath())
 

@@ -81,6 +81,10 @@ class FileStoreTest {
         store.supportsFileAttributeView("owner")
       )
     else assertTrue(store.supportsFileAttributeView("owner"))
+    assertEquals(
+      store.supportsFileAttributeView("user"),
+      store.supportsFileAttributeView(classOf[UserDefinedFileAttributeView])
+    )
     assertFalse(store.supportsFileAttributeView("unknown"))
     // The JDK also reports views backed by extended attributes, e.g. dos on Linux.
     if (Platform.executingInScalaNative) {

@@ -1,9 +1,14 @@
 package org.scalanative.testsuite.javalib.util.zip
 
-import java.io.{BufferedOutputStream, FileOutputStream, IOException}
+import java.io.{
+  BufferedOutputStream, ByteArrayInputStream, ByteArrayOutputStream,
+  FileOutputStream, IOException
+}
 import java.nio.file.Files
 import java.util.Arrays
-import java.util.zip.{ZipEntry, ZipFile, ZipOutputStream}
+import java.util.zip.{
+  ZipEntry, ZipException, ZipFile, ZipInputStream, ZipOutputStream
+}
 
 import org.junit.Assert._
 import org.junit.{BeforeClass, Test}
@@ -207,5 +212,36 @@ class ZipOutputStreamTest {
     } finally {
       zf.close()
     }
+  }
+
+  @Test def zipOutputStreamRejectsDuplicateEntryNames(): Unit = {
+    val names = Array.tabulate(2000)(i => s"dir${i % 64}/file$i.txt")
+    val bytes = new ByteArrayOutputStream()
+    val zipOut = new ZipOutputStream(bytes)
+    try {
+      for (name <- names) {
+        zipOut.putNextEntry(new ZipEntry(name))
+        zipOut.write(name.getBytes("UTF-8"))
+        zipOut.closeEntry()
+      }
+      for (name <- Seq(names(0), names(1000), names(1999)))
+        assertThrows(
+          classOf[ZipException],
+          zipOut.putNextEntry(new ZipEntry(name))
+        )
+      zipOut.putNextEntry(new ZipEntry("dir0/file0.txt/"))
+      zipOut.closeEntry()
+    } finally zipOut.close()
+
+    val zipIn = new ZipInputStream(new ByteArrayInputStream(bytes.toByteArray))
+    try {
+      for (name <- names) {
+        val entry = zipIn.getNextEntry()
+        assertEquals(name, entry.getName())
+        assertEquals(name, new String(zipIn.readAllBytes(), "UTF-8"))
+      }
+      assertEquals("dir0/file0.txt/", zipIn.getNextEntry().getName())
+      assertNull(zipIn.getNextEntry())
+    } finally zipIn.close()
   }
 }

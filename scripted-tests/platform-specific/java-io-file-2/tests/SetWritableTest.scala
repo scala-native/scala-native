@@ -22,17 +22,17 @@ object SetWritableTest {
       willBeSetWritableFile.canRead(),
       "!willBeSetWritableFile.canRead()"
     )(onUnix = false, onWindows = true)
-    assertOsSpecific(
-      willBeSetWritableFile.canWrite(),
-      "willBeSetWritableFile.canWrite()"
-    )(onUnix = true, onWindows = false)
+    assert(willBeSetWritableFile.canWrite())
 
     assert(willBeSetWritableFile.setWritable(false))
     assertOsSpecific(
       willBeSetWritableFile.canExecute(),
       "!willBeSetWritableFile.canExecute()"
     )(onUnix = false, onWindows = true)
-    assert(!willBeSetWritableFile.canRead())
+    assertOsSpecific(
+      willBeSetWritableFile.canRead(),
+      "!willBeSetWritableFile.canRead()"
+    )(onUnix = false, onWindows = true)
     assert(!willBeSetWritableFile.canWrite())
 
     assert(willBeSetWritableDirectory.exists())
@@ -49,7 +49,10 @@ object SetWritableTest {
       "!willBeSetWritableDirectory.canWrite()"
     )(onUnix = false, onWindows = true)
 
-    assert(willBeSetWritableDirectory.setWritable(true))
+    assertOsSpecific(
+      willBeSetWritableDirectory.setWritable(true),
+      "willBeSetWritableDirectory.setWritable(true)"
+    )(onUnix = true, onWindows = false)
     assertOsSpecific(
       willBeSetWritableDirectory.canExecute(),
       "!willBeSetWritableDirectory.canExecute()"
@@ -60,13 +63,22 @@ object SetWritableTest {
     )(onUnix = false, onWindows = true)
     assert(willBeSetWritableDirectory.canWrite())
 
-    assert(willBeSetWritableDirectory.setWritable(false))
+    assertOsSpecific(
+      willBeSetWritableDirectory.setWritable(false),
+      "willBeSetWritableDirectory.setWritable(false)"
+    )(onUnix = true, onWindows = false)
     assertOsSpecific(
       willBeSetWritableDirectory.canExecute(),
       "!willBeSetWritableDirectory.canExecute()"
     )(onUnix = false, onWindows = true)
-    assert(!willBeSetWritableDirectory.canRead())
-    assert(!willBeSetWritableDirectory.canWrite())
+    assertOsSpecific(
+      willBeSetWritableDirectory.canRead(),
+      "!willBeSetWritableDirectory.canRead()"
+    )(onUnix = false, onWindows = true)
+    assertOsSpecific(
+      willBeSetWritableDirectory.canWrite(),
+      "!willBeSetWritableDirectory.canWrite()"
+    )(onUnix = false, onWindows = true)
 
     assert(!nonexistentFile.exists)
     assert(!nonexistentFile.setWritable(true))

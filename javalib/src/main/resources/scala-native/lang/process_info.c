@@ -186,12 +186,44 @@ sn_process_stat *scalanative_process_list(int *count) {
     size_t n = size / sizeof(sn_kinfo);
     sn_process_stat *res = (sn_process_stat *)malloc((n + 1) * sizeof(*res));
     int found = 0;
-    for (size_t i = 0; res != NULL && i < n; i++)
+    for (size_t i = 0; res != NULL && i < n; i++) {
+#if defined(__NetBSD__)
+        // The kernel does not clear its record between processes: one in exec
+        // is listed with the start time of the previous one. Read it alone.
+        if (i > 0 && kp[i].p_ustart_sec == kp[i - 1].p_ustart_sec &&
+            kp[i].p_ustart_usec == kp[i - 1].p_ustart_usec) {
+            if (scalanative_process_stat(kp[i].p_pid, &res[found], 0) == 0)
+                found++;
+            continue;
+        }
+#endif
         if (fill_kinfo(&kp[i], &res[found], 0) == 0)
             found++;
+    }
     free(kp);
     *count = found;
     return res;
+}
+
+/* NetBSD loses signals sent to a process in exec, even SIGKILL: wait for it to
+ * finish. Such a process is reported without accounting data. One without
+ * P_EXEC might be about to exec, or never do it, so it gets less time. */
+void scalanative_process_await_exec(int pid) {
+#if defined(__NetBSD__)
+    for (int i = 0; i < 100; i++) {
+        int mib[6];
+        sn_kinfo kp;
+        size_t size = sizeof(kp);
+        if (sysctl(mib, kinfo_mib(mib, pid), &kp, &size, NULL, 0) != 0 ||
+            size < sizeof(kp) ||
+            (kp.p_realstat != SACTIVE && kp.p_realstat != SSTOP) ||
+            (kp.p_uvalid && ((kp.p_flag & P_EXEC) || i >= 3)))
+            return;
+        usleep(1000); // takes up to 20 ms, two clock ticks
+    }
+#else
+    (void)pid;
+#endif
 }
 
 /* Path of the executable, NUL-terminated. */

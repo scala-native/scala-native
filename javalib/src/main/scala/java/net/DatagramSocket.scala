@@ -4,6 +4,8 @@ import java.io.Closeable
 import java.nio.channels.DatagramChannel
 import java.{util => ju}
 
+import scala.scalanative.runtime.Platform
+
 class DatagramSocket protected (
     private[net] var impl: DatagramSocketImpl,
     private[net] var localPort: Int,
@@ -132,12 +134,12 @@ class DatagramSocket protected (
     // Do we need to filter some packets?
     val avail = impl.dataAvailable()
     if (avail == -1) {
-      throw new SocketException();
+      throw new SocketException()
     }
-    explicitFilter = avail > 0;
-    if (explicitFilter) {
-      bytesLeftToFilter = getReceiveBufferSize();
-    }
+
+    explicitFilter = avail > 0
+    if (explicitFilter)
+      bytesLeftToFilter = getOsReceiveBufferSize()
   }
 
   def connect(address: SocketAddress): Unit = {
@@ -269,6 +271,7 @@ class DatagramSocket protected (
   }
 
   def setSendBufferSize(size: Int): Unit = {
+    SocketHelpers.checkBufferSize(size)
     checkClosedAndCreate()
     impl.setOption(SocketOptions.SO_SNDBUF, Integer.valueOf(size))
   }
@@ -279,6 +282,7 @@ class DatagramSocket protected (
   }
 
   def setReceiveBufferSize(size: Int): Unit = {
+    SocketHelpers.checkBufferSize(size)
     checkClosedAndCreate()
     impl.setOption(SocketOptions.SO_RCVBUF, Integer.valueOf(size))
   }
@@ -286,6 +290,17 @@ class DatagramSocket protected (
   def getReceiveBufferSize(): Int = {
     checkClosedAndCreate()
     impl.getOption(SocketOptions.SO_RCVBUF).asInstanceOf[Int]
+  }
+
+  private def getOsReceiveBufferSize(): Int = {
+    checkClosedAndCreate()
+
+    val reportedSize =
+      impl.getOption(SocketOptions.SO_RCVBUF).asInstanceOf[Int]
+
+    // compensate for strange but documented Linux doubling behavior.
+    if (!Platform.isLinux()) reportedSize
+    else reportedSize * 2
   }
 
   def setReuseAddress(on: Boolean): Unit = {

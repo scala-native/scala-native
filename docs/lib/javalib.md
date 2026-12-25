@@ -233,6 +233,128 @@ network is first used.
 
         System.setProperty("java.net.preferIPv6Addresses", "true")
 
+(zip_file_system)=
+## Zip file system (`jar:` URIs)
+
+The Java standard library has a file system provider which presents the
+contents of a zip or jar archive as a file system: the provider of the
+`jar` URI scheme. Scala Native's javalib includes one,
+`scala.scalanative.nio.fs.zip.ZipFileSystemProvider`. Like any other
+service provider (see [below](service_providers)) it is linked only when
+enabled in the configuration. It reads and writes entries with
+`java.util.zip`, so a program which enables it links zlib (`libz`):
+
+``` scala
+nativeConfig ~= { _.withServiceProviders(
+  Map(
+    "java.nio.file.spi.FileSystemProvider" -> Seq(
+      "scala.scalanative.nio.fs.zip.ZipFileSystemProvider")
+  )
+)}
+```
+
+Archives are then opened with the usual API:
+
+``` scala
+import java.net.URI
+import java.nio.file.{FileSystems, Files, Paths}
+
+val jar = Paths.get("lib/foo.jar")
+val fs = FileSystems.newFileSystem(jar, null: ClassLoader)
+try {
+  val paths = Files.walk(fs.getPath("/"))
+  try paths.forEach(println)
+  finally paths.close()
+} finally fs.close()
+
+// Or by URI: the file system can then be found again by its URI
+val uri = URI.create("jar:" + jar.toUri())
+val byUri = FileSystems.newFileSystem(uri, new java.util.HashMap[String, Any]())
+try {
+  val manifest = Paths.get(URI.create(uri.toString + "!/META-INF/MANIFEST.MF"))
+  println(Files.readString(manifest))
+} finally byUri.close()
+```
+
+Supported:
+
+-   Archives with a comment, with data before the first entry
+    (self-extracting archives, offsets relative to the archive or to the
+    file) and ZIP64 archives (more than 65,535 entries, sizes and offsets
+    above 4 GiB).
+-   Entries stored or compressed with deflate; their CRC is checked when
+    an entry is read to its end, through a stream or through a channel
+    which reads it in order from its start. Entries written with a data
+    descriptor.
+-   Entry names in UTF-8, with or without the language encoding flag.
+    Archives with names which are not valid UTF-8, or with `.` or `..` name
+    elements, are refused with a `ZipException`.
+-   Paths, directory streams, `Files.walk`/`find`/`walkFileTree`, path
+    matchers (`glob:` and `regex:`, case sensitive), the `basic` and `zip`
+    attribute views (`size`, times, `compressedSize`, `crc`, `method`,
+    `permissions` of entries made on Unix), a `FileStore` of type `zipfs`.
+    The modification time comes from the extended timestamp extra field
+    when present, else from the MS-DOS time in the default time zone.
+-   The `accessMode` property (`readOnly` or `readWrite`), as documented
+    for JDK 25.
+
+Writing archives:
+
+-   The `create` property (`"true"` or `true`) creates a missing archive.
+    New entries are compressed with deflate, unless `noCompression` is true
+    or `compressionMethod` is `STORED`.
+-   Output streams, writable byte channels (`WRITE`, `APPEND`, `CREATE`,
+    `CREATE_NEW`, `TRUNCATE_EXISTING`), `createFile`, `createDirectory`,
+    `createDirectories`, `delete`, `copy` and `move` (inside an archive,
+    between archives and with the default file system), setting times and
+    `zip:permissions`. An entry written through a stream or a channel
+    appears when the stream or the channel is closed; closing the file
+    system closes the streams and channels still open, and the entries they
+    were writing are not written. Of two streams or channels writing one
+    entry, the one closed last wins. A directory which is not empty can not
+    be moved or replaced.
+-   A copy or a move which fails leaves no entry and no file of what it
+    had read, and a move whose source can not be deleted (a read-only
+    archive, a directory with entries) fails before its target changes. A
+    move between two archives, or between an archive and a file, is
+    complete only once the archives are closed: close the one moved to
+    first, since a failure to write it does not bring back the source. A
+    move between two archives whose source is written again while it is
+    moved keeps that source and fails with a `FileSystemException`.
+-   Changes are written when the file system is closed: the archive is
+    written anew to a temporary file next to it, which then replaces it, so
+    a failure while writing it leaves the old archive as it was. `close`
+    can still throw after the replacement, when it fails to delete the
+    temporary files of entries: the new archive is then in place. An
+    archive without changes is not written. Entries which were not changed
+    keep their data, names, times and extra fields, entries of a repeated
+    name included; data before the archive and the archive's comment are
+    kept, ZIP64 records are written where needed, and on Unix the archive
+    keeps its file permissions, and its owner and group where the process
+    may set them (else it gets those of a new temporary file, readable by
+    its owner only); access control lists are not copied. An archive opened
+    through a symbolic link is written where the link points. Only one
+    file system should have an archive open for writing: what another one,
+    or another program, writes to the file meanwhile is replaced.
+
+The file system is read only (`ReadOnlyFileSystemException`) when the
+archive is not writable or the `accessMode` property is `readOnly`.
+
+In a `jar:` URI the archive ends at the first `!/`. The URIs made by
+`Path.toUri` write a `!` of the archive's own path as `%21`, and a URI
+written by hand has to do the same.
+
+As on the JVM, `FileSystems.newFileSystem(path)` refuses a file which is
+not an archive with a `ZipException` only when its name ends with `.zip`
+or `.jar`. Other files and directories are left to the next installed
+provider, and `ProviderNotFoundException` is thrown when none takes them.
+
+Not supported: encrypted entries, compression methods other than stored
+and deflated, the `releaseVersion` (multi-release jar) and
+`enablePosixFileAttributes` properties, the `encoding` property (names are
+UTF-8), `newFileChannel` on entries, `WatchService`, archives inside
+archives.
+
 (service_providers)=
 ## Support for discovering service providers
 
@@ -256,6 +378,14 @@ To use the custom implementation, the project's
 contain a file called `java.nio.file.spi.FileSystemProvider`.
 
 That file contains the line: `my.lib.MyCustomFileSystem`
+
+The toolchain also reads such files in subdirectories of
+`META-INF/services/`, for example
+`META-INF/services/scala-native/java.nio.file.spi.FileSystemProvider`,
+while a JVM reads only the files directly in `META-INF/services/`. A
+library built for both the JVM and Scala Native can put its Scala
+Native specific providers there, so that a JVM never tries to load
+them. The javalib does so for its zip file system provider.
 
 ### Step 2: Configure Scala Native
 

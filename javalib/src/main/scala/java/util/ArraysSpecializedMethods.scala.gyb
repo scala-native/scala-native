@@ -139,7 +139,11 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
   ): ${A} = {
     checkArrayLength(newLength)
     val copyLength = Math.min(newLength, original.length)
+%   if kind == 'reference':
+    val ret = allocLike(original, newLength)
+%   else:
     val ret = new ${A}(newLength)
+%   end
     System.arraycopy(original, 0, ret, 0, copyLength)
     ret
   }
@@ -154,7 +158,11 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
       throw new IllegalArgumentException("" + start + " > " + end)
     val retLength = end - start
     val copyLength = Math.min(retLength, original.length - start)
+%   if kind == 'reference':
+    val ret = allocLike(original, retLength)
+%   else:
     val ret = new ${A}(retLength)
+%   end
     System.arraycopy(original, start, ret, 0, copyLength)
     ret
   }

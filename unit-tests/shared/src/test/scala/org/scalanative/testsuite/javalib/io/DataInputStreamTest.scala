@@ -22,6 +22,25 @@ trait DataInputStreamTest {
   private def newStream(data: Int*) =
     new DataInputStream(inFromBytes(data.map(_.toByte)))
 
+  @Test def readPrimitivesFromShortReads(): Unit = {
+    val bytes = new ByteArrayOutputStream()
+    val out = new DataOutputStream(bytes)
+    out.writeInt(0x01020304)
+    out.writeLong(0x05060708090a0b0cL)
+    out.writeChar('\u20ac')
+    out.writeDouble(1.5)
+    val oneByteAtATime = new ByteArrayInputStream(bytes.toByteArray) {
+      override def read(b: Array[Byte], off: Int, len: Int): Int =
+        super.read(b, off, math.min(len, 1))
+    }
+    val in = new DataInputStream(oneByteAtATime)
+    assertEquals(0x01020304, in.readInt())
+    assertEquals(0x05060708090a0b0cL, in.readLong())
+    assertEquals('\u20ac', in.readChar())
+    assertEquals(1.5, in.readDouble(), 0.0)
+    assertThrows(classOf[EOFException], in.readShort())
+  }
+
   @Test def readBoolean(): Unit = {
     val data = Seq(0x00, 0x01, 0xf1, 0x00, 0x01)
     val stream = newStream(data: _*)
@@ -285,6 +304,52 @@ trait DataInputStreamTest {
     assertEquals(length, result.length)
     assertTrue(result.forall(_ == 'a'))
     assertEquals(-1, stream.read())
+  }
+
+  @Test def readUTFRoundTrip(): Unit = {
+    val strings = Seq(
+      "",
+      "a",
+      "\u0000",
+      "\uffff\u0800\u07ff\u0080\u007f",
+      "x" * 65535,
+      "ż" * 32767,
+      "\u20ac" * 21845,
+      ("abcż\u0000\ud83d\udca9" * 4000).take(9000)
+    )
+    val bytes = new ByteArrayOutputStream()
+    val out = new DataOutputStream(bytes)
+    strings.foreach(out.writeUTF(_))
+    out.writeByte(42)
+
+    val in = new DataInputStream(new ByteArrayInputStream(bytes.toByteArray))
+    strings.foreach(s => assertEquals(s, in.readUTF()))
+    assertEquals(42, in.read())
+    assertEquals(-1, in.read())
+  }
+
+  @Test def readUTFTruncated(): Unit = {
+    val truncated =
+      Seq(Seq(0x00), Seq(0x00, 0x03, 0x61), Seq(0x00, 0x03, 0xe6, 0x84))
+    for (bytes <- truncated)
+      assertThrows(classOf[EOFException], newStream(bytes: _*).readUTF())
+  }
+
+  @Test def readUTFMalformedConsumesEncodedString(): Unit = {
+    val malformed = Seq(
+      Seq(0x00, 0x01, 0x80), // continuation byte first
+      Seq(0x00, 0x01, 0xc3), // 2-byte char cut by the length
+      Seq(0x00, 0x02, 0xe6, 0x84), // 3-byte char cut by the length
+      Seq(0x00, 0x02, 0xc3, 0x41), // bad 2nd byte
+      Seq(0x00, 0x03, 0xe6, 0x41, 0x9b), // bad 2nd of 3 bytes
+      Seq(0x00, 0x03, 0xe6, 0x84, 0x41), // bad 3rd of 3 bytes
+      Seq(0x00, 0x04, 0x61, 0xf0, 0x9f, 0x92) // 4-byte UTF-8 start
+    )
+    for (bytes <- malformed) {
+      val stream = newStream(bytes :+ 0x2a: _*)
+      assertThrows(classOf[UTFDataFormatException], stream.readUTF())
+      assertEquals(bytes.toString, 0x2a, stream.read())
+    }
   }
 
   @deprecated @Test def readLine(): Unit = {

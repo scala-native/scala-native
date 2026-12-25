@@ -1,6 +1,6 @@
 package org.scalanative.testsuite.javalib.nio.file
 
-import java.io.{File, IOException}
+import java.io.{File, FilterOutputStream, IOException, OutputStream}
 import java.net.URI
 import java.nio.channels.SeekableByteChannel
 import java.nio.file._
@@ -21,6 +21,18 @@ final class ForwardingFileSystemProvider(base: Path)
 
   @volatile var accessDenied: Path = null
   @volatile var failListingAfterFirstEntry: Path = null
+
+  /** Thrown when an output stream or a directory stream has been closed. */
+  @volatile var closeFailure: IOException = null
+  @volatile var openDirectories = 0
+
+  /** Thrown for every directory to create, whether it exists or not. */
+  @volatile var creationFailure: Exception = null
+
+  /** Calls made by `Files.createDirectories`, oldest first. */
+  @volatile var calls: List[String] = Nil
+  private def record(call: String, path: Path): Unit =
+    calls = calls :+ s"$call $path"
 
   def getScheme(): String = "forwarding"
 
@@ -49,6 +61,17 @@ final class ForwardingFileSystemProvider(base: Path)
     Files.newByteChannel(unwrap(path), options, attrs: _*)
   }
 
+  override def newOutputStream(
+      path: Path,
+      options: OpenOption*
+  ): OutputStream =
+    new FilterOutputStream(Files.newOutputStream(unwrap(path), options: _*)) {
+      override def close(): Unit = {
+        out.close()
+        if (closeFailure != null) throw closeFailure
+      }
+    }
+
   def newDirectoryStream(
       dir: Path,
       filter: DirectoryStream.Filter[_ >: Path]
@@ -58,8 +81,15 @@ final class ForwardingFileSystemProvider(base: Path)
       failListingAfterFirstEntry != null &&
         dir.toAbsolutePath() == failListingAfterFirstEntry
     val underlying = Files.newDirectoryStream(unwrap(dir))
+    openDirectories += 1
     new DirectoryStream[Path] {
-      def close(): Unit = underlying.close()
+      private var closed = false
+      def close(): Unit = if (!closed) {
+        closed = true
+        openDirectories -= 1
+        underlying.close()
+        if (closeFailure != null) throw closeFailure
+      }
       def iterator(): JIterator[Path] = new JIterator[Path] {
         private val it = underlying.iterator()
         private var returned = 0
@@ -86,8 +116,11 @@ final class ForwardingFileSystemProvider(base: Path)
     }
   }
 
-  def createDirectory(dir: Path, attrs: FileAttribute[_]*): Unit =
+  def createDirectory(dir: Path, attrs: FileAttribute[_]*): Unit = {
+    record("create", dir)
+    if (creationFailure != null) throw creationFailure
     Files.createDirectory(unwrap(dir), attrs: _*)
+  }
   def delete(path: Path): Unit = Files.delete(unwrap(path))
   def copy(source: Path, target: Path, options: CopyOption*): Unit =
     Files.copy(unwrap(source), unwrap(target), options: _*)
@@ -99,6 +132,7 @@ final class ForwardingFileSystemProvider(base: Path)
   def getFileStore(path: Path): FileStore = Files.getFileStore(unwrap(path))
 
   def checkAccess(path: Path, modes: AccessMode*): Unit = {
+    record("check", path)
     checkDenied(path)
     val p = unwrap(path)
     // checks that the file exists
@@ -123,6 +157,7 @@ final class ForwardingFileSystemProvider(base: Path)
       tpe: Class[A],
       options: LinkOption*
   ): A = {
+    record("read", path)
     checkDenied(path)
     Files.readAttributes(unwrap(path), tpe, options: _*)
   }

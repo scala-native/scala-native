@@ -192,6 +192,14 @@ private[interflow] trait Eval { self: Interflow =>
     def bailOut =
       throw BailOut("can't eval op: " + op.show)
     op match {
+      // Guards of the stack allocations of a callee, which are made in the
+      // entry block instead
+      case nir.Op.Call(_, Interflow.LLVMIntrinsics.StackSave, _)
+          if mergeProcessor.frame.hoistsStackallocs =>
+        nir.Val.Zero(nir.Type.Ptr)
+      case nir.Op.Call(_, Interflow.LLVMIntrinsics.StackRestore, _)
+          if mergeProcessor.frame.hoistsStackallocs =>
+        nir.Val.Unit
       case nir.Op.Call(sig, meth, args) =>
         val emeth = eval(meth)
 
@@ -245,13 +253,25 @@ private[interflow] trait Eval { self: Interflow =>
           }
         }
 
-        emeth match {
+        val result = emeth match {
           case nir.Val.Global(name: nir.Global.Member, _) =>
             intrinsic(sig, name, args).getOrElse {
               nonIntrinsic
             }
           case _ =>
             nonIntrinsic
+        }
+        // The copy has the type of the original array, so the cast after the
+        // call folds
+        (emeth, result) match {
+          case (nir.Val.Global(ArrayCopy(original), _), nir.Val.Local(id, _)) =>
+            knownType(eval(args(original))) match {
+              case ty: nir.Type.Array =>
+                nir.Val.Local(id, ty.copy(nullable = false))
+              case _ => result
+            }
+          case _ =>
+            result
         }
       case op @ nir.Op.Load(ty, ptr, _) =>
         emit(
@@ -271,7 +291,16 @@ private[interflow] trait Eval { self: Interflow =>
       case nir.Op.Insert(aggr, value, indexes) =>
         delay(nir.Op.Insert(eval(aggr), eval(value), indexes))
       case nir.Op.Stackalloc(ty, n) =>
-        emit(nir.Op.Stackalloc(ty, materialize(eval(n))))
+        val op = nir.Op.Stackalloc(ty, materialize(eval(n)))
+        val frame = mergeProcessor.frame
+        if (frame.hoistsStackallocs) {
+          // The slot keeps being zeroed where it was allocated
+          // An id of its own, as a block evaluated again reuses its ids
+          val id = MergeProcessor.newBlockId(blockFresh)
+          val slot = frame.allocateInEntry(id, op)
+          emit(nir.Op.Store(ty, slot, nir.Val.Zero(ty).canonicalize))
+          slot
+        } else emit(op)
       case op @ nir.Op.Bin(bin, ty, l, r) =>
         (eval(l), eval(r)) match {
           case (l, r) if l.isCanonical && r.isCanonical =>
@@ -394,7 +423,12 @@ private[interflow] trait Eval { self: Interflow =>
           case ClassRef(cls) if !sig.isVirtual =>
             cls.resolve(sig).toSeq
           case ScopeRef(scope) =>
-            analysis.targets(scope, sig)
+            val targets = analysis.targets(scope, sig)
+            // Visit the targets of polymorphic calls once, not per call site
+            if (targets.size > 1 &&
+                shallVisitTargets(scope, sig, asEntries = false))
+              targets.foreach(visitRoot)
+            targets
           case _ =>
             bailOut
         }
@@ -405,7 +439,6 @@ private[interflow] trait Eval { self: Interflow =>
         } else if (targets.size == 1) {
           nir.Val.Global(targets.head, nir.Type.Ptr)
         } else {
-          targets.foreach(visitRoot)
           delay(nir.Op.Method(materialize(obj), sig))
         }
       case nir.Op.Dynmethod(obj, dynsig) =>
@@ -432,15 +465,13 @@ private[interflow] trait Eval { self: Interflow =>
         val obj = eval(rawObj)
         def fallback =
           emit(nir.Op.As(ty, materialize(obj)))
-        val objty = obj match {
-          case InstanceRef(ty) =>
-            ty
-          case _ =>
-            obj.ty
-        }
+        val objty = knownType(obj)
         objty match {
           case nir.Type.Null =>
             nir.Val.Null
+          case _ if Sub.isStrictArrayCast(refty, config.compilerConfig) =>
+            if (Sub.isArray(objty, refty.asInstanceOf[nir.Type.Array])) obj
+            else fallback
           case ScopeRef(scope) if Sub.is(scope, refty) =>
             obj
           case _ =>
@@ -463,15 +494,21 @@ private[interflow] trait Eval { self: Interflow =>
           }
         def objNotNull =
           delay(nir.Op.Comp(nir.Comp.Ine, nir.Rt.Object, obj, nir.Val.Null))
-        val objty = obj match {
-          case InstanceRef(ty) =>
-            ty
-          case _ =>
-            obj.ty
-        }
+        val objty = knownType(obj)
         objty match {
           case nir.Type.Null =>
             nir.Val.False
+          case objty: nir.Type.RefKind if Sub.isStrictArrayTest(refty) =>
+            // With lenient casts an array can have a wrong declared type:
+            // trust only allocations and exact types
+            val knownClass =
+              config.compilerConfig.semanticsConfig.strictArrayCasts ||
+                InstanceRef.unapply(obj).isDefined || objty.isExact
+            if (!knownClass ||
+                !Sub.isArray(objty, refty.asInstanceOf[nir.Type.Array]))
+              fallback
+            else if (!objty.isNullable) nir.Val.True
+            else objNotNull
           case And(scoperef: nir.Type.RefKind, ScopeRef(scope)) =>
             if (Sub.is(scope, refty)) {
               if (!scoperef.isNullable) {
@@ -1088,6 +1125,12 @@ private[interflow] trait Eval { self: Interflow =>
         }
     }
   }
+
+  private def knownType(value: nir.Val)(implicit state: State): nir.Type =
+    value match {
+      case InstanceRef(ty) => ty
+      case _               => value.ty
+    }
 
   /** Bitcast of a reference to its supertype does not change the value, but
    *  would lose precise (exact) type information. Not applied to virtual

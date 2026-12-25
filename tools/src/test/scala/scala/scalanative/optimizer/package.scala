@@ -93,6 +93,14 @@ package object optimizer {
     found.maxBy(_.attrs.opt == nir.Attr.DidOpt)
   }
 
+  /** Whether `defn` calls a method named `name`. */
+  def calls(defn: nir.Defn.Define, name: String): Boolean =
+    defn.insts.exists {
+      case nir.Inst.Let(_, nir.Op.Call(_, nir.Val.Global(callee, _), _), _) =>
+        callee.show.contains(s"D${name.length}$name")
+      case _ => false
+    }
+
   /** The values that `defn` returns. */
   def returned(defn: nir.Defn.Define): Seq[nir.Val] =
     defn.insts.collect { case nir.Inst.Ret(v) => v }
