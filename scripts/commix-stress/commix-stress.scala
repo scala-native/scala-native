@@ -91,10 +91,15 @@ def stress(executable: os.Path, scenario: String, runs: Int)(using
 
 @main def commixStress(args: String*): Unit =
   val runs = args.headOption.fold(60)(_.toInt)
-  val executable = os.temp.dir(prefix = "commix-stress-") / "stress"
-  build(executable)
+  val buildDir = os.temp.dir(prefix = "commix-stress-", deleteOnExit = false)
+  val executable = buildDir / "stress"
   val pool = Executors.newFixedThreadPool(Parallel)
   given ExecutionContext = ExecutionContext.fromExecutor(pool)
-  val passed = Seq("sweep", "weak").map(stress(executable, _, runs))
-  pool.shutdown()
+  val passed =
+    try
+      build(executable)
+      Seq("sweep", "weak").map(stress(executable, _, runs))
+    finally
+      pool.shutdown()
+      os.remove.all(buildDir)
   if passed.contains(false) then sys.exit(1)
