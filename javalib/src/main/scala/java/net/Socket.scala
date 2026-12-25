@@ -249,6 +249,7 @@ class Socket protected (
   }
 
   def setReceiveBufferSize(size: Int): Unit = {
+    SocketHelpers.checkBufferSize(size)
     checkClosedAndCreate()
     impl.setOption(SocketOptions.SO_RCVBUF, Integer.valueOf(size))
   }
@@ -259,6 +260,7 @@ class Socket protected (
   }
 
   def setSendBufferSize(size: Int): Unit = {
+    SocketHelpers.checkBufferSize(size)
     checkClosedAndCreate()
     impl.setOption(SocketOptions.SO_SNDBUF, Integer.valueOf(size))
   }
