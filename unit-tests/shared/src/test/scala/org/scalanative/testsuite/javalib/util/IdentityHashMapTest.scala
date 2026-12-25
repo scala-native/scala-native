@@ -982,6 +982,22 @@ class IdentityHashMapTest extends MapTest {
     assertMappings(subClone, mappings)
   }
 
+  @Test def cloneOfClearedMapAllocatesLittle(): Unit = {
+    val count = 10000
+    val m = identityMap(distinctMappings(count): _*)
+    m.clear()
+    val mappings = distinctMappings(10)
+    fill[IdentityHashMap[AnyRef, AnyRef]](m)(mappings: _*)
+
+    var c: AnyRef = null
+    val allocated = allocatedBytes { c = m.clone() }
+    // Less than a byte per mapping that the map once had. The clones of the
+    // JVM have as much capacity as the original.
+    if (!executingInJVM)
+      assertTrue(s"allocated $allocated bytes", allocated < count)
+    assertMappings(c.asInstanceOf[IdentityHashMap[AnyRef, AnyRef]], mappings)
+  }
+
   // Neither adds a mapping, so iterators stay valid
   @Test def putAllOfExistingKeysKeepsIteratorsValid(): Unit = {
     val mappings = distinctMappings(40)

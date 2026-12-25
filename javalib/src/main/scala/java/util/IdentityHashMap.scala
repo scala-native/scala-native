@@ -51,24 +51,18 @@ class IdentityHashMap[K, V](expectedMaxSize: Int)
   override def clone(): AnyRef = {
     val result = super.clone().asInstanceOf[IdentityHashMap[K, V]]
     val oldTable = table
-    val newTable = new Array[Node[K, V]](oldTable.length)
+    // The old table may be much bigger than the mappings need now
+    val newTable = new Array[Node[K, V]](tableSizeFor(contentSize))
     var i = 0
     while (i < oldTable.length) {
       var node = oldTable(i)
-      var head: Node[K, V] = null
-      var tail: Node[K, V] = null
       while (node ne null) {
-        val copy = new Node(node.key, node.value)
-        if (head eq null) head = copy
-        else tail.next = copy
-        tail = copy
+        addToBucket(new Node(node.key, node.value), newTable)
         node = node.next
       }
-      newTable(i) = head
       i += 1
     }
     result.table = newTable
-    result.modCount = 0
     result
   }
 
