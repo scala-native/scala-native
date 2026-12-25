@@ -54,13 +54,18 @@ checkApp := {
     assert(actual == expected, s"PE subsystem $actual, expected $expected")
   }
 
-  val proc = new ProcessBuilder(binary.getAbsolutePath, "7", "hello world")
-    .redirectErrorStream(true)
-    .start()
-  val output = IO.readStream(proc.getInputStream)
-  assert(proc.waitFor(60, TimeUnit.SECONDS), "timed out")
-  println(output)
-  val exitCode = proc.exitValue()
+  val (exitCode, output) = IO.withTemporaryFile("checkApp", ".log") { log =>
+    val proc = new ProcessBuilder(binary.getAbsolutePath, "7", "hello world")
+      .redirectErrorStream(true)
+      .redirectOutput(log)
+      .start()
+    val exited = proc.waitFor(60, TimeUnit.SECONDS)
+    if (!exited) proc.destroyForcibly().waitFor()
+    val output = IO.read(log)
+    println(output)
+    assert(exited, "timed out")
+    (proc.exitValue(), output)
+  }
   assert(exitCode == 7, s"exit code $exitCode")
   val expectedLines =
     Seq(
