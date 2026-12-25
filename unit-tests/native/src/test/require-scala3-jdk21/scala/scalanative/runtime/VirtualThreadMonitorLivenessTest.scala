@@ -544,10 +544,8 @@ class VirtualThreadMonitorLivenessTest {
 
     def expectFailedCapture(op: => Unit): Unit = {
       try {
-        Continuations.multi.boundary[Unit] {
-          // Single-shot continuation capture across a multi-shot boundary throws before `onSuspend`
-          op
-        }
+        // Single-shot continuation capture across a multi-shot boundary throws before `onSuspend`
+        insideMultiShotBoundary(op)
       } catch {
         case _: IllegalStateException =>
           caughtCount.incrementAndGet()
@@ -700,6 +698,11 @@ private object VirtualThreadMonitorLivenessTest {
       assertNotEquals(before, rejections.get())
     }
   }
+
+  /** Decided when linking: not every platform has `Continuations.multi`. */
+  def insideMultiShotBoundary(body: => Unit): Unit =
+    if (isMultiShotContinuationsSupported)
+      Continuations.multi.boundary[Unit](body)
 
   def platformThread(task: Runnable): Thread = {
     val thread = new Thread(task)
