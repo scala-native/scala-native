@@ -23,19 +23,19 @@ private[codegen] abstract class OsCompat(
   ): Unit
 
   /** See [[CleanupLandingPads]]. */
-  def supportsCleanupLandingPads: Boolean
+  def supportsCleanupLandingPads: Boolean = false
 
   /** A landing pad that binds the unwind header next to the exception. */
   def genCleanupLandingPad(
       unwind: nir.Next.Unwind,
       pos: nir.SourcePosition,
       scopeId: nir.ScopeId
-  ): Unit
+  ): Unit = util.unsupported("cleanup landing pads")
 
   /** `void(ptr exc, ptr header)`: resumes the raise if still owned, else
    *  throws.
    */
-  def cleanupRethrow: ir.GlobalId
+  def cleanupRethrow: ir.GlobalId = util.unsupported("cleanup landing pads")
 
   def genBlockAlloca(block: nir.ControlFlow.Block): Unit
 
@@ -72,6 +72,37 @@ private[codegen] abstract class OsCompat(
     )
     moduleBuilder.place(id)
     id
+  }
+
+  /** Starts a landing pad for any exception, binds what the personality passed
+   *  to `result`.
+   */
+  protected def startLandingPad(
+      excname: nir.Local,
+      cleanup: Boolean,
+      result: ir.LocalId
+  ): Unit = {
+    val rec = codegen.freshLocal(landingPadType)
+    functionBuilder.startBlock(codegen.landingPadOf(excname))
+    if (cleanup)
+      functionBuilder.landingPad(
+        landingPadType,
+        cleanup = true,
+        ir.Values.empty,
+        Array.empty,
+        rec
+      )
+    else {
+      val catchAll = ir.Value.const(moduleBuilder.constants.nullOf(types.ptr))
+      functionBuilder.landingPad(
+        landingPadType,
+        cleanup = false,
+        ir.Values(catchAll),
+        Array(false),
+        rec
+      )
+    }
+    functionBuilder.extractValue(ir.Value.local(rec), Array(0), result)
   }
 
   /** The landing pad catching the C++ exceptions wrapping Scala ones. */

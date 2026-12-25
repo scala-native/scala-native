@@ -145,13 +145,17 @@ private[scalanative] object LLVM {
         if (config.usingCppExceptions)
           Seq("-DSCALANATIVE_USING_CPP_EXCEPTIONS")
         else Nil
+      val windowsLandingPads =
+        if (config.usingWindowsLandingPads)
+          Seq("-DSCALANATIVE_WINDOWS_LANDING_PADS")
+        else Nil
       val allowTargetOverrrides =
         config.compilerConfig.targetTriple.map(_ => s"-Wno-override-module")
       val framePointers =
         if (keepsFramePointers) Seq("-DSCALANATIVE_FRAME_POINTERS")
         else Nil
-      multithreadingEnabled ++ usingCppExceptions ++ allowTargetOverrrides ++
-        framePointers
+      multithreadingEnabled ++ usingCppExceptions ++ windowsLandingPads ++
+        allowTargetOverrrides ++ framePointers
     }
     val debugFlags =
       sourceLevelDebugFlags ++ (if (isIR) steppingFlags else Nil)
