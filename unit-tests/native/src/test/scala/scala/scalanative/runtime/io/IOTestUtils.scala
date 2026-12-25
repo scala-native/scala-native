@@ -131,10 +131,8 @@ object IOTestUtils {
     finally unistd.close(n)
   }
 
-  /** Shuts down both directions of a socket without closing it, so its peer
-   *  sees a hang-up.
-   */
-  def shutdownPeer(fd: Int): Unit = {
+  /** Shuts down both directions of a socket without closing it. */
+  def shutdownBoth(fd: Int): Unit = {
     val both = if (isWindows) 2 /* SD_BOTH */ else socket.SHUT_RDWR
     if (socket.shutdown(fd, both) != 0)
       throw new RuntimeException(s"shutdown failed: ${lastError()}")

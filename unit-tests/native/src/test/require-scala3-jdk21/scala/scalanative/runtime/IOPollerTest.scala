@@ -437,9 +437,10 @@ class IOPollerTest {
     }
 
   @Test def eventUnparksOthersWhenOneUnparkFails(): Unit =
-    // Shutting down the peer hangs up `a`: one event for both waiters.
-    unparkFailureKeepsOtherWaiter(expectWriterReady = true) { (_, b, _) =>
-      shutdownPeer(b)
+    // Hangs up `a` for both waiters. On NetBSD shutting down the peer only makes
+    // `a` readable, so shut down `a` itself; on Windows the peer's reset does it.
+    unparkFailureKeepsOtherWaiter(expectWriterReady = true) { (a, b, _) =>
+      shutdownBoth(if (isWindows) b else a)
     }
 
   @Test def otherWaitersUnparkFailureDoesNotReachParkingThread(): Unit = {
