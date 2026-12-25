@@ -167,24 +167,29 @@ private[runtime] object DWARF {
   private def readAbbrevs(
       end: Long
   )(implicit bf: BinaryFile): mutable.LongMap[Abbrev] = {
+    def readNext(): Int = {
+      val value = read_unsigned_leb128()
+      if (bf.position() > end) damaged("abbreviations past their section")
+      value
+    }
     val abbrevs = mutable.LongMap.empty[Abbrev]
-    var code = read_unsigned_leb128()
-    while (code != 0 && bf.position() < end) {
-      val tag = read_unsigned_leb128()
+    var code = readNext()
+    while (code != 0) {
+      val tag = readNext()
       val children = bf.readByte() == 1
       val attributes = Array.newBuilder[Attribute]
       val forms = Array.newBuilder[Form]
-      var attribute = read_unsigned_leb128()
-      var form = read_unsigned_leb128()
+      var attribute = readNext()
+      var form = readNext()
       while (attribute != 0 || form != 0) {
         attributes += attribute
         forms += form
-        attribute = read_unsigned_leb128()
-        form = read_unsigned_leb128()
+        attribute = readNext()
+        form = readNext()
       }
       abbrevs(code) =
         new Abbrev(tag, children, attributes.result(), forms.result())
-      code = read_unsigned_leb128()
+      code = readNext()
     }
     abbrevs
   }
@@ -365,6 +370,7 @@ private[runtime] object DWARF {
         operands(i) = uint8().toInt
         i += 1
       }
+      if (programStart < bf.position() || programStart > end) return null
       bf.seek(programStart)
 
       var pc = 0L

@@ -87,7 +87,8 @@ class DWARFTest {
   private def describe(
       info: Array[Byte],
       line: Array[Byte],
-      str: Array[Byte] = strings
+      str: Array[Byte] = strings,
+      abbrevsSize: Int = abbrevs.length
   )(addresses: Int*): Seq[String] = {
     val path = Files.createTempFile("dwarf", ".bin")
     val contents = Seq(abbrevs, str, ranges, line, info)
@@ -99,7 +100,7 @@ class DWARFTest {
     val debugInfo = DWARF.parse(
       file,
       DWARF.Sections(
-        abbrev = sections(0),
+        abbrev = sections(0).copy(size = abbrevsSize.toLong),
         str = sections(1),
         ranges = Some(sections(2)),
         line = Some(sections(3)),
@@ -211,6 +212,44 @@ class DWARFTest {
         Seq("inline(null:0)", "method(A.file:7)"),
         describe(info, lines(4)(program), strings.init)(0x5000, 0x1040)
       )
+    }
+  }
+
+  @Test def ignoresAbbreviationsPastTheirSection(): Unit =
+    for (size <- abbrevs.indices)
+      assertEquals(
+        s"size $size",
+        Seq("none"),
+        describe(
+          unit()(method(0x1000)),
+          lines(4)(program),
+          abbrevsSize = size
+        )(0x1000)
+      )
+
+  @Test def ignoresLinesWithWrongHeaderLength(): Unit = {
+    // From the last operand count, which is a copy opcode there, the start of
+    // the file name is an extended opcode that ends between the no-ops
+    val line = lines(4)(
+      u8(3, 9) ++ Array.fill[Byte](60)(6) ++ setAddress(0x1000) ++
+        u8(1, 2, 16) ++ endSequence
+    )
+    val info = unit()(method(0x1000))
+    val headerLength = 6
+    val lastOperandCount = 14
+    Seq(
+      line(headerLength).toInt -> 10,
+      lastOperandCount -> 7,
+      0 -> 7,
+      line.length -> 7,
+      -1 -> 7
+    ).foreach {
+      case (length, expected) =>
+        assertEquals(
+          s"header length $length",
+          Seq(s"method(A.file:$expected)"),
+          describe(info, line.patch(headerLength, u32(length), 4))(0x1000)
+        )
     }
   }
 
