@@ -5,7 +5,6 @@ import java.nio.file.attribute._
 import java.util.WindowsHelperMethods._
 import java.{util => ju}
 
-import scala.scalanative.windows.FileApiExt._
 import scala.scalanative.windows._
 import scalanative.unsafe._
 import scalanative.unsigned._
@@ -50,33 +49,10 @@ class WindowsFileOwnerAttributeView(path: Path, options: Array[LinkOption])
   protected def notRecognized(attr: String): Nothing =
     throw new IllegalArgumentException(s"'${name()}:$attr' not recognized")
 
-  // The named APIs act on a symbolic link itself. Like the JDK, following links
-  // needs access to the attributes of the file.
   private def namedPath()(implicit z: Zone): CWString = {
-    val file = toWindowsPath(path.toString)
-    if (followLinks && isSymbolicLink(file)) {
-      // toRealPath reports a target denying access as missing
-      open(FILE_FLAG_BACKUP_SEMANTICS)(_ => ())
-      toWindowsPath(path.toRealPath(Array.empty).toString)
-    } else file
+    val file = if (followLinks) WindowsLinks.followSymbolicLink(path) else path
+    toWindowsPath(file.toString)
   }
-
-  private def isSymbolicLink(file: CWString)(implicit z: Zone): Boolean = {
-    val attributes = FileApi.GetFileAttributesW(file)
-    if (attributes == INVALID_FILE_ATTRIBUTES)
-      throw WindowsException.onPath(path.toString)
-    (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0.toUInt &&
-      open(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT) {
-        handle =>
-          val res = FileApi.isSymbolicLink(handle)
-          if (res < 0) throw WindowsException.onPath(path.toString)
-          res != 0
-      }
-  }
-
-  private def open[T](flags: DWord)(fn: HandleApi.Handle => T)(implicit
-      z: Zone
-  ): T = withFileOpen(path.toString, access = 0.toUInt, attributes = flags)(fn)
 
   protected def withSecurityInfo[T](
       info: SecurityInformation,
