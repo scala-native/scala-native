@@ -9,6 +9,7 @@
 package org.scalanative.testsuite.javalib.lang
 
 import java.lang._
+import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.{Executors, FutureTask}
 
 import org.junit.Assert._
@@ -45,24 +46,28 @@ class ThreadTest {
     )
   }
 
-  @Test def currentThreadGetStackTrace(): Unit = {
+  @noinline @Test def currentThreadGetStackTrace(): Unit = {
     assumeSupportsStackTraces()
     val trace = Thread.currentThread().getStackTrace()
     assertStartsInThreadTest(trace)
     assertEquals("currentThreadGetStackTrace", trace(1).getMethodName())
   }
 
+  @noinline private def captureStackTrace(
+      trace: AtomicReference[Array[StackTraceElement]]
+  ): Unit = trace.set(Thread.currentThread().getStackTrace())
+
   @Test def getStackTraceOfUnstartedAndTerminatedThread(): Unit = {
     assumeMultithreadingIsEnabled()
-    var own: Array[StackTraceElement] = null
-    val thread = new Thread(() => own = Thread.currentThread().getStackTrace())
+    val own = new AtomicReference[Array[StackTraceElement]]()
+    val thread = new Thread(() => captureStackTrace(own))
     assertEquals(0, thread.getStackTrace().length)
     thread.start()
     thread.join()
     assertEquals(0, thread.getStackTrace().length)
 
     assumeSupportsStackTraces()
-    assertStartsInThreadTest(own)
+    assertStartsInThreadTest(own.get())
   }
 
   @deprecated
