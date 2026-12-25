@@ -191,12 +191,8 @@ static void *unrelated_thread(void *unused) {
     return NULL;
 }
 static void set_priority_of_exited(void *initialize) {
-    host_thread_t host = worker_start(exiting_host, initialize);
-    worker_join(host);
+    worker_join(worker_start(exiting_host, initialize));
     host_thread_t unrelated = worker_start(unrelated_thread, NULL);
-#ifndef _WIN32
-    printf("pthread_t reused: %d\n", pthread_equal(host, unrelated) != 0);
-#endif
     worker_join(unrelated);
     event_reset(&host_exited);
     event_reset(&priority_set);
