@@ -422,8 +422,7 @@ void Sweeper_Sweep(Stats *stats, atomic_uint_fast32_t *cursorDone,
         if (BlockMeta_IsReserved(current) ||
             (reserveFirst != NULL && current >= reserveFirst &&
              current < reserveLimit)) {
-            // skip reserved block
-            assert(reserveFirst != NULL);
+            // skip reserved blocks, the emergency block is one too
             // size = 1, freeCount = 0
             if (BlockMeta_IsReserved(current) && lastFreeBlockStart != NULL) {
                 BlockMeta *freeLimit = current;
@@ -668,11 +667,9 @@ void Sweeper_ClearIsSwept(Heap *heap) {
     BlockMeta *current = (BlockMeta *)heap->blockMetaStart;
     BlockMeta *limit = (BlockMeta *)heap->blockMetaEnd;
     BlockMeta *reserveFirst = (BlockMeta *)blockAllocator.reservedSuperblock;
-    BlockMeta *reserveLimit = reserveFirst + SWEEP_RESERVE_BLOCKS;
-    if (reserveFirst == NULL)
-        return;
     while (current < limit) {
-        if (current < reserveFirst || current >= reserveLimit) {
+        if (reserveFirst == NULL || current < reserveFirst ||
+            current >= reserveFirst + SWEEP_RESERVE_BLOCKS) {
             current->debugFlag = dbg_must_sweep;
         }
         current++;
