@@ -93,7 +93,8 @@ private[interflow] trait NoOpt { self: Interflow =>
         case refty: nir.Type.RefKind =>
           val name = refty.className
           val scope = analysis.infos(name).asInstanceOf[ScopeInfo]
-          scope.targets(sig).foreach(visitEntry)
+          if (shallVisitTargets(scope, sig, asEntries = true))
+            analysis.targets(scope, sig).foreach(visitEntry)
         case _ =>
           ()
       }

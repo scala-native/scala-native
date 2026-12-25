@@ -586,4 +586,48 @@ class LoweringTest extends CodeGenSpec {
         }
       } finally Files.deleteIfExists(output)
   }
+
+  @Test def unistdCloseWrapsGcThreadStateTransition(): Unit = lowered(
+    entry = "Main",
+    sources = Map(
+      "Main.scala" ->
+        """|import scala.scalanative.posix.unistd
+           |
+           |object Main {
+           |  @noinline def closeFd(fd: Int): Int = unistd.close(fd)
+           |  @noinline def posixCloseFd(fd: Int): Int = unistd.posix_close(fd, 0)
+           |  def main(args: Array[String]): Unit =
+           |    println(closeFd(args.length) + posixCloseFd(args.length))
+           |}""".stripMargin
+    ),
+    setupConfig =
+      _.withMultithreading(true).withTargetTriple("x86_64-unknown-linux-gnu")
+  ) { defns =>
+    val unistd = nir.Global.Top("scala.scalanative.posix.unistd$")
+    for ((method, symbol) <- Seq(
+          "closeFd" -> "close",
+          "posixCloseFd" -> "posix_close"
+        )) {
+      val extern = unistd.member(nir.Sig.Extern(symbol))
+      val insts = mainMethod(defns, method, Seq(nir.Type.Int, nir.Type.Int))
+      val sequence = insts.collect {
+        case inst if isCallTo(inst, extern) => symbol
+        case nir.Inst.Let(
+              _,
+              nir.Op.Call(_, Lower.GCSetMutatorThreadState, args),
+              _
+            ) =>
+          args match {
+            case Seq(nir.Val.Int(0)) => "managed"
+            case Seq(nir.Val.Int(1)) => "unmanaged"
+            case _                   => s"unknown state $args"
+          }
+      }
+      assertEquals(
+        s"GC thread state must be unmanaged only while calling $symbol",
+        Seq("unmanaged", symbol, "managed"),
+        sequence
+      )
+    }
+  }
 }

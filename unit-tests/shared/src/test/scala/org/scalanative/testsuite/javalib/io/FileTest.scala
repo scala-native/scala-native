@@ -116,6 +116,28 @@ class FileTest {
     } finally file.delete()
   }
 
+  // Since JDK 25 the empty path is the current directory
+  @Test def attributesOfEmptyPath(): Unit = {
+    val file = new File("")
+    val cwd = new File(".")
+    val isCwd = file.canRead()
+    assertEquals("length", if (isCwd) cwd.length() else 0L, file.length())
+    val lastModified = if (isCwd) cwd.lastModified() else 0L
+    assertEquals("lastModified", lastModified, file.lastModified())
+    assertEquals("setLastModified", isCwd, file.setLastModified(lastModified))
+  }
+
+  @Test def listReturnsNullUnlessDirectory(): Unit = {
+    val file = File.createTempFile("test", ".tmp")
+    try assertNull(file.list())
+    finally file.delete()
+    assertNull(file.list())
+    assertNull(file.listFiles())
+    assertTrue(file.mkdir())
+    try assertEquals(0, file.list().length)
+    finally file.delete()
+  }
+
   @Test def rootRelativePathResolvesAgainstCurrentDrive(): Unit = {
     val userDir = windowsDriveUserDir()
     val drive = userDir.substring(0, 2)

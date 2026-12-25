@@ -271,6 +271,7 @@ class DatagramSocket protected (
   }
 
   def setSendBufferSize(size: Int): Unit = {
+    SocketHelpers.checkBufferSize(size)
     checkClosedAndCreate()
     impl.setOption(SocketOptions.SO_SNDBUF, Integer.valueOf(size))
   }
@@ -281,6 +282,7 @@ class DatagramSocket protected (
   }
 
   def setReceiveBufferSize(size: Int): Unit = {
+    SocketHelpers.checkBufferSize(size)
     checkClosedAndCreate()
     impl.setOption(SocketOptions.SO_RCVBUF, Integer.valueOf(size))
   }

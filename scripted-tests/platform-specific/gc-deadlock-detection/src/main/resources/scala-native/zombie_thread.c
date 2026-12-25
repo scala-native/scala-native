@@ -30,13 +30,14 @@
 #include <stdlib.h>
 
 // Exit without GC cleanup. On Linux, pthread_exit's forced unwind crashes
-// in the bundled libunwind, so use SYS_exit.
+// in the bundled libunwind, so use SYS_exit. On Windows, ExitThread would run
+// the cleanup in an FLS callback.
 void zombie_thread_exit_no_cleanup(void) {
     fprintf(stderr, "[zombie_thread] Exiting thread without cleanup...\n");
     fflush(stderr);
 
 #ifdef _WIN32
-    ExitThread(0);
+    TerminateThread(GetCurrentThread(), 0);
 #elif defined(__linux__)
     syscall(SYS_exit, 0);
 #else

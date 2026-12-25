@@ -120,8 +120,9 @@ private[linker] class Reach(
     else
       new ReachabilityAnalysis.Failure(
         defns = defns.toSeq,
-        unreachable = unreachable.values.toSeq,
-        unsupportedFeatures = unsupported.values.toSeq,
+        // In symbol order: the maps iterate in hash order
+        unreachable = unreachable.values.toSeq.sortBy(_.name),
+        unsupportedFeatures = unsupported.toSeq.sortBy(_._1).map(_._2),
         foundServiceProviders = foundServiceProviders
       )
   }

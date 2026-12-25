@@ -423,7 +423,12 @@ private[interflow] trait Eval { self: Interflow =>
           case ClassRef(cls) if !sig.isVirtual =>
             cls.resolve(sig).toSeq
           case ScopeRef(scope) =>
-            analysis.targets(scope, sig)
+            val targets = analysis.targets(scope, sig)
+            // Visit the targets of polymorphic calls once, not per call site
+            if (targets.size > 1 &&
+                shallVisitTargets(scope, sig, asEntries = false))
+              targets.foreach(visitRoot)
+            targets
           case _ =>
             bailOut
         }
@@ -434,7 +439,6 @@ private[interflow] trait Eval { self: Interflow =>
         } else if (targets.size == 1) {
           nir.Val.Global(targets.head, nir.Type.Ptr)
         } else {
-          targets.foreach(visitRoot)
           delay(nir.Op.Method(materialize(obj), sig))
         }
       case nir.Op.Dynmethod(obj, dynsig) =>
