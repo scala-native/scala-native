@@ -70,6 +70,26 @@ class ThreadTest {
     assertStartsInThreadTest(own.get())
   }
 
+  @Test def getStackTraceOfOtherLiveThread(): Unit = {
+    assumeNotJVMCompliant()
+    assumeMultithreadingIsEnabled()
+
+    val running, release = new CountDownLatch(1)
+    val thread = new Thread(() => {
+      running.countDown()
+      release.await()
+    })
+    thread.setDaemon(true)
+    thread.start()
+    try {
+      assertTrue(running.await(10, TimeUnit.SECONDS))
+      assertEquals(0, thread.getStackTrace().length)
+      assertTrue(thread.isAlive())
+    } finally release.countDown()
+    thread.join(10000)
+    assertFalse(thread.isAlive())
+  }
+
   private def awaitState(thread: Thread, expected: Thread.State): Unit = {
     val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
     while (thread.getState() != expected && System.nanoTime() < deadline)
