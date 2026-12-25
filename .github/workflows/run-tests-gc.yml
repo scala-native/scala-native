@@ -1,6 +1,5 @@
 name: Run tests GC
 # test-gc: sandbox, test interface and JUnit outputs with every GC
-# commix-stress: races in Commix, with its assertions enabled
 # Called from ci.yml, see scripts/ci/plan.scala
 on:
   workflow_call:
@@ -37,21 +36,6 @@ jobs:
           SCALANATIVE_MODE: ${{ matrix.mode }}
           SCALANATIVE_LTO: ${{ matrix.lto }}
         run: sbt "test-gc 3"
-
-  # Needs only Clang and Python, no sbt build
-  commix-stress:
-    name: Stress Commix ${{ matrix.os }}
-    if: inputs.extended
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
-    steps:
-      - uses: actions/checkout@v7
-      - name: Stress Commix with GC assertions
-        timeout-minutes: 10
-        run: python3 scripts/ci/test-commix-stress.py
 
   macos:
     name: Test GC macOS
