@@ -27,7 +27,8 @@ trait NativeThread {
   protected def isExternalThread: Boolean = false
 
   /** The OS thread belongs to the host, which can end it at any time. */
-  protected[runtime] var isHostThread: scala.Boolean = isExternalThread
+  protected final def isHostThread: scala.Boolean =
+    isExternalThread || (isLibrary && isMainThread)
 
   /** Overridden with the final `Thread.threadId()`, which nativelib cannot use:
    *  it also compiles with JDKs older than 19. `getId` can be overridden.
@@ -278,6 +279,10 @@ object NativeThread {
   }
 
   private def MainThreadId = 0L
+
+  // Set before any other thread starts
+  private[runtime] var isLibrary: scala.Boolean = false
+
   private final val MaxDurationMillis = Long.MaxValue / 1000000L
 
   def calculateStackSize(
