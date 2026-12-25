@@ -53,6 +53,15 @@ class Exceptions:
         r
       catch case e: Other => -1
 
+  private def rethrow(d: Int, v: Int): Int =
+    if d <= 0 then throw new Fast(v)
+    else
+      try rethrow(d - 1, v)
+      catch
+        case e: Fast =>
+          frames += 1
+          throw e
+
   @Benchmark def noStackTrace(): Int =
     seed += 1
     try throwFast(depth, seed)
@@ -62,6 +71,17 @@ class Exceptions:
     seed += 1
     try throwSlow(depth, seed)
     catch case e: Slow => e.value
+
+  /** Threads throwing at the same time must not slow each other down.
+   *  Comparable to `noStackTrace` with 8 free cores.
+   */
+  @Benchmark @Threads(8) def noStackTraceParallel(): Int = noStackTrace()
+
+  /** Every frame catches the exception and throws it again. */
+  @Benchmark def rethrown(): Int =
+    seed += 1
+    try rethrow(depth, seed)
+    catch case e: Fast => e.value
 
   /** Unwinding runs a `finally` block in every frame. */
   @Benchmark def throughFinally(): Int =
