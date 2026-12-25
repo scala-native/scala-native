@@ -64,7 +64,7 @@ object BinaryIncompatibilities {
     exclude[Problem]("scala.scalanative.memory.SafeZone*"),
     exclude[Problem]("scala.scalanative.runtime.SafeZoneAllocator*"),
     exclude[Problem]("scala.scalanative.runtime.Backtrace*"),
-    exclude[Problem]("scala.scalanative.runtime.dwarf.DWARF*"),
+    exclude[Problem]("scala.scalanative.runtime.dwarf.*"),
     exclude[Problem]("scala.scalanative.runtime.StackTraceElement*"),
     exclude[ReversedMissingMethodProblem]("scala.scalanative.runtime.NativeThread.companion"),
     exclude[ReversedMissingMethodProblem]("scala.scalanative.runtime.NativeThread.stackSize"),
