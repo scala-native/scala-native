@@ -95,10 +95,10 @@ class ThrowableStackTraceTest {
   }
 
   @Test def startsAtCallerOfFillInStackTrace(): Unit = {
-    val throwable = newDerived()
-    assertTrue(refill(throwable) > 0)
-    assertTop(companion, "refill", throwable)
-    assertTrue(Unrelated.fillInStackTrace(throwable) > 0)
-    assertTop(Unrelated.getClass(), "fillInStackTrace", throwable)
+    val refilled, refilledByUnrelated = newDerived()
+    assertTrue(refill(refilled) > 0)
+    assertTop(companion, "refill", refilled)
+    assertTrue(Unrelated.fillInStackTrace(refilledByUnrelated) > 0)
+    assertTop(Unrelated.getClass(), "fillInStackTrace", refilledByUnrelated)
   }
 }
