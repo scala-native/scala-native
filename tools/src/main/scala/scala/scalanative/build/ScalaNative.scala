@@ -280,6 +280,8 @@ private[scalanative] object ScalaNative {
   )(errors: Seq[Check.Error], analysis: ReachabilityAnalysis.Result): Unit = {
     errors
       .groupBy(_.name)
+      .toSeq
+      .sortBy(_._1)
       .foreach {
         case (name, errs) =>
           log(s"\nFound ${errs.length} errors on ${name.show} :")

@@ -169,9 +169,13 @@ class Thread private[lang] (
   def getId(): scala.Long = threadId()
 
   final def getName(): String = name
-  final def setName(name: String): Unit = {
+  final def setName(name: String): Unit = synchronized {
     if (name == null) throw new NullPointerException
     this.name = name
+    if (!isVirtual()) {
+      val nativeThread = platformCtx.nativeThread
+      if (nativeThread != null) nativeThread.setName(name)
+    }
   }
 
   final def getPriority(): Int =
@@ -190,8 +194,18 @@ class Thread private[lang] (
     }
   }
 
-  def getStackTrace(): Array[StackTraceElement] =
-    new Array[StackTraceElement](0)
+  /** Stack traces of other threads are not available, the result is then empty.
+   */
+  @noinline def getStackTrace(): Array[StackTraceElement] =
+    if (this ne Thread.currentThread()) new Array[StackTraceElement](0)
+    else {
+      val trace = new Throwable().getStackTrace()
+      // Frames of its constructors may be on top
+      trace.drop(trace.indexWhere { frame =>
+        frame.getMethodName == "getStackTrace" &&
+        frame.getClassName == "java.lang.Thread"
+      })
+    }
 
   def getState(): State = threadState()
   private[lang] def threadState(): State = {

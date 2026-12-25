@@ -2,14 +2,23 @@ package scala.scalanative.nio.fs.windows
 
 import java.io.File
 import java.net.{URI, URISyntaxException}
+import java.nio.charset.StandardCharsets.UTF_16LE
 import java.nio.file.{
-  FileSystem, Files, LinkOption, NoSuchFileException, Path,
-  ProviderMismatchException, WatchEvent, WatchKey, WatchService
+  FileSystem, LinkOption, Path, ProviderMismatchException, WatchEvent, WatchKey,
+  WatchService
 }
 import java.util.Iterator
+import java.util.WindowsHelperMethods.toWindowsPath
+
+import scala.annotation.tailrec
 
 import scalanative.annotation.alwaysinline
 import scalanative.nio.fs.PathNames
+import scalanative.unsafe._
+import scalanative.windows.FileApi._
+import scalanative.windows.FileApiExt._
+import scalanative.windows.FileApiOps._
+import scalanative.windows.HandleApiExt.INVALID_HANDLE_VALUE
 
 class WindowsPath private[windows] (
     val pathType: WindowsPath.PathType,
@@ -217,16 +226,40 @@ class WindowsPath private[windows] (
 
   override def toAbsolutePath(): Path = absPath
 
-  override def toRealPath(options: Array[LinkOption]): Path = {
-    if (options.contains(LinkOption.NOFOLLOW_LINKS)) toAbsolutePath()
-    else {
-      WindowsPathParser(toFile().getCanonicalPath()) match {
-        case p if Files.exists(p, Array.empty) => p
-        case _                                 =>
-          throw new NoSuchFileException(toAbsolutePath().normalize().toString)
-      }
-    }
+  // Like the JDK, names are looked up in each directory, until the first link.
+  override def toRealPath(options: Array[LinkOption]): Path = Zone.acquire {
+    implicit z =>
+      val followLinks = !options.contains(LinkOption.NOFOLLOW_LINKS)
+      val file = absPath.normalizedPath
+      val data = alloc[Win32FindDataW]()
+
+      @tailrec def loop(parent: WindowsPath, names: List[String]): Path =
+        names match {
+          case Nil          => parent
+          case name :: rest =>
+            val lookup = toWindowsPath(parent.append(name).toString)
+            val handle = FindFirstFileW(lookup, data)
+            if (handle == INVALID_HANDLE_VALUE) throw WindowsLinks.onPath(file)
+            FindClose(handle)
+            if (followLinks && WindowsLinks.isLink(data))
+              WindowsLinks.finalPath(file)
+            else {
+              val realName = fromCWideString(data.fileName, UTF_16LE)
+              loop(parent.append(realName), rest)
+            }
+        }
+
+      if (file.segments.isEmpty &&
+          GetFileAttributesW(toWindowsPath(file.toString)) ==
+            INVALID_FILE_ATTRIBUTES) throw WindowsLinks.onPath(file)
+      val realRoot =
+        if (file.pathType == PathType.Absolute) file.root.map(_.toUpperCase())
+        else file.root
+      loop(new WindowsPath(file.pathType, realRoot, Nil), file.segments)
   }
+
+  private def append(name: String): WindowsPath =
+    new WindowsPath(pathType, root, segments :+ name)
 
   def register(
       watcher: WatchService,

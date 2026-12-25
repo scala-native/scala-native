@@ -8,16 +8,56 @@
 
 ## Windows
 
-Configure Git before cloning so Scala library patches keep their line endings
-and symbolic links:
+Install Visual Studio and LLVM as described in
+[Environment setup — Windows (x64)](../user/setup.md#windows-x64).
+
+Configure Git before cloning so sources keep their line endings, Scala library
+patches keep their symbolic links and long file names can be created:
 
 ```powershell
 git config --global core.autocrlf false
 git config --global core.symlinks true
+git config --global core.longpaths true
 ```
 
 Enable [Developer Mode](https://learn.microsoft.com/windows/apps/get-started/enable-your-device-for-development)
 or clone from an elevated shell to allow Git to create symbolic links.
+
+If the build fails with `Cannot apply patch for ...`, Git checked out the
+symbolic links as text files, or an older clone has patches with CRLF line
+endings. Fix the settings above and check the patches out again. This discards
+local changes in `scalalib`:
+
+```powershell
+Remove-Item -Recurse scalalib
+git checkout -- scalalib
+```
+
+### Native dependencies
+
+The runtime tests use `java.util.zip`, which needs zlib, and the Boehm GC needs
+bdwgc. Install both with [vcpkg](https://vcpkg.io) and set the variables in the
+shell that runs `sbt`, here with vcpkg in `C:\vcpkg`:
+
+```powershell
+vcpkg install bdwgc zlib --triplet=x64-windows-static
+$env:SCALANATIVE_INCLUDE_DIRS = "C:\vcpkg\installed\x64-windows-static\include"
+$env:SCALANATIVE_LIB_DIRS = "C:\vcpkg\installed\x64-windows-static\lib"
+$env:SCALANATIVE_LINKING_OPTIONS = "-llibzs"
+```
+
+The library name depends on the zlib version, see
+[zlib on Windows](../user/setup.md#zlib-on-windows).
+
+### Running tests
+
+The [Quick Start Guide](./quickstart.md#test) shows how to run all tests, a
+single test class or a single scripted test. Quote commands with arguments when
+passing them to `sbt` from the shell:
+
+```powershell
+sbt "tests3/testOnly *.RandomTest"
+```
 
 ### Windows on ARM64
 

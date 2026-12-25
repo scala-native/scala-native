@@ -57,7 +57,10 @@ object unistd {
   def chroot(path: CString): CInt = extern
 
   def chown(path: CString, owner: uid_t, group: gid_t): CInt = extern
+
+  @blocking
   def close(fildes: CInt): CInt = extern
+
   def confstr(name: CInt, buf: Ptr[CChar], len: size_t): size_t = extern
 
   // XSI
@@ -186,6 +189,7 @@ object unistd {
   def pipe(fildes: Ptr[CInt]): CInt = extern
   def pipe2(fildes: Ptr[CInt], flags: CInt): CInt = extern
 
+  @blocking
   def posix_close(fildes: CInt, flag: CInt): CInt = extern
 
   @blocking
