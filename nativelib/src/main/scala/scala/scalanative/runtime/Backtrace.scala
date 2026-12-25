@@ -30,12 +30,18 @@ private[runtime] object Backtrace {
   }
 
   private val debugInfo: Option[DebugInfo] =
-    loadDebugInfo(new File(ExecInfo.filename))
+    loadDebugInfo(ExecInfo.filename)
 
-  // Without debug info there are no positions, a stack trace never fails
-  private[runtime] def loadDebugInfo(executable: File): Option[DebugInfo] =
-    try readDebugInfo(executable)
-    catch { case NonFatal(_) => None }
+  /** Without debug info there are no positions, a stack trace never fails.
+   *
+   *  @param executable
+   *    null in a library
+   */
+  private[runtime] def loadDebugInfo(executable: String): Option[DebugInfo] =
+    if (executable == null) None
+    else
+      try readDebugInfo(new File(executable))
+      catch { case NonFatal(_) => None }
 
   /** @param linkageName
    *    0-terminated, null if not known

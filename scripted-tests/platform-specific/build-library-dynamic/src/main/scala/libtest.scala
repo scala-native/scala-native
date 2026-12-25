@@ -53,7 +53,10 @@ object libtest {
     try {
       throw new RuntimeException("Exception from ScalaNative")
     } catch {
-      case _ =>
+      // A library does not know the path of the executable
+      case ex: RuntimeException =>
+        val trace = ex.getStackTrace()
+        assert(trace.exists(_.getClassName.startsWith("libtest")), trace.toList)
     }
   }
 

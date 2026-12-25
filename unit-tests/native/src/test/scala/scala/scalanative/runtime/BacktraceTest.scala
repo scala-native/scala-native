@@ -1,6 +1,5 @@
 package scala.scalanative.runtime
 
-import java.io.File
 import java.nio.file.Files
 import java.nio.{ByteBuffer, ByteOrder}
 
@@ -13,7 +12,7 @@ import scala.scalanative.meta.LinktimeInfo
 class BacktraceTest {
 
   /** A PE file with valid headers, whose debug sections all refer to `data` */
-  private def peFile(data: scala.Array[Byte], sectionSize: Int): File = {
+  private def peFile(data: scala.Array[Byte], sectionSize: Int): String = {
     val sections = 200
     val strings = 320
     val dataStart = 512
@@ -49,7 +48,7 @@ class BacktraceTest {
     val path = Files.createTempFile("backtrace", ".exe")
     path.toFile.deleteOnExit()
     Files.write(path, image.array())
-    path.toFile
+    path.toString
   }
 
   @Test def ignoresUnreadableDebugInfo(): Unit = {
@@ -73,8 +72,8 @@ class BacktraceTest {
     val headerOnly = Files.createTempFile("backtrace", ".exe")
     headerOnly.toFile.deleteOnExit()
     Files.write(headerOnly, "MZ??".getBytes())
-    Seq(headerOnly.toFile, new File("does-not-exist")).foreach { file =>
-      assertEquals(file.getName(), None, Backtrace.loadDebugInfo(file))
+    Seq(headerOnly.toString, "does-not-exist", null).foreach { file =>
+      assertEquals(file, None, Backtrace.loadDebugInfo(file))
     }
   }
 }
