@@ -179,6 +179,16 @@ class DWARFTest {
         )
     }
 
+  @Test def ignoresEntriesOfDamagedUnit(): Unit = {
+    // [0x1040, 0x1048), inside of the method in the other unit
+    val entry = u8(2) ++ u32(methodName) ++ u8(1, 7) ++ u64(0x1040) ++ u32(8)
+    val info = unit()(method(0x1000)) ++ unit()(entry ++ u8(99))
+    assertEquals(
+      Seq("method(A.file:7)", "method(A.file:20)"),
+      describe(info, lines(4)(program))(0x1040, 0x1060)
+    )
+  }
+
   @Test def fallsBackToDeclaration(): Unit =
     Seq(
       "version 5" -> lines(5)(program),

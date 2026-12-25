@@ -94,7 +94,7 @@ private[runtime] object DWARF {
         // The next unit can not be found after a damaged length
         if (length <= 0 || end <= 0 || end > sections.info.end)
           damaged(s"unit length $length")
-        try readUnit(sections, offset, end, is64, abbrevs, subprograms)
+        try subprograms ++= readUnit(sections, offset, end, is64, abbrevs)
         catch { case NonFatal(_) => () }
         offset = end
       }
@@ -107,11 +107,11 @@ private[runtime] object DWARF {
       offset: Long,
       end: Long,
       is64: Boolean,
-      abbrevCache: mutable.LongMap[mutable.LongMap[Abbrev]],
-      subprograms: mutable.Builder[Subprogram, Array[Subprogram]]
-  )(implicit bf: BinaryFile): Unit = {
+      abbrevCache: mutable.LongMap[mutable.LongMap[Abbrev]]
+  )(implicit bf: BinaryFile): Array[Subprogram] = {
+    val subprograms = Array.newBuilder[Subprogram]
     val version = uint16().toInt
-    if (version < 2 || version > 4) return
+    if (version < 2 || version > 4) return subprograms.result()
 
     val abbrevOffset = sections.abbrev.offset + readOffset(is64)
     val addressSize = uint8().toInt
@@ -161,6 +161,7 @@ private[runtime] object DWARF {
         } else skipAll(forms)
       }
     }
+    subprograms.result()
   }
 
   private def readAbbrevs(
@@ -505,7 +506,10 @@ private[runtime] object DWARF {
       unit: CompileUnit,
       bf: BinaryFile
   ): Long = form match {
-    case Form.DW_FORM_strp   => sections.str.offset + readOffset(unit.is64)
+    case Form.DW_FORM_strp =>
+      val offset = readOffset(unit.is64)
+      if (offset < 0 || offset >= sections.str.size) NoString
+      else sections.str.offset + offset
     case Form.DW_FORM_string =>
       val offset = bf.position()
       skip(form)
