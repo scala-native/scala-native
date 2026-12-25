@@ -46,9 +46,9 @@ class DWARFTest {
 
   // Declared at line 7 of file 1, spans 0x100 bytes
   private val methodEntry = 11 + 1 + 7 + 8 + 4
-  private def method(lowPC: Int): Array[Byte] =
+  private def method(lowPC: Int, name: Int = methodName): Array[Byte] =
     u8(1) ++ cString("A.file") ++ u64(0x1000) ++ u32(0) ++
-      u8(2) ++ u32(methodName) ++ u8(1, 7) ++ u64(lowPC) ++ u32(0x100) ++
+      u8(2) ++ u32(name) ++ u8(1, 7) ++ u64(lowPC) ++ u32(0x100) ++
       u8(3) ++ u32(0) ++ u8(1, 30) ++
       u8(0) ++
       u8(4) ++ u32(methodEntry) ++ u64(lowPC + 0x100) ++ u64(lowPC + 0x200) ++
@@ -188,6 +188,15 @@ class DWARFTest {
       describe(info, lines(4)(program))(0x1040, 0x1060)
     )
   }
+
+  @Test def ignoresNameOutsideOfStrings(): Unit =
+    Seq(strings.length, strings.length + 8, -1).foreach { name =>
+      assertEquals(
+        s"offset $name",
+        Seq("unnamed(A.file:10)"),
+        describe(unit()(method(0x1000, name)), lines(4)(program))(0x1000)
+      )
+    }
 
   @Test def fallsBackToDeclaration(): Unit =
     Seq(
