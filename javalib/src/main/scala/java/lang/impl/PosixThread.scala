@@ -133,19 +133,18 @@ private[java] class PosixThread(
   override def setPriority(
       priority: CInt
   ): Unit = if (isMultithreadingEnabled) {
-    // The handle is not valid after the thread exits. A host thread can exit
-    // long before its onTermination.
+    // A host thread can exit, ending its handle, long before onTermination
+    if (isHostThread && (NativeThread.currentNativeThread ne this)) return
     val guard = unparkGuardAtomic
-    if ((!isHostThread || (NativeThread.currentNativeThread eq this)) &&
-        UnparkGuard.tryEnter(guard))
-      try {
-        val schedParam = stackalloc[sched_param]()
-        val policy = stackalloc[CInt]()
-        if (0 == pthread_getschedparam(handle, policy, schedParam)) {
-          schedParam.priority = priorityMapping(priority, !policy)
-          pthread_setschedparam(handle, !policy, schedParam)
-        }
-      } finally UnparkGuard.exit(guard)
+    if (!UnparkGuard.tryEnter(guard)) return
+    try {
+      val schedParam = stackalloc[sched_param]()
+      val policy = stackalloc[CInt]()
+      if (0 == pthread_getschedparam(handle, policy, schedParam)) {
+        schedParam.priority = priorityMapping(priority, !policy)
+        pthread_setschedparam(handle, !policy, schedParam)
+      }
+    } finally UnparkGuard.exit(guard)
   }
 
   override protected def setOSThreadName(

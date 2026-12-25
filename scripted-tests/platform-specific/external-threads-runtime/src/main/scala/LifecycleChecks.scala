@@ -26,7 +26,7 @@ object ExternalLifecycleChecks {
     new Thread(() => {
       NativeBridge.blockingCall(await)
       target.setPriority(Thread.MAX_PRIORITY)
-      NativeBridge.blockingCall(done)
+      done()
       ()
     }).start()
   }
