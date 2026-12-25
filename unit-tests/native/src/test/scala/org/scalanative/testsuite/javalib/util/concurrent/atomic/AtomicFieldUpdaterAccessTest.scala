@@ -9,6 +9,10 @@
 package org.scalanative.testsuite.javalib.util.concurrent
 package atomic
 
+import java.util.concurrent.atomic.{
+  AtomicIntegerFieldUpdater, AtomicLongFieldUpdater, AtomicReferenceFieldUpdater
+}
+
 import org.junit.Assert._
 import org.junit.Test
 
@@ -77,6 +81,122 @@ class AtomicFieldUpdaterAccessTest {
     assertThrows(classOf[ClassCastException], ints.get(null))
     assertThrows(classOf[ClassCastException], longs.get(null))
     assertThrows(classOf[ClassCastException], refs.get(null))
+    val wrong: AnyRef = "notALegacyBox"
+    assertThrows(
+      classOf[ClassCastException],
+      ints.asInstanceOf[AtomicIntegerFieldUpdater[AnyRef]].get(wrong)
+    )
+    assertThrows(
+      classOf[ClassCastException],
+      longs.asInstanceOf[AtomicLongFieldUpdater[AnyRef]].get(wrong)
+    )
+    assertThrows(
+      classOf[ClassCastException],
+      refs
+        .asInstanceOf[AtomicReferenceFieldUpdater[AnyRef, String]]
+        .get(wrong)
+    )
+  }
+
+  /** FieldBinding updaters validate wrong-class/null receivers and wrap RMW */
+  @Test def testWrongReceiverTypeAndAtomicRmwOverflow(): Unit = {
+    import AtomicFieldUpdaterAccessTest.{GenericCell, LegacyBox}
+    val ints = AtomicIntegerFieldUpdater.newUpdater(classOf[LegacyBox], "i")
+    val longs = AtomicLongFieldUpdater.newUpdater(classOf[LegacyBox], "l")
+    val refs = AtomicReferenceFieldUpdater.newUpdater(
+      classOf[LegacyBox],
+      classOf[String],
+      "r"
+    )
+    val rawInts = ints.asInstanceOf[AtomicIntegerFieldUpdater[AnyRef]]
+    val rawLongs = longs.asInstanceOf[AtomicLongFieldUpdater[AnyRef]]
+    val rawRefs = refs.asInstanceOf[AtomicReferenceFieldUpdater[AnyRef, String]]
+    val wrong: AnyRef = "notALegacyBox"
+
+    for (target <- Seq[AnyRef](null, wrong)) {
+      assertThrows(classOf[ClassCastException], rawInts.get(target))
+      assertThrows(classOf[ClassCastException], rawInts.set(target, 1))
+      assertThrows(classOf[ClassCastException], rawInts.lazySet(target, 1))
+      assertThrows(
+        classOf[ClassCastException],
+        rawInts.compareAndSet(target, 1, 2)
+      )
+      assertThrows(
+        classOf[ClassCastException],
+        rawInts.weakCompareAndSet(target, 1, 2)
+      )
+      assertThrows(classOf[ClassCastException], rawInts.getAndSet(target, 2))
+      assertThrows(classOf[ClassCastException], rawInts.getAndAdd(target, 2))
+      assertThrows(classOf[ClassCastException], rawInts.addAndGet(target, 2))
+      assertThrows(classOf[ClassCastException], rawInts.getAndIncrement(target))
+      assertThrows(classOf[ClassCastException], rawInts.incrementAndGet(target))
+      assertThrows(classOf[ClassCastException], rawInts.getAndDecrement(target))
+      assertThrows(classOf[ClassCastException], rawInts.decrementAndGet(target))
+
+      assertThrows(classOf[ClassCastException], rawLongs.get(target))
+      assertThrows(classOf[ClassCastException], rawLongs.set(target, 1L))
+      assertThrows(classOf[ClassCastException], rawLongs.lazySet(target, 1L))
+      assertThrows(
+        classOf[ClassCastException],
+        rawLongs.compareAndSet(target, 1L, 2L)
+      )
+      assertThrows(
+        classOf[ClassCastException],
+        rawLongs.weakCompareAndSet(target, 1L, 2L)
+      )
+      assertThrows(classOf[ClassCastException], rawLongs.getAndSet(target, 2L))
+      assertThrows(classOf[ClassCastException], rawLongs.getAndAdd(target, 2L))
+      assertThrows(classOf[ClassCastException], rawLongs.addAndGet(target, 2L))
+      assertThrows(
+        classOf[ClassCastException],
+        rawLongs.getAndIncrement(target)
+      )
+      assertThrows(
+        classOf[ClassCastException],
+        rawLongs.incrementAndGet(target)
+      )
+      assertThrows(
+        classOf[ClassCastException],
+        rawLongs.getAndDecrement(target)
+      )
+      assertThrows(
+        classOf[ClassCastException],
+        rawLongs.decrementAndGet(target)
+      )
+
+      assertThrows(classOf[ClassCastException], rawRefs.get(target))
+      assertThrows(classOf[ClassCastException], rawRefs.set(target, "x"))
+      assertThrows(classOf[ClassCastException], rawRefs.lazySet(target, "x"))
+      assertThrows(
+        classOf[ClassCastException],
+        rawRefs.compareAndSet(target, "a", "x")
+      )
+      assertThrows(
+        classOf[ClassCastException],
+        rawRefs.weakCompareAndSet(target, "a", "x")
+      )
+      assertThrows(classOf[ClassCastException], rawRefs.getAndSet(target, "x"))
+    }
+
+    val box = new LegacyBox
+    ints.set(box, Int.MaxValue)
+    assertEquals(Int.MinValue, ints.incrementAndGet(box))
+    assertEquals(Int.MaxValue, ints.decrementAndGet(box))
+    assertEquals(Int.MaxValue, ints.getAndIncrement(box))
+    assertEquals(Int.MinValue, ints.getAndDecrement(box))
+    assertEquals(Int.MaxValue, ints.get(box))
+
+    longs.set(box, Long.MaxValue)
+    assertEquals(Long.MinValue, longs.incrementAndGet(box))
+    assertEquals(Long.MaxValue, longs.decrementAndGet(box))
+    assertEquals(Long.MaxValue, longs.getAndIncrement(box))
+    assertEquals(Long.MinValue, longs.getAndDecrement(box))
+    assertEquals(Long.MaxValue, longs.get(box))
+
+    val cell = new GenericCell[String]("init")
+    val elemU = GenericCell.elemUpdater[String]
+    assertEquals("init", elemU.getAndSet(cell, "next"))
+    assertEquals("next", elemU.get(cell))
   }
 }
 
@@ -85,5 +205,16 @@ object AtomicFieldUpdaterAccessTest {
     @volatile var i: Int = 1
     @volatile var l: Long = 2L
     @volatile var r: String = "a"
+  }
+
+  final class GenericCell[A <: AnyRef](@volatile var elem: A)
+  object GenericCell {
+    def elemUpdater[A <: AnyRef]
+        : AtomicReferenceFieldUpdater[GenericCell[A], A] =
+      AtomicReferenceFieldUpdater.newUpdater(
+        classOf[GenericCell[_]].asInstanceOf[Class[GenericCell[A]]],
+        classOf[AnyRef].asInstanceOf[Class[A]],
+        "elem"
+      )
   }
 }

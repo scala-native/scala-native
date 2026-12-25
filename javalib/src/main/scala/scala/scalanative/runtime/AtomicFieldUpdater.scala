@@ -55,6 +55,20 @@ object AtomicFieldUpdater {
     def lazySet(obj: T, value: Int): Unit =
       atomic(obj).store(value, memory_order_release)
     def get(obj: T): Int = atomic(obj).load()
+    override def getAndSet(obj: T, newValue: Int): Int =
+      atomic(obj).exchange(newValue)
+    override def getAndAdd(obj: T, delta: Int): Int =
+      atomic(obj).fetchAdd(delta)
+    override def getAndIncrement(obj: T): Int =
+      atomic(obj).fetchAdd(1)
+    override def getAndDecrement(obj: T): Int =
+      atomic(obj).fetchSub(1)
+    override def addAndGet(obj: T, delta: Int): Int =
+      atomic(obj).fetchAdd(delta) + delta
+    override def incrementAndGet(obj: T): Int =
+      atomic(obj).fetchAdd(1) + 1
+    override def decrementAndGet(obj: T): Int =
+      atomic(obj).fetchSub(1) - 1
   }
 
   private final class LongImpl[T <: AnyRef](binding: FieldBinding)
@@ -71,6 +85,20 @@ object AtomicFieldUpdater {
     def lazySet(obj: T, value: Long): Unit =
       atomic(obj).store(value, memory_order_release)
     def get(obj: T): Long = atomic(obj).load()
+    override def getAndSet(obj: T, newValue: Long): Long =
+      atomic(obj).exchange(newValue)
+    override def getAndAdd(obj: T, delta: Long): Long =
+      atomic(obj).fetchAdd(delta)
+    override def getAndIncrement(obj: T): Long =
+      atomic(obj).fetchAdd(1L)
+    override def getAndDecrement(obj: T): Long =
+      atomic(obj).fetchSub(1L)
+    override def addAndGet(obj: T, delta: Long): Long =
+      atomic(obj).fetchAdd(delta) + delta
+    override def incrementAndGet(obj: T): Long =
+      atomic(obj).fetchAdd(1L) + 1L
+    override def decrementAndGet(obj: T): Long =
+      atomic(obj).fetchSub(1L) - 1L
   }
 
   private final class RefImpl[T <: AnyRef, V <: AnyRef](binding: FieldBinding)
@@ -87,5 +115,7 @@ object AtomicFieldUpdater {
     def lazySet(obj: T, value: V): Unit =
       atomic(obj).store(value, memory_order_release)
     def get(obj: T): V = atomic(obj).load()
+    override def getAndSet(obj: T, newValue: V): V =
+      atomic(obj).exchange(newValue)
   }
 }

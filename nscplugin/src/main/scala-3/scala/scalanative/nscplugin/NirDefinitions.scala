@@ -185,7 +185,8 @@ final class NirDefinitions()(using ctx: Context) {
       .alternatives(name)
       .find { method =>
         method.info.paramInfoss.flatten match {
-          case List(input) => input.typeSymbol == FieldBindingClass
+          // Erase first so -Yexplicit-nulls flexible/nullable Java facade types still match FieldBinding.
+          case List(input) => core.TypeErasure.erasure(input).typeSymbol == FieldBindingClass
           case _           => false
         }
       }

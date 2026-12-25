@@ -641,7 +641,9 @@ class LoweringTest extends CodeGenSpec {
              |  @volatile var head: AnyRef = null
              |  @volatile var tail: AnyRef = null
              |  @volatile var count: Int = 0
+             |  @volatile var count2: Int = 0
              |  @volatile var stamp: Long = 0L
+             |  @volatile var stamp2: Long = 0L
              |}
              |object Main {
              |  val headU = AtomicReferenceFieldUpdater.newUpdater(
@@ -653,24 +655,38 @@ class LoweringTest extends CodeGenSpec {
              |  val countU = AtomicIntegerFieldUpdater.newUpdater(
              |    classOf[Node], "count"
              |  )
+             |  val count2U = AtomicIntegerFieldUpdater.newUpdater(
+             |    classOf[Node], "count2"
+             |  )
              |  val stampU = AtomicLongFieldUpdater.newUpdater(
              |    classOf[Node], "stamp"
              |  )
+             |  val stamp2U = AtomicLongFieldUpdater.newUpdater(
+             |    classOf[Node], "stamp2"
+             |  )
              |  @noinline def step(
              |      u: AtomicReferenceFieldUpdater[Node, AnyRef],
+             |      iu: AtomicIntegerFieldUpdater[Node],
+             |      lu: AtomicLongFieldUpdater[Node],
              |      n: Node,
              |      v: AnyRef
              |  ): Boolean = {
-             |    val cur = u.get(n)
-             |    u.compareAndSet(n, cur, v)
+             |    val cur = u.getAndSet(n, v)
+             |    val c = iu.getAndSet(n, 1) + iu.getAndIncrement(n) +
+             |      iu.addAndGet(n, 2) + iu.getAndDecrement(n)
+             |    val s = lu.getAndSet(n, c.toLong) + lu.incrementAndGet(n) +
+             |      lu.decrementAndGet(n)
+             |    u.compareAndSet(n, v, cur) || u.weakCompareAndSet(n, cur, v) || s < 0L
              |  }
              |  def main(args: Array[String]): Unit = {
              |    val n = new Node
              |    val u = if (args.length > 0) headU else tailU
-             |    step(u, n, args)
-             |    countU.set(n, countU.get(n) + 1)
-             |    stampU.lazySet(n, stampU.get(n) + 1L)
-             |    println(s"${u.get(n)} ${countU.get(n)} ${stampU.get(n)}")
+             |    val iu = if (args.length > 0) countU else count2U
+             |    val lu = if (args.length > 0) stampU else stamp2U
+             |    step(u, iu, lu, n, args)
+             |    iu.set(n, iu.get(n) + 1)
+             |    lu.lazySet(n, lu.get(n) + 1L)
+             |    println(s"${u.get(n)} ${iu.get(n)} ${lu.get(n)}")
              |  }
              |}""".stripMargin
       ),
@@ -718,5 +734,28 @@ class LoweringTest extends CodeGenSpec {
           }
         )
       }
+      val externCalls = updaterImpls.flatMap(_.insts.collect {
+        case nir.Inst.Let(
+              _,
+              nir.Op.Call(_, nir.Val.Global(nir.Global.Member(_, sig), _), _),
+              _
+            ) if sig.isExtern =>
+          sig.unmangled match {
+            case nir.Sig.Extern(id) => id
+            case _                  => ""
+          }
+      })
+      assertTrue(
+        s"expected direct atomic_exchange calls in updaterImpls, got: $externCalls",
+        externCalls.exists(_.startsWith("scalanative_atomic_exchange_"))
+      )
+      assertTrue(
+        s"expected direct atomic_fetch_add calls in updaterImpls, got: $externCalls",
+        externCalls.exists(_.startsWith("scalanative_atomic_fetch_add_"))
+      )
+      assertTrue(
+        s"expected direct atomic_fetch_sub calls in updaterImpls, got: $externCalls",
+        externCalls.exists(_.startsWith("scalanative_atomic_fetch_sub_"))
+      )
     }
 }

@@ -277,25 +277,38 @@ class PostInlineNativeInterop extends PluginPhase with VarHandleInterop {
       report.error(message, tree.srcPos)
       app
     }
-    val getClass = defn.ObjectClass.requiredMethod(nme.getClass_)
-    def classLiteral(tree: Tree): Option[Type] = tree match {
-      // classOf[T]
-      case Literal(c) if c.tag == ClazzTag => Some(c.typeValue)
-      // classOf[T]
-      case TypeApply(fun, List(tpe)) if fun.symbol == defn.Predef_classOf =>
-        Some(tpe.tpe.widenDealias)
-      // receiver.getClass
-      case Apply(TypeApply(Select(receiver, _), _), Nil)
-          if tree.symbol == getClass =>
-        Some(receiver.tpe.widenDealias)
-      // receiver.getClass (with the compiler-inserted Class[_] cast)
-      case TypeApply(Select(getClassCall @ Apply(_, Nil), _), _) =>
-        classLiteral(getClassCall)
-      // (classOf[T]: Class[_]) or (receiver.getClass: Class[_])
-      case Typed(inner, _) => classLiteral(inner)
-      // Any other expression is not statically resolvable.
-      case _ => None
+    def stripNullType(tpe: Type): Type = tpe.widenDealias match {
+      case OrType(t1, t2) if t1.isNullType => stripNullType(t2)
+      case OrType(t1, t2) if t2.isNullType => stripNullType(t1)
+      case widened                         => widened
     }
+    val getClass = defn.ObjectClass.requiredMethod(nme.getClass_)
+    def classLiteral(tree: Tree, allowGetClass: Boolean): Option[Type] =
+      tree match {
+        // classOf[T]
+        case Literal(c) if c.tag == ClazzTag =>
+          Some(stripNullType(c.typeValue))
+        // classOf[T]
+        case TypeApply(fun, List(tpe)) if fun.symbol == defn.Predef_classOf =>
+          Some(stripNullType(tpe.tpe))
+        // receiver.getClass
+        case Apply(TypeApply(Select(receiver, _), _), Nil)
+            if tree.symbol == getClass =>
+          val receiverType = stripNullType(receiver.tpe)
+          if allowGetClass || receiverType.typeSymbol.is(Final) then
+            Some(receiverType)
+          else None
+        // classOf[T].asInstanceOf[Class[...]] or receiver.getClass (with compiler-inserted $asInstanceOf$)
+        case TypeApply(Select(inner, selName), List(castTpt))
+            if (tree.symbol == defn.Any_asInstanceOf || selName.toString == "$asInstanceOf$") &&
+              stripNullType(castTpt.tpe).derivesFrom(defn.ClassClass) =>
+          classLiteral(inner, allowGetClass)
+        // (classOf[T]: Class[_]) or (receiver.getClass: Class[_])
+        case Typed(inner, _)       => classLiteral(inner, allowGetClass)
+        case Inlined(_, Nil, body) => classLiteral(body, allowGetClass)
+        // Any other expression is not statically resolvable.
+        case _ => None
+      }
 
     def matchesName(symbol: Symbol, name: String) =
       symbol.name.mangledString == name || symbol.name.toString == name ||
@@ -313,7 +326,7 @@ class PostInlineNativeInterop extends PluginPhase with VarHandleInterop {
         )
     }
     val targetType = args.headOption
-      .flatMap(classLiteral)
+      .flatMap(classLiteral(_, allowGetClass = true))
       .match {
         case Some(tpe) => tpe
         case None      =>
@@ -322,6 +335,14 @@ class PostInlineNativeInterop extends PluginPhase with VarHandleInterop {
             args.head
           )
       }
+    if core.TypeErasure
+          .erasure(targetType)
+          .typeSymbol
+          .isPrimitiveValueClass then
+      return fail(
+        s"Atomic field updater target class must be a reference type, got $targetType",
+        args.head
+      )
     val members = targetType.baseClasses.flatMap(_.asClass.info.decls.toList) ++
       targetType.typeSymbol.companionModule.info.decls.toList
     val field = targetType.baseClasses
@@ -356,7 +377,7 @@ class PostInlineNativeInterop extends PluginPhase with VarHandleInterop {
         s"Atomic field updater requires a volatile mutable field $fieldName"
       )
     val expectedType = expectedPrimitiveType
-      .orElse(args.lift(1).flatMap(classLiteral))
+      .orElse(args.lift(1).flatMap(classLiteral(_, allowGetClass = false)))
       .match {
         case Some(tpe) => tpe
         case None      =>
@@ -366,8 +387,16 @@ class PostInlineNativeInterop extends PluginPhase with VarHandleInterop {
           )
       }
     val fieldType = field.info.resultType.widenDealias
-    if !(core.TypeErasure
-          .erasure(fieldType) =:= core.TypeErasure.erasure(expectedType)) then
+    val erasedFieldType = core.TypeErasure.erasure(fieldType)
+    val erasedExpectedType = core.TypeErasure.erasure(expectedType)
+    if expectedPrimitiveType.isEmpty &&
+        (erasedExpectedType.typeSymbol.isPrimitiveValueClass ||
+        erasedFieldType.typeSymbol.isPrimitiveValueClass) then
+      return fail(
+        s"Atomic reference field updater requires a reference type for field $fieldName, got $expectedType",
+        args(1)
+      )
+    if !(erasedFieldType =:= erasedExpectedType) then
       return fail(
         s"Atomic field updater type does not match field $fieldName, expected $expectedType but got $fieldType"
       )
@@ -410,10 +439,16 @@ class PostInlineNativeInterop extends PluginPhase with VarHandleInterop {
     val factoryTypeArgs =
       if expectedPrimitiveType.isDefined then List(targetType)
       else List(targetType, expectedType)
-    Apply(
+    val updater = Apply(
       TypeApply(ref(factory), factoryTypeArgs.map(TypeTree(_))),
       List(lambda)
-    )
+    ).withSpan(app.span)
+    if updater.tpe <:< app.tpe then updater
+    else
+      TypeApply(
+        Select(updater, nme.asInstanceOf_),
+        List(TypeTree(app.tpe))
+      ).withSpan(app.span)
   }
 
   override def transformTypeApply(tree: TypeApply)(using Context): Tree = {
