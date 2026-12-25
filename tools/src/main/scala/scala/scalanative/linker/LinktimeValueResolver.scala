@@ -1,10 +1,10 @@
 package scala.scalanative
 package linker
 
+import scala.annotation.tailrec
 import scala.collection.mutable
 
 import scala.scalanative.build._
-import scala.scalanative.util.unsupported
 
 private[linker] trait LinktimeValueResolver { self: Reach =>
 
@@ -60,6 +60,8 @@ private[linker] trait LinktimeValueResolver { self: Reach =>
   private val propertyValues = mutable.Map.empty[String, LinktimeValue]
   // Properties whose value in resolvedValues has the type of its first use
   private val typedProperties = mutable.Set.empty[String]
+  // Active lookup stack guard against cyclic linktime property definitions
+  private val resolvingProperties = mutable.Set.empty[String]
 
   // required for @scala.scalanative.annotation.align(), always resolve;
   // an invalid width is reported by codegen only when it is used
@@ -84,7 +86,7 @@ private[linker] trait LinktimeValueResolver { self: Reach =>
   ): nir.Defn.Define = {
     implicit def position: nir.SourcePosition = defn.pos
 
-    def evaluated() = {
+    def evaluated(): nir.Defn.Define = {
       implicit val fresh = nir.Fresh()
       lazy val buf = {
         val buf = new nir.InstructionBuilder()
@@ -96,10 +98,14 @@ private[linker] trait LinktimeValueResolver { self: Reach =>
         case Seq(_, nir.Inst.Ret(_)) => defn
 
         case Seq(
-              _,
-              nir.Inst.Let(_, ReferencedPropertyOp(propertyName, ty), _),
-              nir.Inst.Ret(_)
-            ) =>
+              _: nir.Inst.Label,
+              nir.Inst.Let(
+                id,
+                ReferencedPropertyOp(propertyName, ty),
+                nir.Next.None
+              ),
+              nir.Inst.Ret(nir.Val.Local(retId, _))
+            ) if id == retId =>
           val value = resolveLinktimeProperty(propertyName, Some(ty))
           buf.ret(value.nirValue)
           defn.copy(insts = buf.toSeq)
@@ -111,58 +117,38 @@ private[linker] trait LinktimeValueResolver { self: Reach =>
           resolvedValues.getOrElseUpdate(mangledName, value)
           defn.copy(insts = buf.toSeq)
       }
-
     }
 
-    def partiallyEvaluated() = {
-      val resolvedInsts = nir.ControlFlow.removeDeadBlocks {
-        defn.insts.map {
-          case inst: nir.Inst.LinktimeIf => resolveLinktimeIf(inst)
-          case inst @ nir.Inst.Let(
-                _,
-                ReferencedPropertyOp(propertyName, ty),
-                _
-              ) =>
-            val resolvedVal =
-              resolveLinktimeProperty(propertyName, Some(ty)).nirValue
-            inst.copy(op = nir.Op.Copy(resolvedVal))(inst.pos, inst.scopeId)
-          case inst => inst
-        }
+    def partiallyEvaluated(): nir.Defn.Define = {
+      // Resolve the linktime branches and drop the dead blocks first, so that
+      // properties are looked up only in the blocks that are still reachable.
+      val resolvedInsts = resolveLinktimeBranches(defn.insts).map {
+        case inst @ nir.Inst.Let(
+              _,
+              ReferencedPropertyOp(propertyName, ty),
+              _
+            ) =>
+          val resolvedVal =
+            resolveLinktimeProperty(propertyName, Some(ty)).nirValue
+          inst.copy(op = nir.Op.Copy(resolvedVal))(inst.pos, inst.scopeId)
+        case inst => inst
       }
 
-      defn.copy(insts = resolvedInsts)
+      defn.copy(
+        attrs = defn.attrs.withIsLinktimeResolved(false),
+        insts = resolvedInsts
+      )
     }
 
-    def isRuntimeOnly(inst: nir.Inst): Boolean = inst match {
-      case nir.Inst.Label(_, _)               => false
-      case nir.Inst.LinktimeIf(_, _, _)       => false
-      case nir.Inst.Jump(_: nir.Next.Label)   => false
-      case nir.Inst.Ret(_)                    => false
-      case nir.Inst.Let(_, op, nir.Next.None) =>
-        op match {
-          case nir.Op.Call(_, nir.Val.Global(name, _), _) =>
-            track(name)(inst.pos)
-            name != nir.Linktime.PropertyResolveFunctionName &&
-              !lookup(name).exists(_.attrs.isLinktimeResolved)
-          case _: nir.Op.Comp => false
-          case _              => true
-        }
-      case _ => true
+    def canBeEvaluated: Boolean = {
+      val nir.Type.Function(args, retty) = defn.ty
+      args.isEmpty &&
+        isSupportedLinktimeType(retty) &&
+        isInterpretableLinktimeCfg(defn.insts)
     }
-
-    def canBeEvauluated =
-      !defn.insts.exists(isRuntimeOnly) && {
-        val nir.Type.Function(_, retty) = defn.ty
-        retty match {
-          case _: nir.Type.ValueKind    => true
-          case nir.Type.Ref(name, _, _) => name == nir.Rt.String.name
-          case nir.Type.Null            => true
-          case _                        => false
-        }
-      }
 
     if (defn.attrs.isLinktimeResolved)
-      if (canBeEvauluated) evaluated()
+      if (canBeEvaluated) evaluated()
       else partiallyEvaluated()
     else defn
   }
@@ -233,30 +219,40 @@ private[linker] trait LinktimeValueResolver { self: Reach =>
         .map(ComparableVal.fromAny(_).asAny)
 
     def fromCalculatedValue =
-      scala.util
-        .Try(nir.Unmangle.unmangleGlobal(propertyName))
-        .toOption
-        .flatMap(lookup(_))
-        .collect {
-          case defn: nir.Defn.Define if defn.attrs.isLinktimeResolved =>
-            try interpretLinktimeDefn(defn)
-            catch {
-              case ex: LinkingException => throw ex
-              case ex: Exception        =>
-                throw new LinkingException(
-                  s"Link-time method `$propertyName` cannot be interpreted at linktime"
-                )
-            }
-        }
-        .map(ComparableVal.fromNir)
+      if (!isMangledMemberName(propertyName)) None
+      else
+        scala.util
+          .Try(nir.Unmangle.unmangleGlobal(propertyName))
+          .toOption
+          .flatMap(lookup(_, ignoreIfUnavailable = true))
+          .collect {
+            case defn: nir.Defn.Define
+                if defn.attrs.isLinktimeResolved && defn.ty.args.isEmpty =>
+              try interpretLinktimeDefn(defn)
+              catch {
+                case ex: LinkingException => throw ex
+                case _: Exception         =>
+                  throw new LinkingException(
+                    s"Link-time method `$propertyName` cannot be interpreted at linktime"
+                  )
+              }
+          }
+          .map(ComparableVal.fromNir)
 
-    fromProvidedValue
-      .orElse(fromCalculatedValue)
-      .getOrElse {
-        throw new LinkingException(
-          s"Link-time property named `$propertyName` not defined in the config"
-        )
-      }
+    if (!resolvingProperties.add(propertyName)) {
+      throw new LinkingException(
+        s"Cyclic link-time property resolution involving `$propertyName`"
+      )
+    }
+    try
+      fromProvidedValue
+        .orElse(fromCalculatedValue)
+        .getOrElse {
+          throw new LinkingException(
+            s"Link-time property named `$propertyName` not defined in the config"
+          )
+        }
+    finally resolvingProperties.remove(propertyName)
   }
 
   private def resolveCondition(
@@ -324,62 +320,237 @@ private[linker] trait LinktimeValueResolver { self: Reach =>
     else nir.Inst.Jump(elsep)
   }
 
+  /** Resolves the linktime branches and removes the dead blocks. Only the
+   *  selected edge of each branch is followed, so conditions nested in the
+   *  excluded blocks are never looked up.
+   */
+  private def resolveLinktimeBranches(
+      insts: Seq[nir.Inst]
+  )(implicit pos: nir.SourcePosition): Seq[nir.Inst] = {
+    val cfg = nir.ControlFlow.Graph(insts)
+    val liveBlocks = nir.LocalMap.empty[Seq[nir.Inst]]
+    var todo = List(cfg.entry)
+
+    while (todo.nonEmpty) {
+      val block = todo.head
+      todo = todo.tail
+      if (!liveBlocks.contains(block.id)) {
+        block.insts.last match {
+          case branch: nir.Inst.LinktimeIf =>
+            val jump = resolveLinktimeIf(branch)
+            liveBlocks(block.id) = block.insts.init :+ jump
+            block.outEdges.foreach { edge =>
+              val isExcluded = (edge.next eq branch.thenp) ||
+                (edge.next eq branch.elsep)
+              if (!isExcluded) todo ::= edge.to
+            }
+            todo ::= cfg.block(jump.next.id)
+          case _ =>
+            liveBlocks(block.id) = block.insts
+            block.outEdges.foreach(edge => todo ::= edge.to)
+        }
+      }
+    }
+
+    cfg.all.flatMap { block =>
+      if (liveBlocks.contains(block.id))
+        block.label +: liveBlocks(block.id)
+      else Nil
+    }
+  }
+
   private def interpretLinktimeDefn(defn: nir.Defn.Define): nir.Val = {
     require(defn.attrs.isLinktimeResolved)
-    val cf = nir.ControlFlow.Graph(defn.insts)
-    val locals = scala.collection.mutable.Map.empty[nir.Val.Local, nir.Val]
+    defn.insts match {
+      case Seq(_: nir.Inst.Label, nir.Inst.Ret(value))
+          if !value.isInstanceOf[nir.Val.Local] =>
+        value
 
-    def resolveLocalVal(local: nir.Val.Local): nir.Val = locals(local) match {
-      case v: nir.Val.Local => resolveLocalVal(v)
-      case value            => value
-    }
+      case _ =>
+        val insts = defn.insts.toArray
+        if (insts.isEmpty || !insts(0).isInstanceOf[nir.Inst.Label]) {
+          scalanative.util.unsupported(
+            "Linktime resolved method must start with a label"
+          )
+        }
 
-    def interpretBlock(block: nir.ControlFlow.Block): nir.Val = {
-      def interpret(inst: nir.Inst): nir.Val = inst match {
-        case nir.Inst.Ret(value) =>
-          value match {
-            case v: nir.Val.Local => resolveLocalVal(v)
-            case _                => value
+        val labelIndex = nir.LocalMap.empty[Int]
+        var idx = insts.length - 1
+        while (idx >= 0) {
+          insts(idx) match {
+            case label: nir.Inst.Label =>
+              if (!labelIndex.contains(label.id)) {
+                labelIndex(label.id) = idx
+              }
+            case _ => ()
           }
+          idx -= 1
+        }
 
-        case nir.Inst.Jump(next) =>
-          val nextBlock = cf.block(next.id)
-          next match {
-            case nir.Next.Label(_, values) =>
-              locals ++= nextBlock.params.zip(values).toMap
-            case _ =>
+        val locals = nir.LocalMap.empty[nir.Val]
+
+        def resolveVal(value: nir.Val): nir.Val = value match {
+          case local: nir.Val.Local => locals(local.id)
+          case other                => other
+        }
+
+        def bindJumpTarget(next: nir.Next): Int = next match {
+          case nir.Next.Label(id, values) =>
+            if (!labelIndex.contains(id)) {
               scalanative.util.unsupported(
-                "Only normal labels are expected in linktime resolved methods"
+                s"Missing target label ${id.show} in linktime resolved method"
+              )
+            }
+            val nextIdx = labelIndex(id)
+            val nextLabel = insts(nextIdx).asInstanceOf[nir.Inst.Label]
+            nextLabel.params match {
+              case Nil =>
+                if (values.nonEmpty) {
+                  scalanative.util.unsupported(
+                    "Arity mismatch in linktime resolved jump"
+                  )
+                }
+              case Seq(param) =>
+                values match {
+                  case Seq(value) =>
+                    locals(param.id) = resolveVal(value)
+                  case _ =>
+                    scalanative.util.unsupported(
+                      "Arity mismatch in linktime resolved jump"
+                    )
+                }
+              case params =>
+                if (params.size != values.size) {
+                  scalanative.util.unsupported(
+                    "Arity mismatch in linktime resolved jump"
+                  )
+                }
+                val resolved = values.map(resolveVal)
+                val pIt = params.iterator
+                val vIt = resolved.iterator
+                while (pIt.hasNext) {
+                  locals(pIt.next().id) = vIt.next()
+                }
+            }
+            nextIdx
+
+          case _ =>
+            scalanative.util.unsupported(
+              "Only normal labels are expected in linktime resolved methods"
+            )
+        }
+
+        @tailrec
+        def interpretFrom(pc: Int, steps: Int): nir.Val = {
+          if (steps > insts.length) {
+            scalanative.util.unsupported(
+              "Cycle detected in linktime resolved method"
+            )
+          }
+          if (pc >= insts.length) {
+            scalanative.util.unsupported(
+              "Unexpected end of block in linktime resolved method"
+            )
+          }
+          insts(pc) match {
+            case inst @ nir.Inst.Let(
+                  id,
+                  ReferencedPropertyOp(propertyName, ty),
+                  nir.Next.None
+                ) =>
+              locals(id) = resolveLinktimeProperty(propertyName, Some(ty))(
+                inst.pos
+              ).nirValue
+              interpretFrom(pc + 1, steps + 1)
+            case nir.Inst.Ret(value) =>
+              resolveVal(value)
+            case nir.Inst.Jump(next) =>
+              interpretFrom(bindJumpTarget(next) + 1, steps + 1)
+            case branch: nir.Inst.LinktimeIf =>
+              val jump = resolveLinktimeIf(branch)(branch.pos)
+              interpretFrom(bindJumpTarget(jump.next) + 1, steps + 1)
+            case other =>
+              scalanative.util.unsupported(
+                "Unexpected instruction found in linktime resolved method: " + other
               )
           }
-          interpretBlock(nextBlock)
+        }
 
-        case nir.Inst.Label(next, params) =>
-          val insts = cf.block(next).insts
-          assert(insts.size == 1)
-          interpret(insts.head)
-
-        case branch: nir.Inst.LinktimeIf =>
-          interpret(resolveLinktimeIf(branch)(branch.pos))
-
-        case _: nir.Inst.If | _: nir.Inst.Let | _: nir.Inst.Switch |
-            _: nir.Inst.Throw | _: nir.Inst.Unreachable =>
-          scalanative.util.unsupported(
-            "Unexpected instruction found in linktime resolved method: " + inst
-          )
-      }
-
-      // Linktime resolved values always have blocks of size 1
-      assert(block.insts.size == 1)
-      interpret(block.insts.head)
+        interpretFrom(1, 0)
     }
-    interpretBlock(cf.entry)
   }
 
 }
 
 private[linker] object LinktimeValueResolver {
   type LinktimeValue = ComparableVal[Any]
+
+  private def isMangledMemberName(name: String): Boolean =
+    name.length > 2 &&
+      name.charAt(0) == 'M' &&
+      name.charAt(1) >= '0' &&
+      name.charAt(1) <= '9'
+
+  private def isSupportedLinktimeType(ty: nir.Type): Boolean = ty match {
+    case nir.Type.Bool | nir.Type.Byte | nir.Type.Char | nir.Type.Short |
+        nir.Type.Int | nir.Type.Long | nir.Type.Float | nir.Type.Double |
+        nir.Type.Null =>
+      true
+    case nir.Type.Ref(name, _, _) => name == nir.Rt.String.name
+    case _                        => false
+  }
+
+  private def isSupportedLinktimeVal(v: nir.Val): Boolean = v match {
+    case _: nir.Val.String | nir.Val.True | nir.Val.False | _: nir.Val.Byte |
+        _: nir.Val.Char | _: nir.Val.Short | _: nir.Val.Int | _: nir.Val.Long |
+        _: nir.Val.Float | _: nir.Val.Double | nir.Val.Null =>
+      true
+    case _ => false
+  }
+
+  private def isEvaluatableLinktimeArg(v: nir.Val): Boolean = v match {
+    case _: nir.Val.Local => true
+    case other            => isSupportedLinktimeVal(other)
+  }
+
+  private def isInterpretableLinktimeCfg(insts: Seq[nir.Inst]): Boolean = {
+    val it = insts.iterator
+    if (!it.hasNext) return false
+    var inBlock = false
+    while (it.hasNext) {
+      val inst = it.next()
+      if (!inBlock) {
+        if (!inst.isInstanceOf[nir.Inst.Label]) return false
+        inBlock = true
+      } else {
+        inst match {
+          case nir.Inst.Let(
+                _,
+                ReferencedPropertyOp(_, ty),
+                nir.Next.None
+              ) =>
+            if (!isSupportedLinktimeType(ty)) return false
+          case nir.Inst.LinktimeIf(
+                _,
+                nir.Next.Label(_, thenVals),
+                nir.Next.Label(_, elseVals)
+              ) =>
+            if (!thenVals.forall(isEvaluatableLinktimeArg) ||
+                !elseVals.forall(isEvaluatableLinktimeArg)) return false
+            inBlock = false
+          case nir.Inst.Jump(nir.Next.Label(_, values)) =>
+            if (!values.forall(isEvaluatableLinktimeArg)) return false
+            inBlock = false
+          case nir.Inst.Ret(value) =>
+            if (!isEvaluatableLinktimeArg(value)) return false
+            inBlock = false
+          case _ =>
+            return false
+        }
+      }
+    }
+    !inBlock
+  }
 
   object ReferencedPropertyOp {
     def unapply(op: nir.Op): Option[(String, nir.Type)] = op match {

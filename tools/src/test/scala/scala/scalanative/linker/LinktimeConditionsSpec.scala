@@ -647,6 +647,627 @@ class LinktimeConditionsSpec extends OptimizerSpec {
     }
   }
 
+  @Test def runtimeMethodCallingLinktimeMethodSurvivesOptimize(): Unit = {
+    val sources = Seq(
+      "props.scala" ->
+        """|package scala.scalanative
+           |
+           |object props {
+           |  @scalanative.unsafe.resolvedAtLinktime("flagA")
+           |  def flagA: Boolean = scala.scalanative.unsafe.resolved
+           |
+           |  @scalanative.unsafe.resolvedAtLinktime("flagB")
+           |  def flagB: Boolean = scala.scalanative.unsafe.resolved
+           |}
+           |""".stripMargin,
+      "main.scala" ->
+        """|import scala.scalanative.props
+           |
+           |class Box(var v: AnyRef) {
+           |  @noinline private def flagBBranch(other: AnyRef): Boolean =
+           |    other eq null
+           |
+           |  @noinline private def readVal: AnyRef =
+           |    if (props.flagA) null
+           |    else v
+           |
+           |  @noinline final def matches(other: AnyRef): Boolean =
+           |    if (props.flagB) flagBBranch(other)
+           |    else readVal eq other
+           |}
+           |
+           |object Main {
+           |  var escaped: Box = _
+           |  def main(args: Array[String]): Unit = {
+           |    escaped = new Box(args)
+           |    println(escaped.matches(args))
+           |  }
+           |}
+           |""".stripMargin
+    )
+
+    val boxCls = nir.Global.Top("Box")
+    val matchesName = boxCls.member(
+      nir.Sig.Method("matches", Seq(nir.Rt.Object, nir.Type.Bool))
+    )
+    @scala.annotation.tailrec
+    def methodIdOf(sig: nir.Sig.Unmangled): Option[String] = sig match {
+      case nir.Sig.Method(id, _, _) => Some(id)
+      case nir.Sig.Duplicate(of, _) => methodIdOf(of.unmangled)
+      case _                        => None
+    }
+    def hasBoxMethod(
+        result: ReachabilityAnalysis.Result,
+        methodId: String
+    ): Boolean =
+      result.defns.exists {
+        case d: nir.Defn.Define =>
+          d.name match {
+            case nir.Global.Member(`boxCls`, sig) =>
+              methodIdOf(sig.unmangled).contains(methodId)
+            case _ => false
+          }
+        case _ => false
+      }
+
+    for (flagB <- Seq(false, true)) {
+      linkWithProps(sources: _*)("flagA" -> false, "flagB" -> flagB) {
+        (_, result) =>
+          val matchesDefn = result.defns
+            .collectFirst {
+              case d: nir.Defn.Define if d.name == matchesName => d
+            }
+            .getOrElse(
+              fail(s"Missing $matchesName").asInstanceOf[nir.Defn.Define]
+            )
+          assertFalse(
+            "partially evaluated runtime method must clear isLinktimeResolved",
+            matchesDefn.attrs.isLinktimeResolved
+          )
+          assertFalse(
+            "LinktimeIf must be resolved away in Box.matches",
+            matchesDefn.insts.exists(_.isInstanceOf[nir.Inst.LinktimeIf])
+          )
+          assertEquals(flagB, hasBoxMethod(result, "flagBBranch"))
+          assertEquals(!flagB, hasBoxMethod(result, "readVal"))
+      }
+
+      optimizeWithProps(sources: _*)("flagA" -> false, "flagB" -> flagB) {
+        (_, result) =>
+          assertTrue(result.isSuccessful)
+          assertTrue(
+            "live Box.matches must remain after optimize",
+            hasBoxMethod(result, "matches")
+          )
+          assertTrue(
+            "live linktime branch helper must remain after optimize",
+            hasBoxMethod(result, if (flagB) "flagBBranch" else "readVal")
+          )
+          assertFalse(
+            "dead linktime branch must remain pruned after optimize",
+            hasBoxMethod(result, if (flagB) "readVal" else "flagBBranch")
+          )
+          assertFalse(
+            "no LinktimeIf may remain in Box after optimize",
+            result.defns.exists {
+              case d: nir.Defn.Define if d.name.top == boxCls =>
+                d.insts.exists(_.isInstanceOf[nir.Inst.LinktimeIf])
+              case _ => false
+            }
+          )
+      }
+    }
+  }
+
+  // Under Scala 3 closure lifting, non-capturing 0-arg SAM lambdas emit a
+  // static 0-arg NIR Define (ty.args.isEmpty) carrying isLinktimeResolved.
+  @Test def zeroArgRuntimeLambdaWithLinktimeBranchSurvivesOptimize(): Unit = {
+    val sources = Seq(
+      "props.scala" ->
+        """|package scala.scalanative
+           |
+           |object props {
+           |  @scalanative.unsafe.resolvedAtLinktime("flagA")
+           |  def flagA: Boolean = scala.scalanative.unsafe.resolved
+           |}
+           |""".stripMargin,
+      "main.scala" ->
+        """|import java.util.function.BooleanSupplier
+           |import scala.scalanative.props
+           |
+           |object Main {
+           |  @noinline def eval(s: BooleanSupplier): Boolean = s.getAsBoolean()
+           |  def main(args: Array[String]): Unit = {
+           |    val s: BooleanSupplier = () =>
+           |      if (props.flagA) ("a": AnyRef) eq ("b": AnyRef)
+           |      else false
+           |    println(eval(s))
+           |  }
+           |}
+           |""".stripMargin
+    )
+
+    def hasStringRefComp(result: ReachabilityAnalysis.Result): Boolean =
+      result.defns.exists {
+        case d: nir.Defn.Define if d.name.top.id.startsWith("Main") =>
+          d.insts.exists {
+            case nir.Inst.Let(
+                  _,
+                  nir.Op.Comp(
+                    _,
+                    _,
+                    nir.Val.String("a"),
+                    nir.Val.String("b")
+                  ),
+                  _
+                ) =>
+              true
+            case _ => false
+          }
+        case _ => false
+      }
+
+    for (flagA <- Seq(false, true)) {
+      linkWithProps(sources: _*)("flagA" -> flagA) { (_, result) =>
+        assertTrue(result.isSuccessful)
+        assertFalse(
+          "Main definitions must clear isLinktimeResolved after partial evaluation",
+          result.defns.exists {
+            case d: nir.Defn.Define if d.name.top.id.startsWith("Main") =>
+              d.attrs.isLinktimeResolved
+            case _ => false
+          }
+        )
+        assertEquals(flagA, hasStringRefComp(result))
+        assertFalse(
+          "no LinktimeIf may remain after link",
+          result.defns.exists {
+            case d: nir.Defn.Define =>
+              d.insts.exists(_.isInstanceOf[nir.Inst.LinktimeIf])
+            case _ => false
+          }
+        )
+      }
+
+      optimizeWithProps(sources: _*)("flagA" -> flagA) { (_, result) =>
+        assertTrue(result.isSuccessful)
+        // The comparison is kept as is, it is there only for the taken branch
+        assertEquals(flagA, hasStringRefComp(result))
+        assertFalse(
+          "no LinktimeIf may remain after optimize",
+          result.defns.exists {
+            case d: nir.Defn.Define =>
+              d.insts.exists(_.isInstanceOf[nir.Inst.LinktimeIf])
+            case _ => false
+          }
+        )
+      }
+    }
+  }
+
+  @Test def calculatedLinktimeMethodResolvingPropertyInBranch(): Unit = {
+    implicit val pos: nir.SourcePosition = nir.SourcePosition.NoPosition
+    implicit val scopeId: nir.ScopeId = nir.ScopeId.TopLevel
+
+    linkWithProps(
+      "main.scala" ->
+        """|object Main {
+           |  def main(args: Array[String]): Unit = ()
+           |}
+           |""".stripMargin
+    )() { (baseConfig, baseResult) =>
+      val mainModule = nir.Global.Top("Main$")
+      val calcName = mainModule.member(
+        nir.Sig.Method("calcExt", Seq(nir.Rt.String))
+      )
+      val checkName = mainModule.member(
+        nir.Sig.Method("checkCalc", Seq(nir.Type.Bool))
+      )
+
+      val calcDefn = {
+        val fresh = nir.Fresh()
+        val lEntry = fresh()
+        val lThen = fresh()
+        val lElse = fresh()
+        val lMerge = fresh()
+        val propLocal = fresh()
+        val deadPropLocal = fresh()
+        val mergeParam = nir.Val.Local(fresh(), nir.Rt.String)
+        nir.Defn.Define(
+          attrs = nir.Attrs.None
+            .withInlineHint(nir.Attr.AlwaysInline)
+            .withIsLinktimeResolved(true),
+          name = calcName,
+          ty = nir.Type.Function(Seq.empty, nir.Rt.String),
+          insts = Seq(
+            nir.Inst.Label(lEntry, Seq.empty),
+            nir.Inst.LinktimeIf(
+              nir.LinktimeCondition.SimpleCondition(
+                "useCustom",
+                nir.Comp.Ieq,
+                nir.Val.True
+              ),
+              nir.Next.Label(lThen, Seq.empty),
+              nir.Next.Label(lElse, Seq.empty)
+            ),
+            nir.Inst.Label(lThen, Seq.empty),
+            nir.Inst.Let(
+              propLocal,
+              nir.Op.Call(
+                nir.Linktime.PropertyResolveFunctionTy(nir.Rt.String),
+                nir.Linktime.PropertyResolveFunction(nir.Rt.String),
+                Seq(nir.Val.String("custom.ext"))
+              ),
+              nir.Next.None
+            ),
+            nir.Inst.Jump(
+              nir.Next.Label(
+                lMerge,
+                Seq(nir.Val.Local(propLocal, nir.Rt.String))
+              )
+            ),
+            nir.Inst.Label(lElse, Seq.empty),
+            nir.Inst.Let(
+              deadPropLocal,
+              nir.Op.Call(
+                nir.Linktime.PropertyResolveFunctionTy(nir.Rt.String),
+                nir.Linktime.PropertyResolveFunction(nir.Rt.String),
+                Seq(nir.Val.String("default.ext"))
+              ),
+              nir.Next.None
+            ),
+            nir.Inst.Jump(
+              nir.Next.Label(
+                lMerge,
+                Seq(nir.Val.Local(deadPropLocal, nir.Rt.String))
+              )
+            ),
+            nir.Inst.Label(lMerge, Seq(mergeParam)),
+            nir.Inst.Ret(mergeParam)
+          )
+        )
+      }
+
+      val checkDefn = {
+        val fresh = nir.Fresh()
+        val lEntry = fresh()
+        val lThen = fresh()
+        val lElse = fresh()
+        nir.Defn.Define(
+          attrs = nir.Attrs.None
+            .withInlineHint(nir.Attr.AlwaysInline)
+            .withIsLinktimeResolved(true),
+          name = checkName,
+          ty = nir.Type.Function(Seq.empty, nir.Type.Bool),
+          insts = Seq(
+            nir.Inst.Label(lEntry, Seq.empty),
+            nir.Inst.LinktimeIf(
+              nir.LinktimeCondition.SimpleCondition(
+                nir.Mangle(calcName),
+                nir.Comp.Ieq,
+                nir.Val.String(".custom")
+              ),
+              nir.Next.Label(lThen, Seq.empty),
+              nir.Next.Label(lElse, Seq.empty)
+            ),
+            nir.Inst.Label(lThen, Seq.empty),
+            nir.Inst.Ret(nir.Val.True),
+            nir.Inst.Label(lElse, Seq.empty),
+            nir.Inst.Ret(nir.Val.False)
+          )
+        )
+      }
+
+      val allDefns = baseResult.defns ++ Seq(calcDefn, checkDefn)
+
+      for ((useCustom, props, expectedExt, expectedMatch) <- Seq(
+            (
+              true,
+              Map[String, Any]("useCustom" -> true, "custom.ext" -> ".custom"),
+              ".custom",
+              nir.Val.True
+            ),
+            (
+              false,
+              Map[String, Any]("useCustom" -> false, "default.ext" -> ".so"),
+              ".so",
+              nir.Val.False
+            )
+          )) {
+        val cfg = baseConfig.withCompilerConfig(_.withLinktimeProperties(props))
+        val linked = Link(
+          cfg,
+          baseResult.entries ++ Seq(checkName, calcName),
+          allDefns
+        ) match {
+          case res: ReachabilityAnalysis.Result => res
+          case other                            =>
+            fail(
+              s"Expected in-memory link to succeed for useCustom=$useCustom, got $other"
+            )
+              .asInstanceOf[ReachabilityAnalysis.Result]
+        }
+
+        assertEquals(
+          Some(nir.Val.String(expectedExt)),
+          linked.resolvedVals.get(nir.Mangle(calcName))
+        )
+        assertEquals(
+          Some(expectedMatch),
+          linked.resolvedVals.get(nir.Mangle(checkName))
+        )
+        val foldedCalc = linked.defns.collectFirst {
+          case d: nir.Defn.Define if d.name == calcName => d
+        }
+        assertEquals(
+          Some(Seq(nir.Val.String(expectedExt))),
+          foldedCalc.map(_.insts.collect { case nir.Inst.Ret(v) => v })
+        )
+      }
+    }
+  }
+
+  @Test def partiallyEvaluatedRemovesDeadBlocksWithoutLinktimeIf(): Unit = {
+    implicit val pos: nir.SourcePosition = nir.SourcePosition.NoPosition
+    implicit val scopeId: nir.ScopeId = nir.ScopeId.TopLevel
+
+    linkWithProps(
+      "main.scala" ->
+        """|object Main {
+           |  def main(args: Array[String]): Unit = ()
+           |}
+           |""".stripMargin
+    )() { (baseConfig, baseResult) =>
+      val mainModule = nir.Global.Top("Main$")
+      val helperName = mainModule.member(
+        nir.Sig.Method("propWithDeadBlock", Seq(nir.Type.Int, nir.Type.Int))
+      )
+      val missingCallee = mainModule.member(
+        nir.Sig.Method("neverLinkedMissing", Seq(nir.Type.Int))
+      )
+
+      val fresh = nir.Fresh()
+      val lEntry = fresh()
+      val lDead = fresh()
+      val argParam = nir.Val.Local(fresh(), nir.Type.Int)
+      val propLocal = fresh()
+      val deadCallLocal = fresh()
+
+      val helperDefn = nir.Defn.Define(
+        attrs = nir.Attrs.None.withIsLinktimeResolved(true),
+        name = helperName,
+        ty = nir.Type.Function(Seq(nir.Type.Int), nir.Type.Int),
+        insts = Seq(
+          nir.Inst.Label(lEntry, Seq(argParam)),
+          nir.Inst.Let(
+            propLocal,
+            nir.Op.Call(
+              nir.Linktime.PropertyResolveFunctionTy(nir.Type.Int),
+              nir.Linktime.PropertyResolveFunction(nir.Type.Int),
+              Seq(nir.Val.String("prop.int"))
+            ),
+            nir.Next.None
+          ),
+          nir.Inst.Ret(nir.Val.Local(propLocal, nir.Type.Int)),
+          nir.Inst.Label(lDead, Seq.empty),
+          nir.Inst.Let(
+            deadCallLocal,
+            nir.Op.Call(
+              nir.Type.Function(Seq.empty, nir.Type.Int),
+              nir.Val.Global(missingCallee, nir.Type.Ptr),
+              Seq.empty
+            ),
+            nir.Next.None
+          ),
+          nir.Inst.Ret(nir.Val.Local(deadCallLocal, nir.Type.Int))
+        )
+      )
+
+      val cfg = baseConfig.withCompilerConfig(
+        _.withLinktimeProperties(Map("prop.int" -> 77))
+      )
+      val linked = Link(
+        cfg,
+        baseResult.entries :+ helperName,
+        baseResult.defns :+ helperDefn
+      ) match {
+        case res: ReachabilityAnalysis.Result => res
+        case other                            =>
+          fail(s"Dead block in partiallyEvaluated should be pruned, got $other")
+            .asInstanceOf[ReachabilityAnalysis.Result]
+      }
+
+      val resolvedHelper = linked.defns
+        .collectFirst {
+          case d: nir.Defn.Define if d.name == helperName => d
+        }
+        .getOrElse(
+          fail("Missing resolved helper").asInstanceOf[nir.Defn.Define]
+        )
+      assertFalse(resolvedHelper.attrs.isLinktimeResolved)
+      assertFalse(
+        "dead label must be removed by partiallyEvaluated",
+        resolvedHelper.insts.exists {
+          case nir.Inst.Label(id, _) => id == lDead
+          case _                     => false
+        }
+      )
+    }
+  }
+
+  @Test def partiallyEvaluatedResolvesPropertiesOnlyInLiveBlocks(): Unit = {
+    implicit val pos: nir.SourcePosition = nir.SourcePosition.NoPosition
+    implicit val scopeId: nir.ScopeId = nir.ScopeId.TopLevel
+
+    linkWithProps(
+      "main.scala" ->
+        """|object Main {
+           |  def main(args: Array[String]): Unit = ()
+           |}
+           |""".stripMargin
+    )() { (baseConfig, baseResult) =>
+      val mainModule = nir.Global.Top("Main$")
+      val helperName = mainModule.member(
+        nir.Sig.Method("propInLinktimeBranch", Seq(nir.Type.Int, nir.Type.Int))
+      )
+      val branchProp = "branch.prop"
+
+      val fresh = nir.Fresh()
+      val lEntry = fresh()
+      val lThen = fresh()
+      val lElse = fresh()
+      val argParam = nir.Val.Local(fresh(), nir.Type.Int)
+      val propLocal = fresh()
+
+      // Takes an argument, so it is partially evaluated instead of interpreted
+      val helperDefn = nir.Defn.Define(
+        attrs = nir.Attrs.None.withIsLinktimeResolved(true),
+        name = helperName,
+        ty = nir.Type.Function(Seq(nir.Type.Int), nir.Type.Int),
+        insts = Seq(
+          nir.Inst.Label(lEntry, Seq(argParam)),
+          nir.Inst.LinktimeIf(
+            nir.LinktimeCondition.SimpleCondition(
+              "useProp",
+              nir.Comp.Ieq,
+              nir.Val.True
+            ),
+            nir.Next.Label(lThen, Seq.empty),
+            nir.Next.Label(lElse, Seq.empty)
+          ),
+          nir.Inst.Label(lThen, Seq.empty),
+          nir.Inst.Let(
+            propLocal,
+            nir.Op.Call(
+              nir.Linktime.PropertyResolveFunctionTy(nir.Type.Int),
+              nir.Linktime.PropertyResolveFunction(nir.Type.Int),
+              Seq(nir.Val.String(branchProp))
+            ),
+            nir.Next.None
+          ),
+          nir.Inst.Ret(nir.Val.Local(propLocal, nir.Type.Int)),
+          nir.Inst.Label(lElse, Seq.empty),
+          nir.Inst.Ret(argParam)
+        )
+      )
+
+      def linkHelper(props: (String, Any)*): ReachabilityAnalysis.Result = {
+        val cfg = baseConfig.withCompilerConfig(
+          _.withLinktimeProperties(props.toMap)
+        )
+        Link(
+          cfg,
+          baseResult.entries :+ helperName,
+          baseResult.defns :+ helperDefn
+        ) match {
+          case res: ReachabilityAnalysis.Result => res
+          case other                            =>
+            fail(s"Expected in-memory link to succeed for $props, got $other")
+              .asInstanceOf[ReachabilityAnalysis.Result]
+        }
+      }
+      def helperOps(result: ReachabilityAnalysis.Result): Seq[nir.Op] =
+        result.defns
+          .collectFirst {
+            case d: nir.Defn.Define if d.name == helperName => d
+          }
+          .getOrElse(
+            fail("Missing resolved helper").asInstanceOf[nir.Defn.Define]
+          )
+          .insts
+          .collect { case nir.Inst.Let(_, op, _) => op }
+
+      // The read sits in the branch removed at linktime, its property is unused
+      val unused = linkHelper("useProp" -> false)
+      assertEquals(Seq.empty, helperOps(unused))
+      assertFalse(
+        "property read only in a dead block must not be resolved",
+        unused.resolvedVals.contains(branchProp)
+      )
+
+      val used = linkHelper("useProp" -> true, branchProp -> 77)
+      assertEquals(Seq(nir.Op.Copy(nir.Val.Int(77))), helperOps(used))
+      assertEquals(Some(nir.Val.Int(77)), used.resolvedVals.get(branchProp))
+
+      // A read that stays reachable still needs its property
+      val ex = assertThrows(
+        classOf[LinkingException],
+        () => linkHelper("useProp" -> true)
+      )
+      assertTrue(ex.getMessage, ex.getMessage.contains(s"`$branchProp`"))
+    }
+  }
+
+  @Test def nestedLinktimeConditionsResolvedOnlyInLiveBlocks(): Unit = {
+    val sources = Seq(
+      "props.scala" ->
+        """|package scala.scalanative
+           |
+           |object props {
+           |  @scalanative.unsafe.resolvedAtLinktime("outer")
+           |  def outer: Boolean = scala.scalanative.unsafe.resolved
+           |
+           |  @scalanative.unsafe.resolvedAtLinktime("inner")
+           |  def inner: Boolean = scala.scalanative.unsafe.resolved
+           |}
+           |""".stripMargin,
+      "main.scala" ->
+        """|import scala.scalanative.props
+           |
+           |object Main {
+           |  @noinline def select(x: Int): Int =
+           |    if (props.outer) {
+           |      if (props.inner) 11 else 22
+           |    } else x
+           |
+           |  def main(args: Array[String]): Unit = println(select(args.length))
+           |}
+           |""".stripMargin
+    )
+
+    def selected(result: ReachabilityAnalysis.Result): Set[Int] = {
+      val selectDefns = result.defns.collect {
+        case d: nir.Defn.Define if (d.name match {
+              case nir.Global.Member(nir.Global.Top("Main$"), sig) =>
+                sig.unmangled match {
+                  case nir.Sig.Method("select", _, _) => true
+                  case _                              => false
+                }
+              case _ => false
+            }) =>
+          d
+      }
+      // An empty result must come from the linked method, not from its absence
+      assertEquals("Main.select must be linked", 1, selectDefns.size)
+      selectDefns.flatMap { d =>
+        assertFalse(d.insts.exists(_.isInstanceOf[nir.Inst.LinktimeIf]))
+        d.insts.flatMap {
+          case nir.Inst.Ret(nir.Val.Int(v))                          => Seq(v)
+          case nir.Inst.Jump(nir.Next.Label(_, Seq(nir.Val.Int(v)))) =>
+            Seq(v)
+          case _ => Nil
+        }
+      }.toSet
+    }
+
+    // The nested condition is in the removed branch, so `inner` is not needed
+    linkWithProps(sources: _*)("outer" -> false) { (_, result) =>
+      assertEquals(Set.empty[Int], selected(result))
+      assertFalse(result.resolvedVals.contains("inner"))
+    }
+    for ((inner, expected) <- Seq(true -> 11, false -> 22))
+      linkWithProps(sources: _*)("outer" -> true, "inner" -> inner) {
+        (_, result) => assertEquals(Set(expected), selected(result))
+      }
+
+    // A nested condition that stays reachable still needs its property
+    val ex = assertThrows(
+      classOf[LinkingException],
+      () => linkWithProps(sources: _*)("outer" -> true) { (_, _) => () }
+    )
+    assertTrue(ex.getMessage, ex.getMessage.contains("`inner`"))
+  }
+
   private def shouldContainAll[T](
       expected: Iterable[T],
       actual: Iterable[T]
