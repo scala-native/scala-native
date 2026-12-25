@@ -1,460 +1,599 @@
 package scala.scalanative.runtime.dwarf
 
+import scala.annotation.tailrec
 import scala.collection.mutable
 import scala.util.control.NonFatal
 
-import scalanative.unsafe._
+import scala.scalanative.runtime.Backtrace.Position
 import scalanative.unsigned._
 
+/** Reader of DWARF versions 2 to 4, in the 32-bit and 64-bit formats. Units of
+ *  other versions, and damaged ones, are skipped.
+ */
 private[runtime] object DWARF {
   implicit val endi: Endianness = Endianness.LITTLE
   import CommonParsers._
 
-  case class DIE(
-      header: DWARF.Header,
-      units: scala.Array[DWARF.DIEUnit]
+  case class Section(offset: Long, size: Long) {
+    def end: Long = offset + size
+  }
+
+  case class Sections(
+      info: Section,
+      abbrev: Section,
+      str: Section,
+      line: Option[Section],
+      ranges: Option[Section]
   )
 
-  case class SubprogramDIE(
+  /** Strings are represented by their offset in the file. */
+  private final val NoString = 0L
+
+  private class CompileUnit(
+      val version: Int,
+      val is64: Boolean,
+      val addressSize: Int,
+      val offset: Long,
+      val end: Long,
+      abbrevs: mutable.LongMap[Abbrev]
+  ) {
+    var name = NoString
+    var lowPC = 0L
+    var lineProgram = -1L
+
+    /** Reads the start of an entry, null at the end of a list of siblings. */
+    def readAbbrev()(implicit bf: BinaryFile): Abbrev = {
+      val code = read_unsigned_leb128()
+      if (code == 0) null
+      else {
+        val abbrev = abbrevs.getOrNull(code)
+        if (abbrev == null) damaged(s"unknown abbreviation $code")
+        abbrev
+      }
+    }
+  }
+
+  private case class Subprogram(
       lowPC: Long,
       highPC: Long,
-      line: Int,
-      filenameAt: UInt,
-      linkageNameAt: UInt
-  )
-
-  case class Header(
-      version: Int,
-      is64: Boolean,
-      unit_length: Long,
-      unit_type: UByte,
-      debug_abbrev_offset: Long,
-      address_size: Long,
-      unit_offset: Long,
-      header_offset: Long
-  )
-  object Header {
-    def parse()(implicit bf: BinaryFile): Header = {
-      val header_offset = bf.position()
-      val unit_length_s = uint32()
-
-      val (dwarf64, unit_length) =
-        if (unit_length_s.toInt == -1) (true, uint64())
-        else (false, unit_length_s.toLong)
-
-      val unit_offset = bf.position()
-
-      val version = uint16()
-
-      def read_ulong(): Long =
-        if (dwarf64) uint64() else uint32().toLong
-
-      type HeaderFields = (UByte, UByte, Long)
-      val headerFields: HeaderFields =
-        if (version >= 5.toUInt) {
-          (
-            uint8(),
-            uint8(),
-            read_ulong()
-          )
-        } else {
-          val dao = read_ulong()
-          (
-            0.toUByte,
-            uint8(),
-            dao
-          )
-        }
-      val (unit_type, address_size, debug_abbrev_offset) = headerFields
-      Header(
-        version = version.toInt,
-        is64 = dwarf64,
-        unit_length = unit_length,
-        unit_type = unit_type,
-        debug_abbrev_offset = debug_abbrev_offset,
-        address_size = address_size.toInt,
-        unit_offset = unit_offset,
-        header_offset = header_offset
-      )
-
-    }
-  }
-
-  case class Abbrev(
-      code: Int,
-      tag: Tag,
-      children: Boolean,
-      attributes: scala.Array[Attr]
-  )
-  case class Attr(at: Attribute, form: Form, value: Int)
-
-  object Abbrev {
-    def parse(
-        end: Long
-    )(implicit ds: BinaryFile): collection.Map[Int, Abbrev] = {
-      def readAttribute(): Option[Attr] = {
-        val at = read_unsigned_leb128()
-        val form = read_unsigned_leb128()
-        if (at == 0 && form == 0) None
-        else
-          Some(
-            Attr(
-              at,
-              form,
-              value = 0
-            )
-          )
-      }
-      def readAbbrev(): Option[Abbrev] = {
-        val code = read_unsigned_leb128()
-        if (code == 0) None
-        else {
-          val tag = read_unsigned_leb128()
-          val children = uint8() == 1
-
-          val attrs = scala.Array.newBuilder[Attr]
-
-          var stop = false
-
-          while (!stop) {
-            val attr = readAttribute()
-
-            attr.foreach(attrs += _)
-
-            stop = attr.isEmpty
-          }
-
-          Some(Abbrev(code, tag, children, attrs.result()))
-        }
-      }
-
-      val abbrevs = mutable.Map.empty[Int, Abbrev]
-
-      var stop = false
-      while (!stop && ds.position() < end) {
-        val abbrev = readAbbrev()
-        abbrev.foreach(v => abbrevs(v.code) = v)
-        stop = abbrev.isEmpty
-      }
-
-      abbrevs
-    }
-  }
-
-  sealed trait DIEUnit
-  object DIEUnit {
-    case class Subprogram(
-        linkageName: UInt,
-        line: Int,
-        lowPC: Long,
-        highPC: Long
-    ) extends DIEUnit
-    case class CompileUnit(name: UInt) extends DIEUnit
-  }
-
-  case class Section(offset: UInt, size: Long)
-  case class Strings(buf: Array[Byte]) {
-    def read(at: UInt): String = {
-
-      // WARNING: lots of precision loss
-      assert(at < buf.length.toUInt)
-      fromCString(buf.at(at.toInt))
-    }
-  }
-  object Strings {
-    lazy val empty = Strings(Array.empty)
-    def parse(debug_str: Section)(implicit bf: BinaryFile): Strings = {
-      val pos = bf.position()
-      bf.seek(debug_str.offset.toLong)
-
-      val buf = Array.ofDim[Byte](debug_str.size.toInt)
-      bf.readFully(buf)
-      bf.seek(pos)
-
-      Strings(buf)
-    }
-  }
-
-  def parse(
-      debug_info: Section,
-      debug_abbrev: Section
-  )(implicit bf: BinaryFile): scala.Array[SubprogramDIE] = {
-    bf.seek(debug_info.offset.toLong)
-    val end_offset = debug_info.offset.toLong + debug_info.size
-    var continue = true
-    val builder = scala.Array.newBuilder[SubprogramDIE]
-    var filenameAt: Option[UInt] = None
-    val abbrevCache = mutable.Map.empty[Long, collection.Map[Int, Abbrev]]
-    while (continue && bf.position() < end_offset) {
-      // The start of the next unit is not known after a damaged length
-      val die =
-        try DIE.parse(debug_abbrev, abbrevCache)
-        catch { case NonFatal(_) => continue = false; None }
-      die.foreach { die =>
-        die.units.foreach { unit =>
-          unit match {
-            case unit: DIEUnit.CompileUnit =>
-              // Debug Information Entries (DIE) in DWARF has a tree structure, and
-              // the DIEs after the Compile Unit DIE belongs to that compile unit (file in Scala)
-              // TODO: Parse `.debug_line` section, and decode the filename using
-              // `DW_AT_decl_file` attribute of the `subprogram` DIE.
-              filenameAt = Some(unit.name)
-            case unit: DIEUnit.Subprogram =>
-              filenameAt.foreach { filenameAt =>
-                builder += SubprogramDIE(
-                  unit.lowPC,
-                  unit.highPC,
-                  unit.line,
-                  filenameAt,
-                  unit.linkageName
-                )
-              }
-          }
-        }
-      }
-    }
-
-    builder.result().sortBy(_.lowPC)
-  }
-
-  object DIE {
-
-    /** Reads the next unit, None if it is damaged or not supported. */
-    def parse(
-        debug_abbrev: Section,
-        abbrevCache: mutable.Map[Long, collection.Map[Int, Abbrev]]
-    )(implicit bf: BinaryFile): Option[DIE] = {
-      val header = Header.parse()
-      val unit_end = header.unit_offset + header.unit_length
-      if (header.unit_length < 0 || unit_end < 0)
-        throw new IllegalArgumentException("Invalid length of a DWARF unit")
-
-      try {
-        // Indexed DWARF 5 forms are not supported by readUnits yet.
-        if (header.version < 2 || header.version > 4) None
-        else {
-          val abbrevOffset =
-            debug_abbrev.offset.toLong + header.debug_abbrev_offset
-          val idx = abbrevCache.getOrElseUpdate(
-            abbrevOffset, {
-              val pos = bf.position()
-              bf.seek(abbrevOffset)
-              val abbrev =
-                Abbrev.parse(debug_abbrev.offset.toLong + debug_abbrev.size)
-              bf.seek(pos)
-              abbrev
-            }
-          )
-          Some(DIE(header, readUnits(header.unit_offset, header, idx)))
-        }
-      } catch { case NonFatal(_) => None }
-      finally bf.seek(unit_end)
-    }
-  }
-
-  def readUnits(
       offset: Long,
-      header: Header,
-      idx: collection.Map[Int, Abbrev]
-  )(implicit ds: BinaryFile): scala.Array[DIEUnit] = {
+      unit: CompileUnit
+  )
 
-    val end_offset = offset + header.unit_length
+  private class Abbrev(
+      val tag: Tag,
+      val children: Boolean,
+      val attributes: Array[Attribute],
+      val forms: Array[Form]
+  )
 
-    val units = scala.Array.newBuilder[DIEUnit]
+  private def damaged(reason: String): Nothing =
+    throw new IllegalArgumentException(s"Damaged debug info: $reason")
 
-    while (ds.position() < end_offset) {
-      val code = read_unsigned_leb128()
-      idx.get(code).foreach { abbrev =>
-        if (abbrev.tag == DWARF.Tag.DW_TAG_compile_unit) {
-          var name = Option.empty[UInt]
-          var i = 0
-          while (i < abbrev.attributes.length) {
-            val attr = abbrev.attributes(i)
-            if (attr.at == DWARF.Attribute.DW_AT_name && attr.form == DWARF.Form.DW_FORM_strp) {
-              name = Some(uint32())
-            } else {
-              AttributeValue.skip(header, attr.form)
+  /** Finds the subprograms, everything else is read when it is asked for. */
+  def parse(file: BinaryFile, sections: Sections): DebugInfo = {
+    implicit val bf: BinaryFile = file
+    val subprograms = Array.newBuilder[Subprogram]
+    val abbrevs = mutable.LongMap.empty[mutable.LongMap[Abbrev]]
+    try {
+      var offset = sections.info.offset
+      while (offset < sections.info.end) {
+        bf.seek(offset)
+        val length32 = readUInt32()
+        val is64 = length32 == 0xffffffffL
+        val length = if (is64) uint64() else length32
+        val end = bf.position() + length
+        // The next unit can not be found after a damaged length
+        if (length <= 0 || end <= 0 || end > sections.info.end)
+          damaged(s"unit length $length")
+        try readUnit(sections, offset, end, is64, abbrevs, subprograms)
+        catch { case NonFatal(_) => () }
+        offset = end
+      }
+    } catch { case NonFatal(_) => () }
+    new DebugInfo(file, sections, subprograms.result().sortBy(_.lowPC))
+  }
+
+  private def readUnit(
+      sections: Sections,
+      offset: Long,
+      end: Long,
+      is64: Boolean,
+      abbrevCache: mutable.LongMap[mutable.LongMap[Abbrev]],
+      subprograms: mutable.Builder[Subprogram, Array[Subprogram]]
+  )(implicit bf: BinaryFile): Unit = {
+    val version = uint16().toInt
+    if (version < 2 || version > 4) return
+
+    val abbrevOffset = sections.abbrev.offset + readOffset(is64)
+    val addressSize = uint8().toInt
+    val abbrevs = abbrevCache.getOrElseUpdate(
+      abbrevOffset, {
+        val pos = bf.position()
+        bf.seek(abbrevOffset)
+        val abbrevs = readAbbrevs(sections.abbrev.end)
+        bf.seek(pos)
+        abbrevs
+      }
+    )
+    implicit val unit: CompileUnit =
+      new CompileUnit(version, is64, addressSize, offset, end, abbrevs)
+    while (bf.position() < end) {
+      val dieOffset = bf.position()
+      val abbrev = unit.readAbbrev()
+      if (abbrev != null) {
+        val forms = abbrev.forms
+        var i = 0
+        if (abbrev.tag == Tag.DW_TAG_compile_unit)
+          while (i < forms.length) {
+            abbrev.attributes(i) match {
+              case Attribute.DW_AT_name =>
+                unit.name = readString(forms(i), sections)
+              case Attribute.DW_AT_low_pc =>
+                unit.lowPC = readAddress(forms(i))
+              case Attribute.DW_AT_stmt_list =>
+                unit.lineProgram = readUnsigned(forms(i))
+              case _ => skip(forms(i))
             }
-
             i += 1
           }
-
-          name.foreach(units += DIEUnit.CompileUnit(_))
-        } else if (abbrev.tag == DWARF.Tag.DW_TAG_subprogram) {
-          var linkageName = Option.empty[UInt]
-          var line = Option.empty[Int]
-          var lowPC = Option.empty[Long]
-          var highPC = Option.empty[Long]
-          var i = 0
-          while (i < abbrev.attributes.length) {
-            val attr = abbrev.attributes(i)
-            if (attr.at == DWARF.Attribute.DW_AT_linkage_name ||
-                (attr.at == DWARF.Attribute.DW_AT_name && linkageName.isEmpty)) {
-              attr.form match {
-                case DWARF.Form.DW_FORM_strp =>
-                  linkageName = Some(uint32())
-                case other =>
-                  AttributeValue.skip(header, other)
-              }
-            } else if (attr.at == DWARF.Attribute.DW_AT_decl_line) {
-              attr.form match {
-                case DWARF.Form.DW_FORM_data1 =>
-                  // skipping `.toUInt` adds boxing
-                  line = Some(uint8().toUInt.toInt)
-                case DWARF.Form.DW_FORM_data2 =>
-                  // skipping `.toUInt` adds boxing
-                  line = Some(uint16().toUInt.toInt)
-                case DWARF.Form.DW_FORM_data4 =>
-                  line = Some(uint32().toInt)
-                case other => line = Some(0)
-              }
-            } else if (attr.at == DWARF.Attribute.DW_AT_low_pc) {
-              lowPC = Some(uint64())
-            } else if (attr.at == DWARF.Attribute.DW_AT_high_pc &&
-                DWARF.Form.isConstantClass(attr.form)) {
-              val value = uint32()
-              val lowPCValue = lowPC
-                .getOrElse(
-                  throw new RuntimeException(
-                    "BUG: expected lowPc to be defined"
-                  )
-                )
-
-              highPC = Some(lowPCValue + value.toLong)
-            } else if (attr.at == DWARF.Attribute.DW_AT_high_pc &&
-                DWARF.Form.isAddressClass(attr.form)) {
-              highPC = Some(uint64())
-            } else {
-              AttributeValue.skip(header, attr.form)
-            }
-
+        else if (abbrev.tag == Tag.DW_TAG_subprogram) {
+          val range = new PCRange
+          while (i < forms.length) {
+            if (!range.read(abbrev.attributes(i), forms(i))) skip(forms(i))
             i += 1
           }
-
-          for {
-            linkageName <- linkageName
-            line <- line
-            lowPC <- lowPC
-            highPC <- highPC
-          } {
-            units += DIEUnit.Subprogram(
-              linkageName,
-              line,
-              lowPC,
-              highPC
+          if (range.highPC > range.lowPC)
+            subprograms += Subprogram(
+              range.lowPC,
+              range.highPC,
+              dieOffset,
+              unit
             )
-          }
-        } else {
-          var i = 0
-          while (i < abbrev.attributes.length) {
-            val attr = abbrev.attributes(i)
-            AttributeValue.skip(header, attr.form)
-
+        } else
+          while (i < forms.length) {
+            skip(forms(i))
             i += 1
+          }
+      }
+    }
+  }
+
+  private def readAbbrevs(
+      end: Long
+  )(implicit bf: BinaryFile): mutable.LongMap[Abbrev] = {
+    val abbrevs = mutable.LongMap.empty[Abbrev]
+    var code = read_unsigned_leb128()
+    while (code != 0 && bf.position() < end) {
+      val tag = read_unsigned_leb128()
+      val children = bf.readByte() == 1
+      val attributes = Array.newBuilder[Attribute]
+      val forms = Array.newBuilder[Form]
+      var attribute = read_unsigned_leb128()
+      var form = read_unsigned_leb128()
+      while (attribute != 0 || form != 0) {
+        attributes += attribute
+        forms += form
+        attribute = read_unsigned_leb128()
+        form = read_unsigned_leb128()
+      }
+      abbrevs(code) =
+        new Abbrev(tag, children, attributes.result(), forms.result())
+      code = read_unsigned_leb128()
+    }
+    abbrevs
+  }
+
+  private class PCRange {
+    var lowPC = 0L
+    private var high = 0L
+    private var isLength = false
+
+    /** The end is either an address, or relative to the start. */
+    def highPC: Long = if (isLength) lowPC + high else high
+
+    def read(attribute: Attribute, form: Form)(implicit
+        unit: CompileUnit,
+        bf: BinaryFile
+    ): Boolean = attribute match {
+      case Attribute.DW_AT_low_pc =>
+        lowPC = readAddress(form)
+        true
+      case Attribute.DW_AT_high_pc =>
+        isLength = form != Form.DW_FORM_addr
+        high = if (isLength) readUnsigned(form) else readAddress(form)
+        true
+      case _ => false
+    }
+  }
+
+  class DebugInfo private[DWARF] (
+      file: BinaryFile,
+      sections: Sections,
+      subprograms: Array[Subprogram]
+  ) {
+
+    /** Finds the source position of an instruction, null if its subprogram is
+     *  not known or its description is damaged.
+     */
+    def positionOf(address: Long): Position =
+      try findPosition(address)
+      catch { case NonFatal(_) => null }
+
+    private def findPosition(address: Long): Position = {
+      val subprogram = subprogramAt(address)
+      if (subprogram == null) null
+      else {
+        implicit val bf: BinaryFile = file.reader()
+        implicit val unit: CompileUnit = subprogram.unit
+        bf.seek(subprogram.offset)
+        val abbrev = unit.readAbbrev()
+        val declaration = new Declaration
+        declaration.read(abbrev, sections)
+        val callLine =
+          try {
+            val inlined =
+              if (abbrev.children) inlinedCallAt(address, declaration.file)
+              else -1
+            if (inlined >= 0) inlined
+            else lineAt(address, subprogram.lowPC, declaration.file)
+          } catch { case NonFatal(_) => 0 }
+        new Position(
+          linkageName = readBytes(declaration.name),
+          filename =
+            if (unit.name == NoString) null
+            else {
+              val name = readBytes(unit.name)
+              new String(name, 0, name.length - 1)
+            },
+          line = if (callLine > 0) callLine else declaration.line
+        )
+      }
+    }
+
+    private def subprogramAt(address: Long): Subprogram = {
+      @tailrec def search(from: Int, to: Int): Subprogram =
+        if (from >= to) null
+        else {
+          val idx = (from + to) >>> 1
+          val subprogram = subprograms(idx)
+          if (address < subprogram.lowPC) search(from, idx)
+          else if (address >= subprogram.highPC) search(idx + 1, to)
+          else subprogram
+        }
+      search(0, subprograms.length)
+    }
+
+    /** The line of the call in the subprogram whose callee the compiler
+     *  inlined, -1 if the instruction does not come from an inlined callee, 0
+     *  if the line is not known. The first match is the outermost call.
+     */
+    private def inlinedCallAt(address: Long, declaredIn: Int)(implicit
+        unit: CompileUnit,
+        bf: BinaryFile
+    ): Int = {
+      var depth = 1
+      while (depth > 0 && bf.position() < unit.end) {
+        val abbrev = unit.readAbbrev()
+        if (abbrev == null) depth -= 1
+        else {
+          val isInlined = abbrev.tag == Tag.DW_TAG_inlined_subroutine
+          val range = new PCRange
+          var ranges = -1L
+          var callFile, callLine = 0
+          var i = 0
+          while (i < abbrev.forms.length) {
+            val form = abbrev.forms(i)
+            abbrev.attributes(i) match {
+              case Attribute.DW_AT_ranges if isInlined =>
+                ranges = readUnsigned(form)
+              case Attribute.DW_AT_call_file if isInlined =>
+                callFile = readUnsigned(form).toInt
+              case Attribute.DW_AT_call_line if isInlined =>
+                callLine = readUnsigned(form).toInt
+              case attribute =>
+                if (!isInlined || !range.read(attribute, form)) skip(form)
+            }
+            i += 1
+          }
+          if (isInlined && {
+                if (ranges >= 0) inRanges(address, ranges)
+                else range.lowPC <= address && address < range.highPC
+              }) return if (callFile == declaredIn) callLine else 0
+          if (abbrev.children) depth += 1
+        }
+      }
+      -1
+    }
+
+    private def inRanges(address: Long, offset: Long)(implicit
+        unit: CompileUnit,
+        bf: BinaryFile
+    ): Boolean = sections.ranges.exists { ranges =>
+      val pos = bf.position()
+      bf.seek(ranges.offset + offset)
+      val baseSelection = if (unit.addressSize == 4) 0xffffffffL else -1L
+      var base = unit.lowPC
+      var found, atEnd = false
+      while (!found && !atEnd && bf.position() < ranges.end) {
+        val start = readAddress()
+        val end = readAddress()
+        if (start == baseSelection) base = end
+        else if (start == 0 && end == 0) atEnd = true
+        else found = base + start <= address && address < base + end
+      }
+      bf.seek(pos)
+      found
+    }
+
+    /** Runs the line number program of the unit up to the instruction. The line
+     *  is 0 if it is not known, or is in another file: the optimizer of Scala
+     *  Native inlines methods without a record of the call.
+     */
+    private def lineAt(address: Long, lowPC: Long, declaredIn: Int)(implicit
+        unit: CompileUnit,
+        bf: BinaryFile
+    ): Int = {
+      if (unit.lineProgram < 0 || sections.line.isEmpty) return 0
+      val section = sections.line.get
+      bf.seek(section.offset + unit.lineProgram)
+      val length32 = readUInt32()
+      val is64 = length32 == 0xffffffffL
+      val length = if (is64) uint64() else length32
+      val end = bf.position() + length
+      val version = uint16().toInt
+      if (version < 2 || version > 4 || end > section.end) return 0
+
+      val headerLength = readOffset(is64)
+      val programStart = bf.position() + headerLength
+      val minInstructionLength = uint8().toInt
+      if (version >= 4)
+        skipBytes(1) // operations per instruction, 1 but on VLIW
+      skipBytes(1) // default_is_stmt
+      val lineBase = bf.readByte().toInt
+      val lineRange = uint8().toInt
+      val opcodeBase = uint8().toInt
+      val operands = new Array[Int](opcodeBase)
+      var i = 1
+      while (i < opcodeBase) {
+        operands(i) = uint8().toInt
+        i += 1
+      }
+      bf.seek(programStart)
+
+      var pc = 0L
+      var file, line = 1
+      // The previous row, which describes the instructions up to this one
+      var rowPC = -1L
+      var rowFile, rowLine = 0
+      while (bf.position() < end) {
+        var isRow, isEnd = false
+        val opcode = uint8().toInt
+        if (opcode >= opcodeBase) {
+          val adjusted = opcode - opcodeBase
+          pc += (adjusted / lineRange) * minInstructionLength
+          line += lineBase + adjusted % lineRange
+          isRow = true
+        } else
+          opcode match {
+            case 0 =>
+              val length =
+                Integer.toUnsignedLong(read_unsigned_leb128())
+              val next = bf.position() + length
+              uint8().toInt match {
+                case LineOpcode.DW_LNE_end_sequence =>
+                  isRow = true
+                  isEnd = true
+                case LineOpcode.DW_LNE_set_address => pc = readAddress()
+                case _                             => ()
+              }
+              bf.seek(next)
+            case LineOpcode.DW_LNS_copy       => isRow = true
+            case LineOpcode.DW_LNS_advance_pc =>
+              pc += Integer.toUnsignedLong(read_unsigned_leb128()) *
+                minInstructionLength
+            case LineOpcode.DW_LNS_advance_line => line += read_signed_leb128()
+            case LineOpcode.DW_LNS_set_file     => file = read_unsigned_leb128()
+            case LineOpcode.DW_LNS_const_add_pc =>
+              pc += ((255 - opcodeBase) / lineRange) * minInstructionLength
+            case LineOpcode.DW_LNS_fixed_advance_pc => pc += uint16().toInt
+            case _                                  =>
+              var i = 0
+              while (i < operands(opcode)) {
+                skip_leb128()
+                i += 1
+              }
+          }
+        if (isRow) {
+          if (rowPC != -1L && rowPC <= address && address < pc)
+            return if (rowFile == declaredIn) rowLine else 0
+          rowPC = pc
+          rowFile = file
+          rowLine = line
+          if (isEnd) {
+            rowPC = -1L
+            pc = 0L
+            file = 1
+            line = 1
           }
         }
       }
-
+      0
     }
-    units.result()
-  }
 
-  object AttributeValue {
-
-    /** Consumes the attribute bytes. We don't want to pay the parsing price for
-     *  values we are not interested in keep in sync with `parse`
+    /** What is known of a subprogram, some of it from the entry an out-of-line
+     *  copy of an inlined subprogram refers to.
      */
-    def skip(header: Header, form: Form)(implicit ds: BinaryFile): Unit = {
-      import Form._
-      form match {
-        case DW_FORM_strp =>
-          if (header.is64) skipBytes(LONG)
-          else skipBytes(INT)
-        case DW_FORM_data1 =>
-          skipBytes(BYTE)
-        case DW_FORM_data2 =>
-          skipBytes(SHORT)
-        case DW_FORM_data4 =>
-          skipBytes(INT)
-        case DW_FORM_addr =>
-          skipBytes(header.address_size)
-        case DW_FORM_flag =>
-          skipBytes(BYTE)
-        case DW_FORM_ref_addr =>
-          if (header.is64) skipBytes(LONG)
-          else skipBytes(INT)
-        case DW_FORM_sec_offset =>
-          if (header.is64) skipBytes(LONG)
-          else skipBytes(INT)
-        case DW_FORM_flag_present                              =>
-        case DW_FORM_udata | DW_FORM_sdata | DW_FORM_ref_udata =>
-          skip_leb128()
-        case DW_FORM_ref8 | DW_FORM_data8 | DW_FORM_ref_sig8 =>
-          skipBytes(LONG)
-        case DW_FORM_ref4 =>
-          skipBytes(INT)
-        case DW_FORM_ref2 =>
-          skipBytes(SHORT)
-        case DW_FORM_ref1 =>
-          skipBytes(BYTE)
-        case DW_FORM_exprloc | DW_FORM_block =>
-          skipBytes(Integer.toUnsignedLong(read_unsigned_leb128()))
-        case DW_FORM_block1 =>
-          skipBytes(uint8().toLong)
-        case DW_FORM_block2 =>
-          skipBytes(uint16().toLong)
-        case DW_FORM_block4 =>
-          skipBytes(uint32().toLong)
-        case DW_FORM_indirect =>
-          skip(header, read_unsigned_leb128())
-        case DW_FORM_string =>
-          while (ds.readByte() != 0) {}
-        case _ =>
-          throw new Exception(s"Unsupported form: $form")
+    private class Declaration {
+      var name = NoString
+      var file, line = 0
+
+      def read(abbrev: Abbrev, sections: Sections, depth: Int = 0)(implicit
+          unit: CompileUnit,
+          bf: BinaryFile
+      ): Unit = {
+        var linkageName, plainName = NoString
+        var origin = -1L
+        var i = 0
+        while (i < abbrev.forms.length) {
+          val form = abbrev.forms(i)
+          abbrev.attributes(i) match {
+            case Attribute.DW_AT_linkage_name =>
+              linkageName = readString(form, sections)
+            case Attribute.DW_AT_name => plainName = readString(form, sections)
+            case Attribute.DW_AT_decl_file if file == 0 =>
+              file = readUnsigned(form).toInt
+            case Attribute.DW_AT_decl_line if line == 0 =>
+              line = readUnsigned(form).toInt
+            case Attribute.DW_AT_abstract_origin | Attribute.DW_AT_specification
+                if form != Form.DW_FORM_ref_addr =>
+              origin = unit.offset + readUnsigned(form)
+            case _ => skip(form)
+          }
+          i += 1
+        }
+        if (name == NoString)
+          name = if (linkageName != NoString) linkageName else plainName
+        if (origin >= 0 && depth < 4) {
+          val pos = bf.position()
+          bf.seek(origin)
+          val abbrev = unit.readAbbrev()
+          if (abbrev != null) read(abbrev, sections, depth + 1)
+          bf.seek(pos)
+        }
       }
+    }
 
+    /** The 0-terminated string, null if there is none. */
+    private def readBytes(
+        offset: Long
+    )(implicit bf: BinaryFile): Array[Byte] =
+      if (offset == NoString) null
+      else {
+        bf.seek(offset)
+        bf.readWhile(_ != 0) :+ 0.toByte
+      }
+  }
+
+  private def readUInt32()(implicit bf: BinaryFile): Long =
+    Integer.toUnsignedLong(uint32().toInt)
+
+  private def readOffset(is64: Boolean)(implicit bf: BinaryFile): Long =
+    if (is64) uint64() else readUInt32()
+
+  private def readAddress(form: Form)(implicit
+      unit: CompileUnit,
+      bf: BinaryFile
+  ): Long = {
+    if (form != Form.DW_FORM_addr) damaged(s"address form $form")
+    readAddress()
+  }
+
+  private def readAddress()(implicit
+      unit: CompileUnit,
+      bf: BinaryFile
+  ): Long =
+    if (unit.addressSize == 4) readUInt32() else uint64()
+
+  private def readString(form: Form, sections: Sections)(implicit
+      unit: CompileUnit,
+      bf: BinaryFile
+  ): Long = form match {
+    case Form.DW_FORM_strp   => sections.str.offset + readOffset(unit.is64)
+    case Form.DW_FORM_string =>
+      val offset = bf.position()
+      skip(form)
+      offset
+    case _ =>
+      skip(form)
+      NoString
+  }
+
+  /** Reads a constant, a reference or an offset. */
+  private def readUnsigned(
+      form: Form
+  )(implicit unit: CompileUnit, bf: BinaryFile): Long = form match {
+    case Form.DW_FORM_data1 | Form.DW_FORM_ref1      => uint8().toLong
+    case Form.DW_FORM_data2 | Form.DW_FORM_ref2      => uint16().toLong
+    case Form.DW_FORM_data4 | Form.DW_FORM_ref4      => readUInt32()
+    case Form.DW_FORM_data8 | Form.DW_FORM_ref8      => uint64()
+    case Form.DW_FORM_udata | Form.DW_FORM_ref_udata =>
+      Integer.toUnsignedLong(read_unsigned_leb128())
+    case Form.DW_FORM_sdata      => read_signed_leb128().toLong
+    case Form.DW_FORM_sec_offset => readOffset(unit.is64)
+    case _                       => damaged(s"constant form $form")
+  }
+
+  private def skip(
+      form: Form
+  )(implicit unit: CompileUnit, bf: BinaryFile): Unit = {
+    import Form._
+    form match {
+      case DW_FORM_flag_present                              =>
+      case DW_FORM_data1 | DW_FORM_ref1 | DW_FORM_flag       => skipBytes(1)
+      case DW_FORM_data2 | DW_FORM_ref2                      => skipBytes(2)
+      case DW_FORM_data4 | DW_FORM_ref4                      => skipBytes(4)
+      case DW_FORM_data8 | DW_FORM_ref8 | DW_FORM_ref_sig8   => skipBytes(8)
+      case DW_FORM_udata | DW_FORM_sdata | DW_FORM_ref_udata =>
+        skip_leb128()
+      case DW_FORM_strp | DW_FORM_sec_offset =>
+        skipBytes(if (unit.is64) 8 else 4)
+      case DW_FORM_addr     => skipBytes(unit.addressSize)
+      case DW_FORM_ref_addr =>
+        // The size of an address in version 2
+        if (unit.version == 2) skipBytes(unit.addressSize)
+        else skipBytes(if (unit.is64) 8 else 4)
+      case DW_FORM_string                  => while (bf.readByte() != 0) {}
+      case DW_FORM_exprloc | DW_FORM_block =>
+        skipBytes(Integer.toUnsignedLong(read_unsigned_leb128()))
+      case DW_FORM_block1   => skipBytes(uint8().toLong)
+      case DW_FORM_block2   => skipBytes(uint16().toLong)
+      case DW_FORM_block4   => skipBytes(readUInt32())
+      case DW_FORM_indirect => skip(read_unsigned_leb128())
+      case _                => damaged(s"unsupported form $form")
     }
   }
 
-  def skip_leb128()(implicit ds: BinaryFile): Unit = {
+  def skip_leb128()(implicit bf: BinaryFile): Unit =
+    while ((bf.readByte() & 0x80) != 0) {}
+
+  def read_unsigned_leb128()(implicit bf: BinaryFile): Int = {
+    var result = 0
+    var shift = 0
+    var byte = 0
     while ({
-      val byte = ds.readByte()
-      (byte & 0x80.toByte) != 0
+      byte = bf.readByte().toInt
+      if (shift < 32) result |= (byte & 0x7f) << shift
+      shift += 7
+      (byte & 0x80) != 0
     }) {}
-  }
-
-  def read_unsigned_leb128()(implicit ds: BinaryFile): Int = {
-    var result = 0
-    var shift = 0
-    var stop = false
-    while (!stop) {
-      val byte = ds.readByte().toInt
-      result |= (byte & 0x7f) << shift
-      stop = (byte & 0x80) == 0
-      shift += 7
-    }
-
     result
   }
 
-  def read_signed_leb128()(implicit ds: BinaryFile): Int = {
+  def read_signed_leb128()(implicit bf: BinaryFile): Int = {
     var result = 0
     var shift = 0
-    var stop = false
-    val size = 32
-    var byte: Byte = 0
-    while (!stop) {
-      byte = ds.readByte()
-      result |= (byte & 0x7f) << shift
-      stop = (byte & 0x80) == 0
+    var byte = 0
+    while ({
+      byte = bf.readByte().toInt
+      if (shift < 32) result |= (byte & 0x7f) << shift
       shift += 7
-    }
-
-    if ((shift < 32) && ((byte & 0x40) != 0)) {
-      result |= -(1 << shift)
-    }
-
+      (byte & 0x80) != 0
+    }) {}
+    if (shift < 32 && (byte & 0x40) != 0) result |= -(1 << shift)
     result
+  }
+
+  private object LineOpcode {
+    final val DW_LNS_copy = 1
+    final val DW_LNS_advance_pc = 2
+    final val DW_LNS_advance_line = 3
+    final val DW_LNS_set_file = 4
+    final val DW_LNS_const_add_pc = 8
+    final val DW_LNS_fixed_advance_pc = 9
+
+    final val DW_LNE_end_sequence = 1
+    final val DW_LNE_set_address = 2
   }
 
   type Attribute = Int
@@ -500,7 +639,10 @@ private[runtime] object DWARF {
     final val DW_AT_decl_file = 0x3a
     final val DW_AT_decl_line = 0x3b
     final val DW_AT_declaration = 0x3c
+    final val DW_AT_specification = 0x47
     final val DW_AT_ranges = 0x55
+    final val DW_AT_call_file = 0x58
+    final val DW_AT_call_line = 0x59
     final val DW_AT_linkage_name = 0x6e
   }
 
@@ -533,22 +675,6 @@ private[runtime] object DWARF {
     final val DW_FORM_exprloc = 0x18
     final val DW_FORM_flag_present = 0x19
     final val DW_FORM_ref_sig8 = 0x20
-
-    // DWARF v4 7.5.4 describes which form belongs to which classes
-    def isConstantClass(form: Form): Boolean =
-      form match {
-        case DW_FORM_data2 | DW_FORM_data4 | DW_FORM_data8 | DW_FORM_sdata |
-            DW_FORM_udata =>
-          true
-        case _ => false
-      }
-
-    def isAddressClass(form: Form): Boolean =
-      form match {
-        case DW_FORM_addr => true
-        case _            => false
-      }
-
   }
 
   type Tag = Int
@@ -595,71 +721,4 @@ private[runtime] object DWARF {
     final val DW_TAG_subprogram = 0x2e
     final val DW_TAG_template_type_param = 0x2f
   }
-
-  object Lines {
-
-    def parse(section: Section)(implicit bf: BinaryFile) = {
-      bf.seek(section.offset.toLong)
-      val header = Header.parse()
-    }
-    case class Header(
-        unit_length: Int,
-        version: Short,
-        header_length: Int,
-        minimum_instruction_length: Byte,
-        maximum_operations_per_instruction: Byte,
-        default_is_stmt: Byte,
-        line_base: Byte,
-        line_range: Byte,
-        opcode_base: Byte,
-        standard_opcode_lengths: Array[Byte],
-        include_directories: Seq[String],
-        file_names: Seq[String]
-    )
-    object Header {
-      def parse()(implicit ds: BinaryFile) = {
-        val unit_length = uint32()
-        val version = uint16()
-        val header_length = uint32()
-        val minimum_instruction_length = uint8()
-        val maximum_operations_per_instruction = uint8()
-        val default_is_stmt = uint8() == 1
-        val line_base = uint8()
-        val line_range = uint8()
-        val opcode_base = uint8()
-      }
-    }
-    class Registers private (
-        var address: Long,
-        var op_index: Int,
-        var file: Int,
-        var line: Int,
-        var column: Int,
-        var is_stmt: Boolean,
-        var basic_block: Boolean,
-        var end_sequence: Boolean,
-        var prologue_end: Boolean,
-        var epilogue_begin: Boolean,
-        var isa: Int,
-        var descriminator: Int
-    )
-    object Registers {
-      def apply(default_is_stmt: Boolean) =
-        new Registers(
-          address = 0L,
-          op_index = 0,
-          file = 1,
-          line = 1,
-          column = 0,
-          is_stmt = default_is_stmt,
-          basic_block = false,
-          end_sequence = false,
-          prologue_end = false,
-          epilogue_begin = false,
-          isa = 0,
-          descriminator = 0
-        )
-    }
-  }
-
 }
