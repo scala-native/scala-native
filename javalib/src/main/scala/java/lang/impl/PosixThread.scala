@@ -130,10 +130,9 @@ private[java] class PosixThread(
 
   override def setPriority(
       priority: CInt
-  ): Unit = if (isMultithreadingEnabled) {
+  ): Unit = if (isMultithreadingEnabled) this.synchronized {
     // The handle is not valid after the thread exits
-    this.synchronized {
-      if (terminated) return
+    if (!terminated) {
       val schedParam = stackalloc[sched_param]()
       val policy = stackalloc[CInt]()
       if (0 == pthread_getschedparam(handle, policy, schedParam)) {

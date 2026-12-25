@@ -1,5 +1,7 @@
 package scala.scalanative.runtime
 
+import java.util.concurrent.FutureTask
+
 import org.junit.Assert._
 import org.junit.{BeforeClass, Test}
 
@@ -17,29 +19,51 @@ object NativeThreadPriorityTest {
 
 class NativeThreadPriorityTest {
 
-  private def assertSetsMaxPriority(): Unit = if (!isWindows) {
-    val thread = Thread.currentThread()
-    val previous = thread.getPriority()
-    thread.setPriority(Thread.MAX_PRIORITY)
-    try {
+  private def assertNativePriority(expected: (CInt, CInt) => CInt): Unit =
+    if (!isWindows) {
       val policy = stackalloc[CInt]()
       val param = stackalloc[sched_param]()
       assertEquals(0, pthread_getschedparam(pthread_self(), policy, param))
-      assertEquals(sched_get_priority_max(!policy), param.priority)
-    } finally thread.setPriority(previous)
+      val min = sched_get_priority_min(!policy)
+      val max = sched_get_priority_max(!policy)
+      assertEquals(expected(min, max), param.priority)
+    }
+
+  private def assertSetsMaxPriority(): Unit = {
+    val thread = Thread.currentThread()
+    val previous = thread.getPriority()
+    thread.setPriority(Thread.MAX_PRIORITY)
+    try assertNativePriority((_, max) => max)
+    finally thread.setPriority(previous)
+  }
+
+  private def onThread(priority: Int)(task: => Unit): Thread = {
+    val future = new FutureTask[Unit](() => task)
+    val thread = new Thread(future)
+    thread.setPriority(priority)
+    thread.start()
+    future.get()
+    thread.join()
+    thread
   }
 
   // The test runner uses the main thread
   @Test def ofMainThread(): Unit = assertSetsMaxPriority()
 
-  @Test def ofStartedThread(): Unit = {
-    var failure: Throwable = null
-    val thread = new Thread(() =>
-      try assertSetsMaxPriority()
-      catch { case ex: Throwable => failure = ex }
-    )
-    thread.start()
-    thread.join()
-    if (failure != null) throw failure
+  @Test def ofStartedThread(): Unit =
+    onThread(Thread.NORM_PRIORITY)(assertSetsMaxPriority())
+
+  // The system can give the pthread_t of an exited thread to a new one
+  @Test def ofTerminatedThread(): Unit = {
+    var terminated = onThread(Thread.MIN_PRIORITY)(())
+    for (_ <- 0 until 200) {
+      Thread.sleep(1)
+      terminated = onThread(Thread.MIN_PRIORITY) {
+        // Thread.start sets the priority after this thread is running
+        Thread.currentThread().setPriority(Thread.MIN_PRIORITY)
+        terminated.setPriority(Thread.MAX_PRIORITY)
+        assertNativePriority((min, _) => min)
+      }
+    }
   }
 }

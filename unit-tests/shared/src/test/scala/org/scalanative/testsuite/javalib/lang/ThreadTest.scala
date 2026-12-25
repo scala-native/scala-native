@@ -134,20 +134,6 @@ class ThreadTest {
     assertEquals(previous, thread.getPriority())
   }
 
-  @Test def setPriorityOfTerminatedThread(): Unit = {
-    assumeMultithreadingIsEnabled()
-
-    // glibc unmaps such a stack, which holds the pthread_t, when a thread exits
-    val stackSize = 64L * 1024 * 1024
-    val thread =
-      new Thread(null, () => (), "terminated-priority-test", stackSize)
-    thread.start()
-    thread.join()
-    Thread.sleep(100)
-    thread.setPriority(Thread.MAX_PRIORITY)
-    assertEquals(Thread.State.TERMINATED, thread.getState())
-  }
-
   @Test def setPriorityDoesNotTakeMonitorOfThread(): Unit = {
     assumeMultithreadingIsEnabled()
 
