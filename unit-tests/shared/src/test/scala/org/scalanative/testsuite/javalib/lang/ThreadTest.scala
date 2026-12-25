@@ -10,7 +10,7 @@ package org.scalanative.testsuite.javalib.lang
 
 import java.lang._
 import java.util.concurrent.atomic.AtomicReference
-import java.util.concurrent.{Executors, FutureTask}
+import java.util.concurrent.{CountDownLatch, Executors, FutureTask, TimeUnit}
 
 import org.junit.Assert._
 import org.junit.Test
@@ -68,6 +68,28 @@ class ThreadTest {
 
     assumeSupportsStackTraces()
     assertStartsInThreadTest(own.get())
+  }
+
+  @Test def startWhileHoldingMonitorTakenByGetId(): Unit = {
+    assumeMultithreadingIsEnabled()
+
+    val started = new CountDownLatch(1)
+    val thread = new Thread(() => started.countDown()) {
+      override def getId(): scala.Long = this.synchronized(super.getId())
+    }
+    thread.setDaemon(true)
+    val start = new FutureTask[Unit](() =>
+      thread.synchronized {
+        thread.start()
+        assertTrue(started.await(10, TimeUnit.SECONDS))
+      }
+    )
+    val starter = new Thread(start)
+    starter.setDaemon(true)
+    starter.start()
+    start.get(20, TimeUnit.SECONDS)
+    thread.join(10000)
+    assertFalse(thread.isAlive())
   }
 
   @deprecated

@@ -8,7 +8,9 @@ import scala.annotation.nowarn
 
 import scala.scalanative.annotation.alwaysinline
 import scala.scalanative.concurrent.NativeExecutionContext
-import scala.scalanative.meta.LinktimeInfo.{isMultithreadingEnabled, isWindows}
+import scala.scalanative.meta.LinktimeInfo.{
+  isLinux, isMultithreadingEnabled, isWindows
+}
 import scala.scalanative.runtime.GC.{ThreadRoutineArg, ThreadStartRoutine}
 import scala.scalanative.runtime.Intrinsics._
 import scala.scalanative.runtime.ffi.stdatomic.atomic_thread_fence
@@ -138,15 +140,35 @@ trait NativeThread {
   /** Names the OS thread, best effort. Unless called by this thread, the caller
    *  holds the monitor of `thread`, which keeps the OS thread from exiting.
    */
-  @nowarn("msg=Catching Throwable")
   final def setName(name: String): Unit = {
     val isCurrent = NativeThread.currentNativeThread eq this
-    // External threads belong to the host, the main thread has no handle
-    if (!isExternalThread && (state ne State.Terminated) &&
-        (isCurrent || !isMainThread))
-      try setOSThreadName(name, isCurrent)
-      catch { case _: jl.Throwable => () }
+    // The main thread has no handle, on Linux its name is the process name
+    def canBeNamed =
+      if (isLinux) !isMainThread
+      else isCurrent || !isMainThread
+    // External threads belong to the host
+    if (!isExternalThread && (state ne State.Terminated) && canBeNamed)
+      trySetOSThreadName(name, isCurrent)
   }
+
+  /** Called by this thread when it starts. Must not run user code, e.g.
+   *  `Thread.getId`, nor take the monitor of `thread`: the caller of
+   *  `Thread.start` can hold it and wait for this thread.
+   */
+  private[runtime] final def setInitialName(): Unit = {
+    var name: String = null
+    // Repeated if Thread.setName, which sets the field first, ran meanwhile
+    while (name ne thread.getName()) {
+      name = thread.getName()
+      trySetOSThreadName(name, isCurrent = true)
+    }
+  }
+
+  @nowarn("msg=Catching Throwable")
+  private def trySetOSThreadName(name: String, isCurrent: Boolean): Unit =
+    try setOSThreadName(name, isCurrent)
+    catch { case _: jl.Throwable => () }
+
   protected def setOSThreadName(name: String, isCurrent: Boolean): Unit = ()
 
   @alwaysinline
@@ -397,8 +419,6 @@ object NativeThread {
     )
     StackOverflowGuards.setup(isMainThread = false)
     nativeThread.bindGCThreadHandle()
-    // Thread.start holds the thread's monitor until the state changes
-    nativeThread.setName(thread.getName())
 
     nativeThread.state = State.Running
     atomic_thread_fence(memory_order_seq_cst)
@@ -407,6 +427,7 @@ object NativeThread {
       // Ensure Java Thread already assigned the Native Thread instance
       // Otherwise park/unpark events might be lost
       while (thread.getState() == Thread.State.NEW) onSpinWait()
+      nativeThread.setInitialName()
       thread.run()
     } catch {
       case ex: jl.Throwable =>
