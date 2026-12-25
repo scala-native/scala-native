@@ -11,7 +11,6 @@ import scala.scalanative.junit.utils.AssumesHelper
 object ThrowableStackTraceTest {
   @BeforeClass
   def checkRuntime(): Unit = {
-    AssumesHelper.assumeNotASAN()
     AssumesHelper.assumeSupportsStackTraces()
   }
 
