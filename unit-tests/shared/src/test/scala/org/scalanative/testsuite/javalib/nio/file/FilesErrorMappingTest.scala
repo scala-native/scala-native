@@ -167,6 +167,74 @@ class FilesErrorMappingTest {
     }
   }
 
+  private def assertRealPath(path: Path, expected: Path): Unit =
+    assertEquals(
+      path.toString,
+      expected,
+      path.toRealPath(LinkOption.NOFOLLOW_LINKS)
+    )
+
+  @Test def toRealPathWithoutFollowingLinksRemovesDots(): Unit =
+    withTempDirectory { tmp =>
+      val dir = tmp.toRealPath()
+      val file = Files.createFile(dir.resolve("file"))
+      val existing = Files.createFile(dir.resolve("existing"))
+      val sub = Files.createDirectory(dir.resolve("sub"))
+      Files.createDirectory(sub.resolve("deep"))
+      val root = dir.getRoot()
+      Seq(
+        dir.resolve("file/../existing") -> existing,
+        dir.resolve("sub/../existing") -> existing,
+        dir.resolve("./existing") -> existing,
+        dir.resolve("file/.") -> file,
+        dir.resolve("sub/.") -> sub,
+        dir.resolve("sub/..") -> dir,
+        dir.resolve("sub/deep/../../existing") -> existing,
+        root.resolve("..").resolve(root.relativize(existing)) -> existing,
+        root.resolve("..") -> root
+      ).foreach {
+        case (path, expected) => assertRealPath(path, expected)
+      }
+    }
+
+  // Windows removes these names without looking at them
+  @Test def toRealPathWithoutFollowingLinksKeepsDotsAfterLinksOnUnix(): Unit = {
+    assumeFalse(isWindows)
+    withTempDirectory { tmp =>
+      val dir = tmp.toRealPath()
+      val deep = Files.createDirectories(dir.resolve("sub/deep"))
+      Files.createFile(dir.resolve("sub/in"))
+      Files.createFile(dir.resolve("existing"))
+      Files.createSymbolicLink(dir.resolve("link"), deep)
+      Files.createSymbolicLink(dir.resolve("dangling"), dir.resolve("gone"))
+
+      Seq(
+        "link/.." -> "link/..",
+        "link/../in" -> "link/../in",
+        "link/../deep/../in" -> "link/../in",
+        "sub/../link/./../in" -> "link/../in",
+        "dangling/." -> "dangling"
+      ).foreach {
+        case (path, expected) =>
+          assertRealPath(dir.resolve(path), dir.resolve(expected))
+      }
+
+      Seq(
+        "missing/.." -> "missing",
+        "missing/../existing" -> "missing",
+        "link/../existing" -> "link/../existing",
+        "dangling/../existing" -> "dangling/../existing"
+      ).foreach {
+        case (path, missing) =>
+          val e = assertThrows(
+            classOf[NoSuchFileException],
+            dir.resolve(path).toRealPath(LinkOption.NOFOLLOW_LINKS)
+          )
+          assertEquals(path, dir.resolve(missing).toString, e.getFile())
+      }
+    }
+  }
+
   @Test def toRealPathInUntraversableDirectoryThrowsAccessDenied(): Unit =
     withUntraversableDirectory { link =>
       val e = assertThrows(

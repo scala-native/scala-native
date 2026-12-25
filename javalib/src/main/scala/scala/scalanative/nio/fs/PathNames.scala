@@ -3,14 +3,21 @@ package scala.scalanative.nio.fs
 /** Operations on the names of a path shared by the Unix and Windows paths. */
 private[fs] object PathNames {
 
-  /** Names without redundant ones, `..` can't leave the root. */
-  def normalize(names: Seq[String], rooted: Boolean): List[String] =
+  /** Names without redundant ones, `..` can't leave the root. A name before
+   *  `..` is removed if `canRemove` accepts the reversed names up to it.
+   */
+  def normalize(
+      names: Seq[String],
+      rooted: Boolean,
+      canRemove: List[String] => Boolean = _ => true
+  ): List[String] =
     names
       .foldLeft(List.empty[String]) {
-        case (acc, "" | ".")                      => acc
-        case (acc, "..") if acc.isEmpty && rooted => acc
-        case (head :: tail, "..") if head != ".." => tail
-        case (acc, name)                          => name :: acc
+        case (acc, "" | ".")                                              => acc
+        case (acc, "..") if acc.isEmpty && rooted                         => acc
+        case (acc @ head :: tail, "..") if head != ".." && canRemove(acc) =>
+          tail
+        case (acc, name) => name :: acc
       }
       .reverse
 

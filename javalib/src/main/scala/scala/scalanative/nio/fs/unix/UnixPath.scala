@@ -195,8 +195,20 @@ class UnixPath(private val fs: UnixFileSystem, rawPath: String) extends Path {
 
   override def toRealPath(options: Array[LinkOption]): Path = {
     if (options.contains(LinkOption.NOFOLLOW_LINKS)) {
-      Files.readAttributes(absPath, classOf[BasicFileAttributes], options)
-      absPath
+      def absolute(names: List[String]) =
+        new UnixPath(fs, names.mkString("/", "/", ""))
+      def attributes(path: Path) =
+        Files.readAttributes(path, classOf[BasicFileAttributes], options)
+
+      val names = PathNames.normalize(
+        (0 until absPath.getNameCount()).map(absPath.getNameString),
+        rooted = true,
+        canRemove =
+          prefix => !attributes(absolute(prefix.reverse)).isSymbolicLink()
+      )
+      val real = absolute(names)
+      attributes(real)
+      real
     } else {
       new UnixPath(fs, toFile().getCanonicalPath()) match {
         case p if Files.exists(p, Array.empty) => p
