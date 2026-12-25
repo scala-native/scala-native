@@ -42,8 +42,6 @@ typedef struct {
         semaphore_t startWorkers;
         semaphore_t startMaster;
         atomic_uint_fast8_t phase;
-        // GC threads that may be taking packets from mark.foundWeakRefs
-        atomic_int nullifying;
         int count;
         void *all;
     } gcThreads;

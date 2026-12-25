@@ -150,11 +150,7 @@ void *GCThread_loop(void *arg) {
             GCThread_mark(heap, stats);
             break;
         case gc_nullify:
-            heap->gcThreads.nullifying++;
-            // The phase may have ended before this thread was counted
-            if (heap->gcThreads.phase == gc_nullify)
-                GCThread_nullify(heap, stats);
-            heap->gcThreads.nullifying--;
+            GCThread_nullify(heap, stats);
             break;
         case gc_sweep:
             GCThread_sweep(thread, heap, stats);
@@ -194,11 +190,7 @@ void *GCThread_loopMaster(void *arg) {
             GCThread_markMaster(heap, stats);
             break;
         case gc_nullify:
-            heap->gcThreads.nullifying++;
-            // The phase may have ended before this thread was counted
-            if (heap->gcThreads.phase == gc_nullify)
-                GCThread_nullifyMaster(heap, stats);
-            heap->gcThreads.nullifying--;
+            GCThread_nullifyMaster(heap, stats);
             break;
         case gc_sweep:
             GCThread_sweepMaster(thread, heap, stats);
