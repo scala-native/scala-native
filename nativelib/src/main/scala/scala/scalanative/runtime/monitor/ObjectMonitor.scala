@@ -387,6 +387,7 @@ private[monitor] class ObjectMonitor(obj: Object)
         case _                => null
       }
       if (vt != null) node.pinnedVirtualThread = vt.isPinned
+      var cannotSuspend = false
       var native = NativeThread.currentNativeThread
       val waitStart = System.nanoTime()
       try {
@@ -401,7 +402,7 @@ private[monitor] class ObjectMonitor(obj: Object)
           // iteration never leaves node.pinnedVirtualThread sticky before unmount.
           val unpinnedVT =
             if (vt != null) {
-              val currentlyPinned = vt.isPinned
+              val currentlyPinned = cannotSuspend || vt.isPinned
               node.pinnedVirtualThread = currentlyPinned
               !currentlyPinned
             } else false
@@ -438,6 +439,10 @@ private[monitor] class ObjectMonitor(obj: Object)
                     }
                   }
               }
+            } catch {
+              // Still mounted, see VirtualThread.suspendOnContinuationStack.
+              // `synchronized` must not fail for that: block the carrier.
+              case _: Throwable => cannotSuspend = true
             } finally {
               // Re-read currentNativeThread: VT may resume on another carrier.
               // Only restore prevCarrierState if still on originalCarrier.

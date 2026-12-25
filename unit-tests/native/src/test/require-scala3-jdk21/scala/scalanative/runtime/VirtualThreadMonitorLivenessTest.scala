@@ -529,11 +529,41 @@ class VirtualThreadMonitorLivenessTest {
     }
   }
 
+  /** A virtual thread cannot suspend inside a multi-shot boundary: it blocks
+   *  its carrier until it can enter the monitor.
+   */
+  @Test def monitorEnterInsideMultiShotBoundary(): Unit = {
+    AssumesHelper.assumeSupportsVirtualThreads()
+    Assume.assumeTrue(isMultiShotContinuationsSupported)
+
+    val lock = new Object
+    val scheduler = new SingleCarrierScheduler
+    val entered = new AtomicBoolean(false)
+    val failure = new AtomicReference[java.lang.Throwable]()
+
+    try {
+      val entrant = scheduler.newThread { () =>
+        try
+          insideMultiShotBoundary {
+            lock.synchronized { entered.set(Thread.holdsLock(lock)) }
+          }
+        catch { case ex: java.lang.Throwable => failure.set(ex) }
+      }
+      lock.synchronized {
+        inflate(lock)
+        entrant.start()
+        awaitState(entrant, Thread.State.BLOCKED)
+      }
+      join(entrant)
+      assertNull(failure.get())
+      assertTrue(entered.get())
+    } finally scheduler.shutdown()
+  }
+
   @Test def failedCaptureRestoresRunningState(): Unit = {
     AssumesHelper.assumeSupportsVirtualThreads()
     Assume.assumeTrue(isMultiShotContinuationsSupported)
 
-    val held = new Object
     val waitLock = new Object
     val nextLock = new Object
     val scheduler = new SingleCarrierScheduler
@@ -561,9 +591,6 @@ class VirtualThreadMonitorLivenessTest {
         expectFailedCapture(
           waitLock.synchronized { waitLock.wait() }
         )
-        expectFailedCapture(
-          held.synchronized {}
-        )
         reachedNextLock.countDown()
         // Must still be unpinned and able to unmount on a subsequent contended monitor
         nextLock.synchronized {
@@ -579,18 +606,15 @@ class VirtualThreadMonitorLivenessTest {
     try {
       nextLock.synchronized {
         inflate(nextLock)
-        held.synchronized {
-          inflate(held)
-          vt.start()
-          await(reachedNextLock)
-        }
+        vt.start()
+        await(reachedNextLock)
         awaitState(vt, Thread.State.BLOCKED)
         scheduler.awaitUnmounted()
       }
       await(acquiredNext)
       join(vt)
       assertNull(failure.get())
-      assertEquals(3, caughtCount.get())
+      assertEquals(2, caughtCount.get())
     } finally scheduler.shutdown()
   }
 }
