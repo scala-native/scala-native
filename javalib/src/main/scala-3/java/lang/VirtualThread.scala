@@ -101,18 +101,13 @@ private[java] final class VirtualThread(
       generation
     }
 
-  private[java] def consumeResume(): () => Unit | Null = {
-    var prevGeneration = 0L
-    val continue = resumeLock.synchronized {
-      val c = resumeExecution
-      prevGeneration = activeResumeGeneration
+  private[java] def consumeResume(): () => Unit | Null =
+    resumeLock.synchronized {
+      val continue = resumeExecution
       resumeExecution = null
       activeResumeGeneration = 0L
-      c
+      continue
     }
-    if (prevGeneration != 0L) cancelWakeRetry(prevGeneration)
-    continue
-  }
 
   private def claimWakeFailureReport(generation: Long): scala.Boolean =
     resumeLock.synchronized {
@@ -478,6 +473,10 @@ private[java] final class VirtualThread(
   /** Called by the monitor when notifying a VT (wait) or when a VT acquires after block (enter). Consumes the block
    *  permit, not the park permit. After a failure this thread will still wake up on its own, but not now: the monitor
    *  has to wake another one.
+   *
+   *  The caller leaves a monitor and does not expect that to use up its park permit, as the locks of a scheduler do.
+   *  `DefaultVirtualThreadScheduler` has none here. Otherwise the caller gets a permit back; an early return from
+   *  `park` is allowed.
    */
   override protected def doScheduleWithResume(
       resume: () => Unit,
@@ -488,6 +487,9 @@ private[java] final class VirtualThread(
       case ex: Throwable =>
         retryUnblock(new VirtualThread.WakeRetry(this, resume, generation))
         throw ex
+    } finally {
+      val caller = Thread.currentThread()
+      if ((scheduler ne DefaultVirtualThreadScheduler) && (caller ne this)) LockSupport.unpark(caller)
     }
 
   /** The next attempt to wake this thread after a failed one. An attempt leaves this field before it starts, so one
@@ -515,6 +517,7 @@ private[java] final class VirtualThread(
     }
   }
 
+  /** Called on the carrier: the lock of the timer must not use up the park permit of this thread. */
   private def cancelWakeRetry(upToGeneration: Long): Unit = {
     val due = wakeRetry
     if (due != null && due.generation <= upToGeneration &&
@@ -1350,6 +1353,7 @@ object VirtualThread {
                   vt.cancelTimeoutTask(vt.activeResumeGeneration)
                   vt.setParkPermit(false) // consume park event
                 } else if (initialState == State.Unblocked) {
+                  vt.cancelWakeRetry(vt.activeResumeGeneration)
                   vt.setBlockPermit(false) // consume block event
                 }
               }

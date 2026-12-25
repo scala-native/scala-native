@@ -3,6 +3,7 @@ package scala.scalanative.runtime
 import java.util.concurrent.atomic.{
   AtomicBoolean, AtomicInteger, AtomicReference
 }
+import java.util.concurrent.locks.LockSupport
 import java.util.concurrent.{
   ConcurrentLinkedQueue, CountDownLatch, ExecutorService, Executors,
   RejectedExecutionException, TimeUnit
@@ -557,6 +558,55 @@ class VirtualThreadMonitorLivenessTest {
       join(entrant)
       assertNull(failure.get())
       assertTrue(entered.get())
+    } finally scheduler.shutdown()
+  }
+
+  /** Leaving a monitor runs the scheduler of an entrant. The locks in there
+   *  must not use up the park permit of the thread that leaves.
+   */
+  @Test def monitorExitKeepsParkPermit(): Unit = {
+    AssumesHelper.assumeSupportsVirtualThreads()
+
+    val lock = new Object
+    val parks = new AtomicInteger(0)
+    val scheduler = new SingleCarrierScheduler {
+      override def execute(task: Runnable): Unit = {
+        // As a contended java.util.concurrent lock does
+        LockSupport.parkNanos(1L)
+        parks.incrementAndGet()
+        super.execute(task)
+      }
+    }
+
+    def check(newOwner: Runnable => Thread): Unit = {
+      val owned = new CountDownLatch(1)
+      val leave = new AtomicBoolean(false)
+      val owner = newOwner { () =>
+        lock.synchronized {
+          inflate(lock)
+          owned.countDown()
+          while (!leave.get()) Thread.onSpinWait()
+        }
+        // Returns because of the permit from before the monitor was left
+        LockSupport.park()
+      }
+      owner.start()
+      await(owned)
+      val entrant = scheduler.newThread(() => lock.synchronized {})
+      entrant.start()
+      awaitState(entrant, Thread.State.BLOCKED)
+      scheduler.awaitUnmounted()
+      parks.set(0)
+      LockSupport.unpark(owner)
+      leave.set(true)
+      join(entrant)
+      assertEquals(1, parks.get())
+      join(owner)
+    }
+
+    try {
+      check(platformThread(_))
+      check(Thread.ofVirtual().unstarted(_))
     } finally scheduler.shutdown()
   }
 
