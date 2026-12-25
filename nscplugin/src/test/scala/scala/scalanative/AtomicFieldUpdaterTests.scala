@@ -45,6 +45,9 @@ class AtomicFieldUpdaterTests {
        |  val boxedInts = AtomicReferenceFieldUpdater.newUpdater(
        |    classOf[Target], classOf[java.lang.Integer], "boxedInt"
        |  )
+       |  val wildcardRefs = AtomicReferenceFieldUpdater.newUpdater(
+       |    classOf[Target], (classOf[String]: Class[?]), "refValue"
+       |  )
        |}
        |"""
   )
@@ -304,6 +307,18 @@ class AtomicFieldUpdaterTests {
         "AtomicReferenceFieldUpdater.newUpdater(classOf[Target], classOf[String].asInstanceOf[Class[Object]], \"value\")"
       ) -> "type does not match field value",
       errorFor(
+        "@volatile var value: String = null",
+        "AtomicReferenceFieldUpdater.newUpdater(classOf[Target], classOf[String].asInstanceOf[Class[Object]], \"value\")"
+      ) -> "type does not match field value",
+      errorFor(
+        "@volatile var value: String = null; def bad[A <: AnyRef] = AtomicReferenceFieldUpdater.newUpdater(classOf[Target], classOf[String].asInstanceOf[Class[A]], \"value\")",
+        "bad[Object]"
+      ) -> "type does not match field value",
+      errorFor(
+        "@volatile var value: String = null",
+        "AtomicReferenceFieldUpdater.newUpdater(classOf[Target], classOf[String].asInstanceOf[Class[? >: Object]], \"value\")"
+      ) -> "type does not match field value",
+      errorFor(
         "@volatile var value: Int = 0; val name = \"value\"",
         "AtomicIntegerFieldUpdater.newUpdater(classOf[Target], name)"
       ) -> "field name must be a literal string",
@@ -434,6 +449,121 @@ class AtomicFieldUpdaterTests {
          |"""
     )
     assertFalse(error.isEmpty)
+  }
+
+  @Test def rejectsWidenedTargetClassCast(): Unit = {
+    val error = compilationError(
+      """|
+         |import java.util.concurrent.atomic.AtomicIntegerFieldUpdater
+         |class Base
+         |class Sub extends Base {
+         |  @volatile var subOnly: Int = 0
+         |}
+         |object Use {
+         |  val u: AtomicIntegerFieldUpdater[Base] =
+         |    AtomicIntegerFieldUpdater.newUpdater(
+         |      classOf[Sub].asInstanceOf[Class[Base]], "subOnly"
+         |    )
+         |}
+         |"""
+    )
+    assertTrue(error, error.contains("does not conform to"))
+  }
+
+  @Test def preservesSideEffectsOfClassTokenExpressions(): Unit = {
+    compileAndLoad(
+      "UpdaterSideEffects.scala" ->
+        """|
+           |import java.util.concurrent.atomic._
+           |class Target {
+           |  @volatile var intValue: Int = 0
+           |  @volatile var refValue: String = ""
+           |}
+           |object UpdaterSideEffects {
+           |  @noinline def makeTarget(): Target = new Target
+           |  @noinline def makeValue(): String = ""
+           |  def build() = AtomicReferenceFieldUpdater.newUpdater(
+           |    makeTarget().getClass.asInstanceOf[Class[Target]],
+           |    makeValue().getClass.asInstanceOf[Class[String]],
+           |    "refValue"
+           |  )
+           |}
+           |""".stripMargin
+    ) { defns =>
+      val buildMethod = defns
+        .collectFirst {
+          case d: Defn.Define
+              if d.name.top.id == "UpdaterSideEffects$" &&
+                d.name.sig.unmangled.show.contains("build") =>
+            d
+        }
+        .getOrElse(
+          throw new AssertionError("Missing UpdaterSideEffects$.build")
+        )
+      val callees = buildMethod.insts.collect {
+        case Inst.Let(_, Op.Method(_, sig), _) =>
+          sig.unmangled.show
+        case Inst.Let(_, Op.Call(_, Val.Global(m: Global.Member, _), _), _) =>
+          m.sig.unmangled.show
+      }
+      val targetIdx = callees.indexWhere(_.contains("makeTarget"))
+      val valueIdx = callees.indexWhere(_.contains("makeValue"))
+      val createIdx =
+        callees.indexWhere(_.contains("createReferenceFieldUpdater"))
+      assertTrue(s"expected makeTarget call in $callees", targetIdx >= 0)
+      assertTrue(s"expected makeValue call in $callees", valueIdx > targetIdx)
+      assertTrue(
+        s"expected createReferenceFieldUpdater after token evaluation in $callees",
+        createIdx > valueIdx
+      )
+    }
+
+    if (scala.util.Properties.versionNumberString.startsWith("3.")) {
+      compileAndLoad(
+        "InlineTokenSideEffects.scala" ->
+          """|
+             |import java.util.concurrent.atomic.AtomicIntegerFieldUpdater
+             |class Target { @volatile var intValue: Int = 0 }
+             |object InlineTokenSideEffects {
+             |  @noinline def makeTarget(): Target = new Target
+             |  inline def token = makeTarget().getClass
+             |  def build() = AtomicIntegerFieldUpdater.newUpdater(token, "intValue")
+             |}
+             |""".stripMargin
+      ) { defns =>
+        val buildMethod = defns
+          .collectFirst {
+            case d: Defn.Define
+                if d.name.top.id == "InlineTokenSideEffects$" &&
+                  d.name.sig.unmangled.show.contains("build") =>
+              d
+          }
+          .getOrElse(
+            throw new AssertionError("Missing InlineTokenSideEffects$.build")
+          )
+        val callees = buildMethod.insts.collect {
+          case Inst.Let(_, Op.Method(_, sig), _) =>
+            sig.unmangled.show
+          case Inst.Let(
+                _,
+                Op.Call(_, Val.Global(m: Global.Member, _), _),
+                _
+              ) =>
+            m.sig.unmangled.show
+        }
+        val targetIdx = callees.indexWhere(_.contains("makeTarget"))
+        val createIdx =
+          callees.indexWhere(_.contains("createIntegerFieldUpdater"))
+        assertTrue(
+          s"expected inlined makeTarget call in $callees",
+          targetIdx >= 0
+        )
+        assertTrue(
+          s"expected createIntegerFieldUpdater after makeTarget in $callees",
+          createIdx > targetIdx
+        )
+      }
+    }
   }
 
   @Test def rejectsStaticField(): Unit = {

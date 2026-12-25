@@ -633,6 +633,10 @@ abstract class PrepNativeInterop[G <: Global with Singleton](
       def classLiteral(tree: Tree, allowGetClass: Boolean): Option[Type] =
         tree match {
           case Literal(Constant(tpe: Type)) => Some(tpe.dealiasWiden)
+          case TypeApply(Select(predef, nme.classOf), List(tpeArg))
+              if predef.symbol == PredefModule &&
+                typer.checkClassTypeOrModule(tpeArg) =>
+            Some(tpeArg.tpe.dealiasWiden)
           case Apply(Select(receiver, _), Nil)
               if tree.symbol == Object_getClass || tree.symbol == Any_getClass =>
             val receiverType = receiver.tpe.dealiasWiden
@@ -644,8 +648,30 @@ abstract class PrepNativeInterop[G <: Global with Singleton](
                 castTpt.tpe.dealiasWiden.typeSymbol == ClassClass =>
             classLiteral(inner, allowGetClass)
           case Typed(inner, _) => classLiteral(inner, allowGetClass)
+          case Block(_, expr)  => classLiteral(expr, allowGetClass)
           case _               => None
         }
+      def isPureClassToken(tree: Tree): Boolean = tree match {
+        case Literal(Constant(_: Type)) =>
+          true
+        case TypeApply(Select(predef, nme.classOf), List(_))
+            if predef.symbol == PredefModule =>
+          treeInfo.isExprSafeToInline(predef)
+        case Apply(Select(receiver, _), Nil)
+            if tree.symbol == Object_getClass || tree.symbol == Any_getClass =>
+          receiver match {
+            case _: This | _: Super => true
+            case _                  => false
+          }
+        case TypeApply(Select(inner, _), List(castTpt))
+            if (tree.symbol == Any_asInstanceOf || tree.symbol == Object_asInstanceOf) &&
+              castTpt.tpe.dealiasWiden.typeSymbol == ClassClass =>
+          isPureClassToken(inner)
+        case Typed(inner, _) =>
+          isPureClassToken(inner)
+        case _ =>
+          false
+      }
       val fieldName = args.lastOption match {
         case Some(Literal(Constant(name: String))) => name
         case Some(tree)                            =>
@@ -710,6 +736,51 @@ abstract class PrepNativeInterop[G <: Global with Singleton](
         return fail(
           s"Atomic field updater type does not match field $fieldName, expected ${expectedType.erasure} but got ${fieldType.erasure}"
         )
+      val (quantified, underlyingAppTpe) = app.tpe.dealias match {
+        case ExistentialType(qsyms, underlying) => (qsyms.toSet, underlying)
+        case other                              => (Set.empty[Symbol], other)
+      }
+      def boundsOf(arg: Type): (Type, Type) = {
+        val dealiased = arg.dealias
+        val sym = dealiased.typeSymbol
+        if (quantified.contains(sym) || sym.isExistential) {
+          sym.info.bounds match {
+            case TypeBounds(lo, hi) => (lo.dealias, hi.dealias)
+            case _                  => (dealiased, dealiased)
+          }
+        } else (dealiased, dealiased)
+      }
+      val updaterSym = underlyingAppTpe.dealiasWiden.typeSymbol
+      underlyingAppTpe.dealiasWiden.baseType(updaterSym).typeArgs match {
+        case promisedTarget :: rest =>
+          val (targetLo, targetHi) = boundsOf(promisedTarget)
+          val targetLoOk =
+            targetLo.typeSymbol == NothingClass ||
+              (targetLo.erasure <:< targetType.erasure)
+          val targetHiOk = targetHi.erasure <:< targetType.erasure
+          if (!targetLoOk || !targetHiOk)
+            return fail(
+              s"Atomic field updater target type ${promisedTarget} does not conform to $targetType",
+              args.head
+            )
+          if (expectedPrimitiveType.isEmpty) {
+            rest match {
+              case promisedValue :: _ =>
+                val (valueLo, valueHi) = boundsOf(promisedValue)
+                val writeOk =
+                  valueLo.typeSymbol == NothingClass ||
+                    (valueLo.erasure <:< fieldType.erasure)
+                val readOk = fieldType.erasure <:< valueHi.erasure
+                if (!writeOk || !readOk)
+                  return fail(
+                    s"Atomic field updater type does not match field $fieldName, expected ${promisedValue} but got $fieldType",
+                    args(1)
+                  )
+              case Nil => ()
+            }
+          }
+        case _ => ()
+      }
       val accessors = targetType.members.filter(member =>
         member.isMethod && member.nameString == fieldName
       )
@@ -721,6 +792,11 @@ abstract class PrepNativeInterop[G <: Global with Singleton](
         )
 
       {
+        val classTokenArgs =
+          if (expectedPrimitiveType.isDefined) args.take(1)
+          else args.take(2)
+        val evalStats =
+          classTokenArgs.filterNot(isPureClassToken).map(transform)
         val paramName = unit.freshTermName("atomicFieldTarget")
         val param = ValDef(
           Modifiers(Flag.PARAM),
@@ -753,16 +829,22 @@ abstract class PrepNativeInterop[G <: Global with Singleton](
               List(Function(param :: Nil, fieldPtr))
             )
           )
-        if (updater.tpe <:< app.tpe) updater
-        else
-          typer
-            .atOwner(currentOwner)
-            .typedPos(app.pos)(
-              TypeApply(
-                Select(updater, nme.asInstanceOf_),
-                List(TypeTree(app.tpe))
+        val typedUpdater =
+          if (updater.tpe <:< app.tpe) updater
+          else
+            typer
+              .atOwner(currentOwner)
+              .typedPos(app.pos)(
+                TypeApply(
+                  Select(updater, nme.asInstanceOf_),
+                  List(TypeTree(app.tpe))
+                )
               )
-            )
+        if (evalStats.isEmpty) typedUpdater
+        else
+          treeCopy
+            .Block(app, evalStats, typedUpdater)
+            .setType(typedUpdater.tpe)
       }
     }
 

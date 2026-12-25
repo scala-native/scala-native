@@ -198,6 +198,77 @@ class AtomicFieldUpdaterAccessTest {
     assertEquals("init", elemU.getAndSet(cell, "next"))
     assertEquals("next", elemU.get(cell))
   }
+
+  /** Non-trivial getClass class-token arguments run once in order and NPE on
+   *  null
+   */
+  @Test def testGetClassTokenSideEffectsAndNullEvaluation(): Unit = {
+    import AtomicFieldUpdaterAccessTest.LegacyBox
+    val trace = scala.collection.mutable.ArrayBuffer.empty[String]
+    def nextTarget(): LegacyBox = {
+      trace += "target"
+      new LegacyBox
+    }
+    def nextValue(): String = {
+      trace += "value"
+      "sample"
+    }
+    val refs = AtomicReferenceFieldUpdater.newUpdater(
+      nextTarget().getClass.asInstanceOf[Class[LegacyBox]],
+      nextValue().getClass.asInstanceOf[Class[String]],
+      "r"
+    )
+    assertEquals(Seq("target", "value"), trace.toSeq)
+    val box = new LegacyBox
+    assertEquals("a", refs.getAndSet(box, "updated"))
+    assertEquals("updated", refs.get(box))
+
+    val wildcardRefs = AtomicReferenceFieldUpdater.newUpdater(
+      nextTarget().getClass.asInstanceOf[Class[LegacyBox]],
+      nextValue().getClass,
+      "r"
+    )
+    assertEquals(Seq("target", "value", "target", "value"), trace.toSeq)
+    assertEquals("updated", wildcardRefs.get(box))
+
+    trace.clear()
+    def nullTarget(): LegacyBox = {
+      trace += "nullTarget"
+      null
+    }
+    def unreachableValue(): String = {
+      trace += "unreachableValue"
+      ""
+    }
+    assertThrows(
+      classOf[NullPointerException], {
+        AtomicReferenceFieldUpdater.newUpdater(
+          nullTarget().getClass.asInstanceOf[Class[LegacyBox]],
+          unreachableValue().getClass,
+          "r"
+        )
+        ()
+      }
+    )
+    assertEquals(Seq("nullTarget"), trace.toSeq)
+
+    trace.clear()
+    def nullValue(): String = {
+      trace += "nullValue"
+      null
+    }
+    assertThrows(
+      classOf[NullPointerException], {
+        AtomicReferenceFieldUpdater.newUpdater(
+          nextTarget().getClass.asInstanceOf[Class[LegacyBox]],
+          nullValue().getClass,
+          "r"
+        )
+        ()
+      }
+    )
+    assertEquals(Seq("target", "nullValue"), trace.toSeq)
+  }
 }
 
 object AtomicFieldUpdaterAccessTest {
