@@ -75,12 +75,16 @@ private[runtime] class BinaryFile private (file: RandomAccessFile) {
     arr
   }
 
-  def readWhile(predicate: Byte => Boolean): Array[Byte] = {
+  def readWhile(
+      predicate: Byte => Boolean,
+      end: Long = Long.MaxValue
+  ): Array[Byte] = {
     val builder = scala.Array.newBuilder[Byte]
-    var byte = readByte()
-    while (predicate(byte)) {
-      builder += byte
-      byte = readByte()
+    var atEnd = false
+    while (!atEnd && position() < end) {
+      val byte = readByte()
+      if (predicate(byte)) builder += byte
+      else atEnd = true
     }
     builder.result()
   }

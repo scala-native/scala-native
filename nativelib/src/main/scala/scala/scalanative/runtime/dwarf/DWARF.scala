@@ -43,9 +43,9 @@ private[runtime] object DWARF {
 
     // A race only reads it again
     private var cachedFilename: String = _
-    def filename(implicit bf: BinaryFile): String = {
+    def filename(sections: Sections)(implicit bf: BinaryFile): String = {
       if (cachedFilename == null && name != NoString)
-        cachedFilename = new String(readBytes(name))
+        cachedFilename = new String(readBytes(name, this, sections))
       cachedFilename
     }
 
@@ -247,8 +247,8 @@ private[runtime] object DWARF {
         new Position(
           linkageName =
             if (declaration.name == NoString) null
-            else readBytes(declaration.name) :+ 0.toByte,
-          filename = unit.filename,
+            else readBytes(declaration.name, unit, sections) :+ 0.toByte,
+          filename = unit.filename(sections),
           line = if (hasCallLine) call.line else declaration.line
         )
       }
@@ -471,9 +471,18 @@ private[runtime] object DWARF {
     }
   }
 
-  private def readBytes(offset: Long)(implicit bf: BinaryFile): Array[Byte] = {
+  /** A string, which ends at the latest with the section or the unit it is in.
+   */
+  private def readBytes(
+      offset: Long,
+      unit: CompileUnit,
+      sections: Sections
+  )(implicit bf: BinaryFile): Array[Byte] = {
+    val str = sections.str
+    val end =
+      if (str.offset <= offset && offset < str.end) str.end else unit.end
     bf.seek(offset)
-    bf.readWhile(_ != 0)
+    bf.readWhile(_ != 0, end)
   }
 
   private def readUInt32()(implicit bf: BinaryFile): Long = uint32().toLong
@@ -563,7 +572,8 @@ private[runtime] object DWARF {
         // The size of an address in version 2
         if (unit.version == 2) skipBytes(unit.addressSize)
         else skipBytes(if (unit.is64) 8 else 4)
-      case DW_FORM_string                  => while (bf.readByte() != 0) {}
+      case DW_FORM_string =>
+        while (bf.position() < unit.end && bf.readByte() != 0) {}
       case DW_FORM_exprloc | DW_FORM_block =>
         skipBytes(Integer.toUnsignedLong(read_unsigned_leb128()))
       case DW_FORM_block1   => skipBytes(uint8().toLong)

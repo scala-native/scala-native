@@ -29,6 +29,8 @@ class DWARFTest {
       u8(4, 0x2e, 0, 0x31, 0x13, 0x11, 0x01, 0x12, 0x01, 0, 0) ++
       // 5: subprogram: a form that does not exist
       u8(5, 0x2e, 0, 0x03, 0x7f, 0, 0) ++
+      // 6: subprogram: low_pc addr, high_pc data4, name string
+      u8(6, 0x2e, 0, 0x11, 0x01, 0x12, 0x06, 0x03, 0x08, 0, 0) ++
       u8(0)
 
   private val strings = cString("other") ++ cString("method")
@@ -82,11 +84,13 @@ class DWARFTest {
       u8(2) ++ u8(0xa0, 1) ++ endSequence // to 0x1100
 
   // The positions of the addresses
-  private def describe(info: Array[Byte], line: Array[Byte])(
-      addresses: Int*
-  ): Seq[String] = {
+  private def describe(
+      info: Array[Byte],
+      line: Array[Byte],
+      str: Array[Byte] = strings
+  )(addresses: Int*): Seq[String] = {
     val path = Files.createTempFile("dwarf", ".bin")
-    val contents = Seq(abbrevs, strings, ranges, line, info)
+    val contents = Seq(abbrevs, str, ranges, line, info)
     Files.write(path, contents.flatten.toArray)
     val sections = contents.zip(contents.scanLeft(0L)(_ + _.length)).map {
       case (content, offset) => DWARF.Section(offset, content.length.toLong)
@@ -197,6 +201,18 @@ class DWARFTest {
         describe(unit()(method(0x1000, name)), lines(4)(program))(0x1000)
       )
     }
+
+  @Test def endsNameWithItsSectionOrUnit(): Unit = {
+    val inline =
+      unit()(u8(6) ++ u64(0x5000) ++ u32(0x10) ++ "inline".getBytes())
+    val other = unit()(method(0x1000))
+    Seq(inline ++ other, other ++ inline).foreach { info =>
+      assertEquals(
+        Seq("inline(null:0)", "method(A.file:7)"),
+        describe(info, lines(4)(program), strings.init)(0x5000, 0x1040)
+      )
+    }
+  }
 
   @Test def fallsBackToDeclaration(): Unit =
     Seq(
