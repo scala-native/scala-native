@@ -120,19 +120,24 @@ private[linker] trait LinktimeValueResolver { self: Reach =>
     }
 
     def partiallyEvaluated(): nir.Defn.Define = {
-      val resolvedInsts = nir.ControlFlow.removeDeadBlocks {
+      // Resolve the linktime branches and drop the dead blocks first, so that
+      // properties are looked up only in the blocks that are still reachable.
+      val liveInsts = nir.ControlFlow.removeDeadBlocks {
         defn.insts.map {
           case inst: nir.Inst.LinktimeIf => resolveLinktimeIf(inst)
-          case inst @ nir.Inst.Let(
-                _,
-                ReferencedPropertyOp(propertyName, ty),
-                _
-              ) =>
-            val resolvedVal =
-              resolveLinktimeProperty(propertyName, Some(ty)).nirValue
-            inst.copy(op = nir.Op.Copy(resolvedVal))(inst.pos, inst.scopeId)
-          case inst => inst
+          case inst                      => inst
         }
+      }
+      val resolvedInsts = liveInsts.map {
+        case inst @ nir.Inst.Let(
+              _,
+              ReferencedPropertyOp(propertyName, ty),
+              _
+            ) =>
+          val resolvedVal =
+            resolveLinktimeProperty(propertyName, Some(ty)).nirValue
+          inst.copy(op = nir.Op.Copy(resolvedVal))(inst.pos, inst.scopeId)
+        case inst => inst
       }
 
       defn.copy(

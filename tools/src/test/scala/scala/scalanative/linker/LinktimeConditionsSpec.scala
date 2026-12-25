@@ -1093,6 +1093,109 @@ class LinktimeConditionsSpec extends OptimizerSpec {
     }
   }
 
+  @Test def partiallyEvaluatedResolvesPropertiesOnlyInLiveBlocks(): Unit = {
+    implicit val pos: nir.SourcePosition = nir.SourcePosition.NoPosition
+    implicit val scopeId: nir.ScopeId = nir.ScopeId.TopLevel
+
+    linkWithProps(
+      "main.scala" ->
+        """|object Main {
+           |  def main(args: Array[String]): Unit = ()
+           |}
+           |""".stripMargin
+    )() { (baseConfig, baseResult) =>
+      val mainModule = nir.Global.Top("Main$")
+      val helperName = mainModule.member(
+        nir.Sig.Method("propInLinktimeBranch", Seq(nir.Type.Int, nir.Type.Int))
+      )
+      val branchProp = "branch.prop"
+
+      val fresh = nir.Fresh()
+      val lEntry = fresh()
+      val lThen = fresh()
+      val lElse = fresh()
+      val argParam = nir.Val.Local(fresh(), nir.Type.Int)
+      val propLocal = fresh()
+
+      // Takes an argument, so it is partially evaluated instead of interpreted
+      val helperDefn = nir.Defn.Define(
+        attrs = nir.Attrs.None.withIsLinktimeResolved(true),
+        name = helperName,
+        ty = nir.Type.Function(Seq(nir.Type.Int), nir.Type.Int),
+        insts = Seq(
+          nir.Inst.Label(lEntry, Seq(argParam)),
+          nir.Inst.LinktimeIf(
+            nir.LinktimeCondition.SimpleCondition(
+              "useProp",
+              nir.Comp.Ieq,
+              nir.Val.True
+            ),
+            nir.Next.Label(lThen, Seq.empty),
+            nir.Next.Label(lElse, Seq.empty)
+          ),
+          nir.Inst.Label(lThen, Seq.empty),
+          nir.Inst.Let(
+            propLocal,
+            nir.Op.Call(
+              nir.Linktime.PropertyResolveFunctionTy(nir.Type.Int),
+              nir.Linktime.PropertyResolveFunction(nir.Type.Int),
+              Seq(nir.Val.String(branchProp))
+            ),
+            nir.Next.None
+          ),
+          nir.Inst.Ret(nir.Val.Local(propLocal, nir.Type.Int)),
+          nir.Inst.Label(lElse, Seq.empty),
+          nir.Inst.Ret(argParam)
+        )
+      )
+
+      def linkHelper(props: (String, Any)*): ReachabilityAnalysis.Result = {
+        val cfg = baseConfig.withCompilerConfig(
+          _.withLinktimeProperties(props.toMap)
+        )
+        Link(
+          cfg,
+          baseResult.entries :+ helperName,
+          baseResult.defns :+ helperDefn
+        ) match {
+          case res: ReachabilityAnalysis.Result => res
+          case other                            =>
+            fail(s"Expected in-memory link to succeed for $props, got $other")
+              .asInstanceOf[ReachabilityAnalysis.Result]
+        }
+      }
+      def helperOps(result: ReachabilityAnalysis.Result): Seq[nir.Op] =
+        result.defns
+          .collectFirst {
+            case d: nir.Defn.Define if d.name == helperName => d
+          }
+          .getOrElse(
+            fail("Missing resolved helper").asInstanceOf[nir.Defn.Define]
+          )
+          .insts
+          .collect { case nir.Inst.Let(_, op, _) => op }
+
+      // The read sits in the branch removed at linktime, its property is unused
+      val unused = linkHelper("useProp" -> false)
+      assertEquals(Seq.empty, helperOps(unused))
+      assertFalse(
+        "property read only in a dead block must not be resolved",
+        unused.resolvedVals.contains(branchProp)
+      )
+
+      val used = linkHelper("useProp" -> true, branchProp -> 77)
+      assertEquals(Seq(nir.Op.Copy(nir.Val.Int(77))), helperOps(used))
+      assertEquals(Some(nir.Val.Int(77)), used.resolvedVals.get(branchProp))
+
+      // A read that stays reachable still needs its property
+      val ex = assertThrows(
+        classOf[LinkingException],
+        () => linkHelper("useProp" -> true)
+      )
+      assertTrue(ex.getMessage, ex.getMessage.contains(s"`$branchProp`"))
+    }
+  }
+
   private def shouldContainAll[T](
       expected: Iterable[T],
       actual: Iterable[T]
