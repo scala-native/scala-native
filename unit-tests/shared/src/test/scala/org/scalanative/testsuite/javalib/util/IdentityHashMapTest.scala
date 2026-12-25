@@ -825,6 +825,11 @@ class IdentityHashMapTest extends MapTest {
       // Less than a byte per call: leaves room for the measurement itself
       assertTrue(s"$name allocated $allocated bytes", allocated < count)
     }
+    def assertTraversalAllocatesNothing(name: String)(op: => Unit): Unit = {
+      op // Links the closures, which allocates on the JVM
+      val allocated = allocatedBytes(op)
+      assertTrue(s"$name allocated $allocated bytes", allocated < count)
+    }
     assertAllocatesNothing("get")(m.get(_))
     assertAllocatesNothing("containsKey")(m.containsKey(_))
     assertAllocatesNothing("put") { k =>
@@ -833,18 +838,8 @@ class IdentityHashMapTest extends MapTest {
     assertAllocatesNothing("replace(key, oldValue, newValue)") { k =>
       m.replace(k, null, equalB)
     }
-    m.forEach((_, _) => ())
-    val forEachAllocated = allocatedBytes { m.forEach((_, _) => ()) }
-    assertTrue(
-      s"forEach allocated $forEachAllocated bytes",
-      forEachAllocated < count
-    )
-    m.replaceAll((_, v) => v)
-    val replaceAllAllocated = allocatedBytes { m.replaceAll((_, v) => v) }
-    assertTrue(
-      s"replaceAll allocated $replaceAllAllocated bytes",
-      replaceAllAllocated < count
-    )
+    assertTraversalAllocatesNothing("forEach")(m.forEach((_, _) => ()))
+    assertTraversalAllocatesNothing("replaceAll")(m.replaceAll((_, v) => v))
     assertAllocatesNothing("remove(key, value)")(m.remove(_, equalA))
     assertAllocatesNothing("remove")(m.remove(_))
     assertTrue(m.isEmpty())
