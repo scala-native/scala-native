@@ -788,7 +788,6 @@ class IdentityHashMapTest extends MapTest {
   }
 
   // The number of bytes that this thread allocates during `op`
-  @annotation.nowarn // Thread.getId is deprecated since JDK 19
   private def allocatedBytes(op: => Unit): Long = {
     val bean = ManagementFactory.getThreadMXBean() match {
       case bean: com.sun.management.ThreadMXBean => bean
@@ -843,9 +842,28 @@ class IdentityHashMapTest extends MapTest {
       val m = new IdentityHashMap[AnyRef, AnyRef]()
       keys.foreach(k => m.put(k, k))
     }
-    // A rough bound: leaves room for bigger object headers, but not for a
-    // table with several times more slots than mappings
-    assertTrue(s"allocated $allocated bytes", allocated < 100 * count)
+    // Leaves room for bigger object headers, but not for a second object for
+    // each mapping or a table with twice as many slots
+    assertTrue(s"allocated $allocated bytes", allocated < 80 * count)
+  }
+
+  /* Growing replaces the table by bigger ones, until it is as big as that of a
+   * map made for all the mappings. So it allocates more than such a map does.
+   */
+  @Test def tableGrowsWithTheMap(): Unit = {
+    val count = 10000
+    val keys = Array.fill[AnyRef](count)(new Object)
+    def allocatedByFilling(newMap: => IdentityHashMap[AnyRef, AnyRef]): Long =
+      allocatedBytes {
+        val m = newMap
+        keys.foreach(k => m.put(k, k))
+      }
+    val grown = allocatedByFilling(new IdentityHashMap())
+    val preSized = allocatedByFilling(new IdentityHashMap(count))
+    assertTrue(
+      s"allocated $grown bytes, but $preSized bytes when pre-sized",
+      grown > preSized
+    )
   }
 
   @Test def removedMappingsAreCollectable(): Unit = {
@@ -868,6 +886,34 @@ class IdentityHashMapTest extends MapTest {
       ClassValueReachabilityTest.assertCollected(ref)
       assertTrue(m.size() <= 1)
     }
+  }
+
+  /* An entry must not keep the rest of its former bucket alive. The two
+   * mappings of a small map often share a bucket.
+   */
+  @Test def entryOfRemovedMappingKeepsNoOtherAlive(): Unit = {
+    ClassValueReachabilityTest.assumeCollectable()
+    val count = 1000
+    val (removed, otherKeys) = ClassValueReachabilityTest.onOtherThread {
+      Seq
+        .fill(count) {
+          val m = new IdentityHashMap[AnyRef, AnyRef](2)
+          fill[IdentityHashMap[AnyRef, AnyRef]](m)(distinctMappings(2): _*)
+          val it = m.entrySet().iterator()
+          val entry = it.next()
+          it.remove()
+          val otherKey = new WeakReference[AnyRef](it.next().getKey())
+          it.remove()
+          (entry, otherKey)
+        }
+        .unzip
+    }
+    ClassValueReachabilityTest.assertAnyCollected(otherKeys)
+    val alive = otherKeys.count(_.get() ne null)
+    // Conservative stack scanning may keep a few of them alive
+    assertTrue(s"$alive of $count keys are alive", alive < count / 10)
+    // The entries were reachable until now
+    assertEquals(count, removed.size)
   }
 
   @Test def bulkRemovalAcceptsAnyViewOfTheMap(): Unit = {
