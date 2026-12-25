@@ -1,6 +1,7 @@
 package scala.scalanative.runtime.dwarf
 
 import scala.collection.mutable
+import scala.util.control.NonFatal
 
 import scalanative.unsafe._
 import scalanative.unsigned._
@@ -37,18 +38,13 @@ private[runtime] object DWARF {
       val header_offset = bf.position()
       val unit_length_s = uint32()
 
-      val (dwarf64, unit_length) = if (unit_length_s == -1) {
-        bf.seek(header_offset)
-        (true, uint64())
-      } else (false, unit_length_s.toLong)
+      val (dwarf64, unit_length) =
+        if (unit_length_s.toInt == -1) (true, uint64())
+        else (false, unit_length_s.toLong)
 
       val unit_offset = bf.position()
 
       val version = uint16()
-      assert(
-        version >= 2.toUShort && version <= 5.toUShort,
-        s"Expected DWARF version 2-5, got $version instead"
-      )
 
       def read_ulong(): Long =
         if (dwarf64) uint64() else uint32().toLong
@@ -93,7 +89,9 @@ private[runtime] object DWARF {
   case class Attr(at: Attribute, form: Form, value: Int)
 
   object Abbrev {
-    def parse(implicit ds: BinaryFile): collection.Map[Int, Abbrev] = {
+    def parse(
+        end: Long
+    )(implicit ds: BinaryFile): collection.Map[Int, Abbrev] = {
       def readAttribute(): Option[Attr] = {
         val at = read_unsigned_leb128()
         val form = read_unsigned_leb128()
@@ -133,7 +131,7 @@ private[runtime] object DWARF {
       val abbrevs = mutable.Map.empty[Int, Abbrev]
 
       var stop = false
-      while (!stop) {
+      while (!stop && ds.position() < end) {
         val abbrev = readAbbrev()
         abbrev.foreach(v => abbrevs(v.code) = v)
         stop = abbrev.isEmpty
@@ -183,10 +181,16 @@ private[runtime] object DWARF {
   )(implicit bf: BinaryFile): scala.Array[SubprogramDIE] = {
     bf.seek(debug_info.offset.toLong)
     val end_offset = debug_info.offset.toLong + debug_info.size
+    var continue = true
     val builder = scala.Array.newBuilder[SubprogramDIE]
     var filenameAt: Option[UInt] = None
-    while (bf.position() < end_offset) {
-      DIE.parse(debug_info, debug_abbrev).foreach { die =>
+    val abbrevCache = mutable.Map.empty[Long, collection.Map[Int, Abbrev]]
+    while (continue && bf.position() < end_offset) {
+      // The start of the next unit is not known after a damaged length
+      val die =
+        try DIE.parse(debug_abbrev, abbrevCache)
+        catch { case NonFatal(_) => continue = false; None }
+      die.foreach { die =>
         die.units.foreach { unit =>
           unit match {
             case unit: DIEUnit.CompileUnit =>
@@ -214,37 +218,37 @@ private[runtime] object DWARF {
   }
 
   object DIE {
-    private val abbrevCache =
-      mutable.Map.empty[Long, collection.Map[Int, Abbrev]]
+
+    /** Reads the next unit, None if it is damaged or not supported. */
     def parse(
-        debug_info: Section,
-        debug_abbrev: Section
+        debug_abbrev: Section,
+        abbrevCache: mutable.Map[Long, collection.Map[Int, Abbrev]]
     )(implicit bf: BinaryFile): Option[DIE] = {
-
       val header = Header.parse()
+      val unit_end = header.unit_offset + header.unit_length
+      if (header.unit_length < 0 || unit_end < 0)
+        throw new IllegalArgumentException("Invalid length of a DWARF unit")
 
-      // Indexed DWARF 5 forms are not supported by readUnits yet.
-      if (header.version <= 4) {
-        val abbrevOffset =
-          debug_abbrev.offset.toLong + header.debug_abbrev_offset
-        val idx = abbrevCache.get(abbrevOffset) match {
-          case Some(abbrev) => abbrev
-          case None         =>
-            val pos = bf.position()
-            bf.seek(abbrevOffset)
-            val abbrev = Abbrev.parse(bf)
-            abbrevCache.put(abbrevOffset, abbrev)
-            bf.seek(pos)
-            abbrev
+      try {
+        // Indexed DWARF 5 forms are not supported by readUnits yet.
+        if (header.version < 2 || header.version > 4) None
+        else {
+          val abbrevOffset =
+            debug_abbrev.offset.toLong + header.debug_abbrev_offset
+          val idx = abbrevCache.getOrElseUpdate(
+            abbrevOffset, {
+              val pos = bf.position()
+              bf.seek(abbrevOffset)
+              val abbrev =
+                Abbrev.parse(debug_abbrev.offset.toLong + debug_abbrev.size)
+              bf.seek(pos)
+              abbrev
+            }
+          )
+          Some(DIE(header, readUnits(header.unit_offset, header, idx)))
         }
-        val units = readUnits(header.unit_offset, header, idx)
-        Some(DIE(header, units))
-      } else {
-        // skipping DWARF-v5 unit
-        bf.seek(header.unit_offset)
-        skipBytes(header.unit_length)
-        None
-      }
+      } catch { case NonFatal(_) => None }
+      finally bf.seek(unit_end)
     }
   }
 
@@ -382,12 +386,10 @@ private[runtime] object DWARF {
         case DW_FORM_sec_offset =>
           if (header.is64) skipBytes(LONG)
           else skipBytes(INT)
-        case DW_FORM_flag_present =>
-        case DW_FORM_udata        =>
+        case DW_FORM_flag_present                              =>
+        case DW_FORM_udata | DW_FORM_sdata | DW_FORM_ref_udata =>
           skip_leb128()
-        case DW_FORM_sdata =>
-          skip_leb128()
-        case DW_FORM_ref8 =>
+        case DW_FORM_ref8 | DW_FORM_data8 | DW_FORM_ref_sig8 =>
           skipBytes(LONG)
         case DW_FORM_ref4 =>
           skipBytes(INT)
@@ -395,13 +397,16 @@ private[runtime] object DWARF {
           skipBytes(SHORT)
         case DW_FORM_ref1 =>
           skipBytes(BYTE)
-        case DW_FORM_exprloc =>
-          val len = read_unsigned_leb128()
-          skipBytes(len)
-
+        case DW_FORM_exprloc | DW_FORM_block =>
+          skipBytes(Integer.toUnsignedLong(read_unsigned_leb128()))
         case DW_FORM_block1 =>
-          val len = uint8()
-          skipBytes(len.toLong)
+          skipBytes(uint8().toLong)
+        case DW_FORM_block2 =>
+          skipBytes(uint16().toLong)
+        case DW_FORM_block4 =>
+          skipBytes(uint32().toLong)
+        case DW_FORM_indirect =>
+          skip(header, read_unsigned_leb128())
         case DW_FORM_string =>
           while (ds.readByte() != 0) {}
         case _ =>

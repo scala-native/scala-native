@@ -5,6 +5,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.{AbstractMap, HashMap}
 
 import scala.annotation.tailrec
+import scala.util.control.NonFatal
 
 import scala.scalanative.meta.LinktimeInfo
 import scala.scalanative.runtime.dwarf.DWARF.{DIE, DIEUnit}
@@ -14,7 +15,7 @@ import scala.scalanative.unsigned.UInt
 import scalanative.unsigned._
 
 private[runtime] object Backtrace {
-  private case class DwarfInfo(
+  private[runtime] case class DwarfInfo(
       subprograms: scala.Array[DWARF.SubprogramDIE],
       strings: DWARF.Strings,
       /** ASLR offset (minus __PAGEZERO size for macho); runtime load base on
@@ -26,14 +27,21 @@ private[runtime] object Backtrace {
       preferredImageBase: Long = 0L
   )
 
-  private val dwarfInfo: Option[DwarfInfo] = processFile()
+  // Without debug info there are no positions, a stack trace never fails
+  private val dwarfInfo: Option[DwarfInfo] =
+    try processFile(new File(ExecInfo.filename))
+    catch { case NonFatal(_) => None }
 
   case class Position(linkageName: CString, filename: String, line: Int)
   object Position {
     final val empty = Position(null, null, 0)
   }
 
-  def decodePosition(pc: Long): Position = {
+  def decodePosition(pc: Long): Position =
+    try findPosition(pc)
+    catch { case NonFatal(_) => Position.empty }
+
+  private def findPosition(pc: Long): Position = {
     dwarfInfo match {
       case Some(info) =>
         // The address (DW_AT_(low|high)_address) in debug information has the file offset (the offset in the executable + __PAGEZERO in macho).
@@ -138,7 +146,7 @@ private[runtime] object Backtrace {
     var debug_abbrev_opt = Option.empty[ELF.SectionHeader]
     var debug_str_opt = Option.empty[ELF.SectionHeader]
 
-    sections.foreach { section =>
+    sections.filterNot(_.isCompressed).foreach { section =>
       section.getName(offset) match {
         case ".debug_info"   => debug_info_opt = Some(section)
         case ".debug_abbrev" => debug_abbrev_opt = Some(section)
@@ -197,8 +205,8 @@ private[runtime] object Backtrace {
   private final val ELF_MAGIC = 0x7f454c46
   private final val MZ_MAGIC = 0x4d5a
 
-  private def processFile(): Option[DwarfInfo] = {
-    implicit val bf: BinaryFile = new BinaryFile(new File(ExecInfo.filename))
+  private[runtime] def processFile(file: File): Option[DwarfInfo] = {
+    implicit val bf: BinaryFile = new BinaryFile(file)
     val head = bf.position()
     val magic = bf.readInt()
     bf.seek(head)
@@ -214,12 +222,12 @@ private[runtime] object Backtrace {
                 (dies, strings, isPIE, 0L)
             }
             .orElse {
-              val basename = new File(ExecInfo.filename).getName()
+              val basename = file.getName()
               // dsymutil `foo` will assemble the debug information into `foo.dSYM/Contents/Resources/DWARF/foo`.
               // Coulnt't find the official source, but at least libbacktrace locate the dSYM file from this location.
               // https://github.com/ianlancetaylor/libbacktrace/blob/cdb64b688dda93bbbacbc2b1ccf50ce9329d4748/macho.c#L908
               val dSymPath =
-                s"${ExecInfo.filename}.dSYM/Contents/Resources/DWARF/${basename}"
+                s"${file}.dSYM/Contents/Resources/DWARF/${basename}"
               if (new File(dSymPath).exists()) {
                 val dSYMBin: BinaryFile = new BinaryFile(
                   new File(dSymPath)

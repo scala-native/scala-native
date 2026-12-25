@@ -113,6 +113,9 @@ private[runtime] object ELF {
       entrySize: Long
   ) {
     private var sectionName: Option[String] = None
+
+    /** SHF_COMPRESSED */
+    def isCompressed: Boolean = (flags & 0x800L) != 0L
     def getName(sectionNamesOffset: Long)(implicit bf: BinaryFile): String = {
       sectionName.getOrElse {
         bf.seek(sectionNamesOffset)

@@ -62,6 +62,6 @@ private[runtime] object CommonParsers {
     stream.skipNBytes(n)
 
   def string(n: Int)(implicit stream: BinaryFile) =
-    fromCString(stream.readNBytes(n).at(0))
+    new String(stream.readNBytes(n).takeWhile(_ != 0))
 
 }
