@@ -15,25 +15,59 @@ class FilesProbeContentTypeTest {
   private def probe(name: String): String =
     Files.probeContentType(Paths.get(name))
 
-  @Test def commonExtensions(): Unit = {
-    assertEquals("text/plain", probe("missing.txt"))
-    assertEquals("text/html", probe("missing.html"))
-    assertEquals("text/html", probe("missing.htm"))
-    assertEquals("image/png", probe("missing.png"))
-    assertEquals("image/gif", probe("missing.gif"))
-    assertEquals("image/jpeg", probe("missing.jpg"))
+  /** Content types by extension in the mime.types files of this machine. */
+  private lazy val mimeTypes: HashMap[String, String] = {
+    val types = new HashMap[String, String]()
+    Seq(
+      Paths.get(System.getProperty("user.home"), ".mime.types"),
+      Paths.get("/etc/mime.types")
+    ).filter(Files.isReadable(_)).foreach { file =>
+      Files.readAllLines(file).forEach { line =>
+        val fields = line.takeWhile(_ != '#').trim().split("\\s+")
+        if (fields(0).contains("/"))
+          fields.drop(1).foreach(types.putIfAbsent(_, fields(0)))
+      }
+    }
+    types
   }
 
+  private def registryType(ext: String): Option[String] = {
+    val process =
+      new ProcessBuilder("reg", "query", s"HKCR\\.$ext", "/v", "Content Type")
+        .redirectErrorStream(true)
+        .start()
+    val output = new String(process.getInputStream().readAllBytes())
+    process.waitFor()
+    output.split("REG_SZ").drop(1).headOption.map(_.trim())
+  }
+
+  /** The type configured on this machine, which may differ from the usual. */
+  private def configuredType(ext: String): Option[String] =
+    (if (isWindows) registryType(ext) else Option(mimeTypes.get(ext)))
+      .map(_.takeWhile(_ != ';').trim().toLowerCase())
+
+  private def assertType(ext: String, usual: String, name: String): Unit =
+    assertEquals(name, configuredType(ext).getOrElse(usual), probe(name))
+
+  @Test def commonExtensions(): Unit =
+    Seq(
+      "txt" -> "text/plain",
+      "html" -> "text/html",
+      "htm" -> "text/html",
+      "png" -> "image/png",
+      "gif" -> "image/gif",
+      "jpg" -> "image/jpeg"
+    ).foreach { case (ext, usual) => assertType(ext, usual, "missing." + ext) }
+
   @Test def usesTheExtensionOfTheFileName(): Unit = {
-    assertEquals("text/plain", probe(".txt"))
-    assertEquals("text/plain", probe("a.b.txt"))
-    assertEquals("text/plain", probe("dir.png/a.txt"))
+    Seq(".txt", "a.b.txt", "dir.png/a.txt")
+      .foreach(assertType("txt", "text/plain", _))
     assertNull(probe("dir.txt/file"))
   }
 
   @Test def ignoresCase(): Unit = {
-    assertEquals("text/plain", probe("missing.TXT"))
-    assertEquals("image/png", probe("missing.PnG"))
+    assertType("TXT", "text/plain", "missing.TXT")
+    assertType("PnG", "image/png", "missing.PnG")
   }
 
   @Test def unknownType(): Unit = {
@@ -94,27 +128,18 @@ class FilesProbeContentTypeTest {
 
   @Test def mimeTypesFiles(): Unit = {
     assumeFalse(isWindows)
-    val types = new HashMap[String, String]()
-    Seq(
-      Paths.get(System.getProperty("user.home"), ".mime.types"),
-      Paths.get("/etc/mime.types")
-    ).filter(Files.isReadable(_)).foreach { file =>
-      Files.readAllLines(file).forEach { line =>
-        val fields = line.takeWhile(_ != '#').trim().split("\\s+")
-        if (fields(0).contains("/"))
-          fields.drop(1).foreach(types.putIfAbsent(_, fields(0)))
-      }
-    }
-    assumeFalse("No mime.types file", types.isEmpty())
-    types.forEach { (ext, tpe) =>
+    assumeFalse("No mime.types file", mimeTypes.isEmpty())
+    mimeTypes.forEach { (ext, tpe) =>
       assertEquals(ext, tpe.toLowerCase(), probe("missing." + ext))
     }
   }
 
   @Test def windowsRegistry(): Unit = {
     assumeTrue(isWindows)
-    // The file name map has application/zip
-    assertEquals("application/x-zip-compressed", probe("missing.zip"))
-    assertEquals("application/x-zip-compressed", probe("missing.ZIP"))
+    // Usually application/x-zip-compressed; the file name map has application/zip
+    val tpe = configuredType("zip")
+    assumeTrue("No content type for .zip", tpe.isDefined)
+    assertEquals(tpe.get, probe("missing.zip"))
+    assertEquals(tpe.get, probe("missing.ZIP"))
   }
 }
