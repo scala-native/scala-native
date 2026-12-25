@@ -13,7 +13,7 @@ private[runtime] object Backtrace {
    *    from the addresses in the debug info to these at runtime, which are
    *    different in every run of a position independent binary (ASLR)
    */
-  private class DebugInfo(
+  private[runtime] class DebugInfo(
       dwarf: DWARF.DebugInfo,
       slide: Long,
       isPositionIndependentBinary: Boolean
@@ -29,9 +29,12 @@ private[runtime] object Backtrace {
     }
   }
 
-  // Without debug info there are no positions, a stack trace never fails
   private val debugInfo: Option[DebugInfo] =
-    try readDebugInfo(new File(ExecInfo.filename))
+    loadDebugInfo(new File(ExecInfo.filename))
+
+  // Without debug info there are no positions, a stack trace never fails
+  private[runtime] def loadDebugInfo(executable: File): Option[DebugInfo] =
+    try readDebugInfo(executable)
     catch { case NonFatal(_) => None }
 
   /** @param linkageName
