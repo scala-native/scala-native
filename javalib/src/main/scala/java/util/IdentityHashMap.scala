@@ -3,7 +3,7 @@
 
 package java.util
 
-import java.util.function.Consumer
+import java.util.function.{BiConsumer, BiFunction, Consumer}
 import java.{util => ju}
 
 import ScalaOps._
@@ -79,6 +79,23 @@ class IdentityHashMap[K, V](expectedMaxSize: Int)
     case _            => false
   }
 
+  override def forEach(action: BiConsumer[_ >: K, _ >: V]): Unit = {
+    Objects.requireNonNull(action)
+    val expectedModCount = modCount
+    val tab = table
+    var i = 0
+    while (i < tab.length) {
+      var node = tab(i)
+      while (node ne null) {
+        val next = node.next
+        action.accept(node.key, node.value)
+        checkForComodification(expectedModCount)
+        node = next
+      }
+      i += 1
+    }
+  }
+
   override def get(key: Any): V = {
     val node = findNode(key)
     if (node eq null) null.asInstanceOf[V]
@@ -113,7 +130,53 @@ class IdentityHashMap[K, V](expectedMaxSize: Int)
     node ne null
   }
 
+  override def replaceAll(
+      function: BiFunction[_ >: K, _ >: V, _ <: V]
+  ): Unit = {
+    Objects.requireNonNull(function)
+    val expectedModCount = modCount
+    val tab = table
+    var i = 0
+    while (i < tab.length) {
+      var node = tab(i)
+      while (node ne null) {
+        val next = node.next
+        val newValue = function.apply(node.key, node.value)
+        checkForComodification(expectedModCount)
+        node.value = newValue
+        node = next
+      }
+      i += 1
+    }
+  }
+
   override def size(): Int = contentSize
+
+  override def toString(): String = {
+    if (isEmpty()) "{}"
+    else {
+      val sb = new java.lang.StringBuilder("{")
+      var first = true
+      val iter = entrySet().iterator()
+      while (iter.hasNext()) {
+        val entry = iter.next()
+        if (first) first = false
+        else sb.append(", ")
+        val k = entry.getKey()
+        val v = entry.getValue()
+        sb.append(
+          if (same(k, this)) "(this Map)"
+          else String.valueOf(k.asInstanceOf[AnyRef])
+        )
+        sb.append('=')
+        sb.append(
+          if (same(v, this)) "(this Map)"
+          else String.valueOf(v.asInstanceOf[AnyRef])
+        )
+      }
+      sb.append('}').toString()
+    }
+  }
 
   override def values(): Collection[V] = new Values
 
@@ -259,6 +322,25 @@ class IdentityHashMap[K, V](expectedMaxSize: Int)
       Objects.requireNonNull(c)
       removeIf(c.contains(_))
     }
+
+    override def toString(): String = {
+      val iter = iterator()
+      if (!iter.hasNext()) "[]"
+      else {
+        val sb = new java.lang.StringBuilder("[")
+        var first = true
+        while (iter.hasNext()) {
+          val elem = iter.next()
+          if (first) first = false
+          else sb.append(", ")
+          sb.append(
+            if (same(elem, this)) "(this Collection)"
+            else String.valueOf(elem.asInstanceOf[AnyRef])
+          )
+        }
+        sb.append(']').toString()
+      }
+    }
   }
 
   private final class Values extends AbstractCollection[V] with View[V] {
@@ -317,9 +399,12 @@ class IdentityHashMap[K, V](expectedMaxSize: Int)
     }
 
     override def remove(o: Any): Boolean = o match {
-      case o: Map.Entry[_, _] if contains(o) =>
-        self.remove(o.getKey())
-        true
+      case o: Map.Entry[_, _] =>
+        val key = o.getKey()
+        val hasEntry = findNode(key, o.getValue()) ne null
+        if (hasEntry)
+          self.remove(key)
+        hasEntry
       case _ =>
         false
     }

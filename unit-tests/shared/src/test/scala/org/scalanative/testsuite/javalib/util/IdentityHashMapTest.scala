@@ -830,6 +830,21 @@ class IdentityHashMapTest extends MapTest {
     assertAllocatesNothing("put") { k =>
       if (m.containsKey(k)) m.put(k, null)
     }
+    assertAllocatesNothing("replace(key, oldValue, newValue)") { k =>
+      m.replace(k, null, equalB)
+    }
+    m.forEach((_, _) => ())
+    val forEachAllocated = allocatedBytes { m.forEach((_, _) => ()) }
+    assertTrue(
+      s"forEach allocated $forEachAllocated bytes",
+      forEachAllocated < count
+    )
+    m.replaceAll((_, v) => v)
+    val replaceAllAllocated = allocatedBytes { m.replaceAll((_, v) => v) }
+    assertTrue(
+      s"replaceAll allocated $replaceAllAllocated bytes",
+      replaceAllAllocated < count
+    )
     assertAllocatesNothing("remove(key, value)")(m.remove(_, equalA))
     assertAllocatesNothing("remove")(m.remove(_))
     assertTrue(m.isEmpty())
@@ -1144,6 +1159,30 @@ class IdentityHashMapTest extends MapTest {
         classOf[IllegalArgumentException],
         new IdentityHashMap[AnyRef, AnyRef](size)
       )
+  }
+
+  @Test def selfReferentialToStringDoesNotOverflow(): Unit = {
+    val m = new IdentityHashMap[AnyRef, AnyRef]()
+    assertEquals("{}", m.toString())
+    assertEquals("[]", m.keySet().toString())
+    assertEquals("[]", m.values().toString())
+    assertEquals("[]", m.entrySet().toString())
+
+    m.put(m, m)
+    assertEquals("{(this Map)=(this Map)}", m.toString())
+    assertEquals("[{(this Map)=(this Map)}]", m.keySet().toString())
+    assertEquals("[{(this Map)=(this Map)}]", m.values().toString())
+    assertEquals(
+      "[{(this Map)=(this Map)}={(this Map)=(this Map)}]",
+      m.entrySet().toString()
+    )
+
+    val viewMap = new IdentityHashMap[AnyRef, AnyRef]()
+    val ks = viewMap.keySet()
+    val vs = viewMap.values()
+    viewMap.put(ks, vs)
+    assertEquals("[(this Collection)]", ks.toString())
+    assertEquals("[(this Collection)]", vs.toString())
   }
 
   @Test def copiesRejectNull(): Unit = {
