@@ -16,7 +16,6 @@ import org.junit.Assert._
 import org.junit.Assume._
 import org.junit.{BeforeClass, Ignore, Test}
 
-import org.scalanative.testsuite.javalib.io.IoTestHelpers.assumeSymbolicLinks
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 import org.scalanative.testsuite.utils.Platform
 
@@ -1683,12 +1682,17 @@ class FileChannelTest {
   }
 
   @Test def noFollowLinksDoesNotTruncateLinkTarget(): Unit = {
-    assumeSymbolicLinks()
     withTemporaryDirectory { dir =>
       val target = dir.resolve("target")
       val link = dir.resolve("link")
       Files.write(target, "0123456789".getBytes("UTF-8"))
-      Files.createSymbolicLink(link, target)
+      val linked =
+        try { Files.createSymbolicLink(link, target); true }
+        catch {
+          case _: java.io.IOException | _: UnsupportedOperationException =>
+            false
+        }
+      assumeTrue("symbolic links supported", linked)
 
       assertThrows(
         classOf[java.io.IOException],
