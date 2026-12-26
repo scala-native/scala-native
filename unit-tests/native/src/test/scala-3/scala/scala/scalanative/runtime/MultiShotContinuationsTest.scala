@@ -33,7 +33,8 @@ class MultiShotContinuationsTest extends ContinuationsApiTest:
     if depth == 0 then suspend[Int, Int] { k => store(k); -1 }
     else suspendDeep(depth - 1, store) + 1
 
-  private val depth = 5000
+  // About 500 KB of unoptimized frames; the main thread of Windows has 1 MB.
+  private val depth = 2500
 
   private def deepContinuation(frames: Int = depth): Int => Int =
     var resume: Int => Int = null
