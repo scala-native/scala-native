@@ -17,6 +17,8 @@ import scala.scalanative.util.{unreachable, unsupported}
 import scala.scalanative.{linker, nir}
 
 private[codegen] object AbstractCodeGen {
+  private val TbaaKindNames = Array("field ", "element ", "array length ")
+
   private final case class ConstantKey(
       value: nir.Val,
       section: Option[GlobalSections.Section]
@@ -34,7 +36,7 @@ private[codegen] abstract class AbstractCodeGen(
   import meta.{config, platform}
   import platform._
 
-  import AbstractCodeGen.ConstantKey
+  import AbstractCodeGen.{ConstantKey, TbaaKindNames}
 
   /** The target of the module, null if none. */
   protected def moduleTriple: String = targetTriple.orNull
@@ -439,6 +441,56 @@ private[codegen] abstract class AbstractCodeGen(
   // The metadata of loads of references: `!{}`, and `!{i64 <size>}` by size
   private var nonNullNode = ir.MetadataRef.None
   private val dereferenceableNodes = new ir.LongIntMap()
+
+  /* Type-based alias analysis. A field or an array element is accessed only
+   * through its declared type, so accesses of a different kind, or of another
+   * LLVM type, cannot alias it. Raw accesses get no tag: LLVM assumes
+   * that they alias anything, as do the stores of the allocator.
+   */
+  private var tbaaRoot = ir.MetadataRef.None
+  // By (kind, LLVM type)
+  private val tbaaTags = new ir.LongIntMap()
+
+  /** The `!tbaa` metadata of a load or store. */
+  private def accessNodes(ty: nir.Type, access: nir.MemoryAccess): Unit = {
+    val kind = access match {
+      case nir.MemoryAccess.Raw          => return
+      case nir.MemoryAccess.Field        => 0
+      case nir.MemoryAccess.ArrayElement => 1
+      case nir.MemoryAccess.ArrayLength  => 2
+    }
+    val llty = llvmType(ty)
+    val key = (kind.toLong << 32) | (llty.raw & 0xffffffffL)
+    val known = tbaaTags.get(key)
+    val tag =
+      if (known != ir.LongIntMap.Absent) ir.MetadataRef(known)
+      else {
+        val md = moduleBuilder.metadata
+        if (tbaaRoot.isNone) tbaaRoot = md.tuple(md.str("Scala Native TBAA"))
+        val name = TbaaKindNames(kind) + types.show(llty)
+        val offset = md.value(ir.Value.const(constants.int(types.i64, 0)))
+        val node = md.tuple(md.str(name), tbaaRoot, offset)
+        val tag = md.tuple(node, node, offset)
+        tbaaTags(key) = tag.raw
+        tag
+      }
+    functionBuilder.attach(ir.MetadataKind.Tbaa, tag)
+  }
+
+  private var arrayLengthRange = ir.MetadataRef.None
+
+  /** `!range` of a loaded array length: [0, Int.MaxValue]. */
+  private def arrayLengthRangeNode(): Unit = {
+    if (arrayLengthRange.isNone) {
+      val md = moduleBuilder.metadata
+      // A half-open wrapping range: [0, Int.MinValue)
+      arrayLengthRange = md.tuple(
+        md.value(ir.Value.const(constants.int(types.i32, 0))),
+        md.value(ir.Value.const(constants.int(types.i32, Int.MinValue)))
+      )
+    }
+    functionBuilder.attach(ir.MetadataKind.Range, arrayLengthRange)
+  }
 
   private def loadedReferenceNodes(refty: nir.Type.RefKind): Unit = {
     val size = dereferenceableSize(refty)
@@ -1366,7 +1418,7 @@ private[codegen] abstract class AbstractCodeGen(
         genCall(result, callDef, unwind, inst.pos, inst.scopeId)
         dbgLocalValue(id, ty)(inst.pos, inst.scopeId)
 
-      case nir.Op.Load(ty, ptr, memoryOrder, _) =>
+      case nir.Op.Load(ty, ptr, memoryOrder, access) =>
         val atomicOrdering = this.atomicOrdering(memoryOrder)
         val isAtomic = atomicOrdering != ir.AtomicOrdering.NotAtomic
         val t = llvmType(ty)
@@ -1385,6 +1437,8 @@ private[codegen] abstract class AbstractCodeGen(
           align = align,
           ordering = atomicOrdering
         )
+        accessNodes(ty, access)
+        if (access == nir.MemoryAccess.ArrayLength) arrayLengthRangeNode()
         if (!isAtomic) ty match {
           case refty: nir.Type.RefKind => loadedReferenceNodes(refty)
           case _                       => ()
@@ -1392,7 +1446,7 @@ private[codegen] abstract class AbstractCodeGen(
         genDbgLine(inst.pos, inst.scopeId)
         dbgLocalValue(id, ty)(inst.pos, inst.scopeId)
 
-      case nir.Op.Store(ty, ptr, v, memoryOrder, _) =>
+      case nir.Op.Store(ty, ptr, v, memoryOrder, access) =>
         val sv = value(v)
         val p = value(ptr)
         functionBuilder.store(
@@ -1401,6 +1455,7 @@ private[codegen] abstract class AbstractCodeGen(
           align = ir.Alignment(MemoryLayout.accessAlignmentOf(ty).toInt),
           ordering = atomicOrdering(memoryOrder)
         )
+        accessNodes(ty, access)
         genDbgLine(inst.pos, inst.scopeId)
 
       case nir.Op.Elem(ty, ptr, indexes) =>
