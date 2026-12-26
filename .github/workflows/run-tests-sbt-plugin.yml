@@ -79,6 +79,15 @@ jobs:
         if: runner.os == 'Windows'
         with:
           scala-version: ${{ matrix.scala }}
+      # For platform-specific/windows-sdl2-app
+      - name: Install SDL2
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vcpkgRoot = if ($env:VCPKG_INSTALLATION_ROOT) { $env:VCPKG_INSTALLATION_ROOT } else { 'C:\vcpkg' }
+          vcpkg install sdl2 --triplet=x64-windows-static
+          "SDL2_DIR=$vcpkgRoot\installed\x64-windows-static" >> $env:GITHUB_ENV
+          "SCALANATIVE_TEST_REQUIRE_SDL2=1" >> $env:GITHUB_ENV
       - uses: actions/download-artifact@v8
         with:
           name: scripted-ivy-local-${{ matrix.scala }}
