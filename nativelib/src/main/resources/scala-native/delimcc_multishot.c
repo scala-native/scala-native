@@ -12,7 +12,18 @@
 #include <setjmp.h>
 #include <stdint.h>
 #include "gc/shared/ThreadUtil.h"
+#include "gc/shared/AsanFakeStack.h"
 #include "nativeThreadTLS.h"
+
+/* AddressSanitizer addresses the locals of instrumented frames through
+ * pointers kept in them, on its fake stack or on the real one. These are stale
+ * in a relocated copy, so no frame that is copied may have such locals: this
+ * file is not instrumented, nor are Scala methods whose stack memory escapes,
+ * see codegen.Metadata.sanitizesRelocatedFrames. */
+#ifdef SN_ASAN_FAKE_STACK
+#pragma clang attribute push(__attribute__((no_sanitize("address"))),          \
+                             apply_to = function)
+#endif
 
 // Defined symbols here:
 // - ASM_JMPBUF_SIZE: The size of the jmpbuf, should be a constant defined in
@@ -289,6 +300,7 @@ int scalanative_continuation_exception_escape(Exception exception) {
         handlers_store(head->next);
     }
 
+    AsanFakeStack_leaveFrames();
     _lh_longjmp(head->buf, 1);
     __builtin_unreachable();
 }
@@ -511,15 +523,11 @@ void *scalanative_continuation_multishot_boundary_probe(void) {
     return (void *)handler_in;
 }
 
-// suspend[T, R] : BoundaryLabel[T] -> T -> R
-NO_SANITIZE
-void *scalanative_continuation_multishot_suspend(ContinuationBoundaryLabel b,
-                                                 SuspendFn *f, void *arg,
-                                                 void *alloc_arg)
-    __attribute__((disable_tail_calls)) {
-    volatile void *suspend_arg = arg;
-    volatile void *suspend_alloc_arg = alloc_arg;
-    void *stack_top = _lh_get_sp();
+// The part of suspend before its setjmp: copies the stack from `stack_top`, the
+// stack pointer of suspend, up to the boundary `b`.
+NO_SANITIZE __attribute__((noinline)) static Continuation *
+continuation_capture(ContinuationBoundaryLabel b, void *stack_top,
+                     void *return_slot, void *alloc_arg) {
     Handler *head, *tail;
     handler_split_at(b, &head, &tail);
     if (tail->stack_btm == NULL) {
@@ -549,51 +557,77 @@ void *scalanative_continuation_multishot_suspend(ContinuationBoundaryLabel b,
     }
     ptrdiff_t stack_size = (ptrdiff_t)(stack_btm_addr - stack_top_addr);
     // set up the continuation
-    Continuation *continuation = continuation_alloc_fn(
-        sizeof(Continuation) + stack_size, (void *)suspend_alloc_arg);
+    Continuation *continuation =
+        continuation_alloc_fn(sizeof(Continuation) + stack_size, alloc_arg);
     continuation->stack_top = stack_top;
     continuation->handlers = head;
     continuation->size = stack_size;
     continuation->heap_stack_fragment = NULL;
     continuation->heap_fragment_alloc_size = 0;
-    continuation->alloc_arg = (void *)suspend_alloc_arg;
+    continuation->alloc_arg = alloc_arg;
+    // C code in between may have redzones there
+    Asan_unpoison(stack_top, (size_t)stack_size);
     memcpy(continuation->stack, continuation->stack_top, continuation->size);
+    continuation->return_slot = return_slot;
+    return continuation;
+}
 
-    // set up return value slot
-    volatile void *ret_val = NULL;
-    continuation->return_slot = &ret_val;
+// The part of suspend after its setjmp: runs the callback and leaves to the
+// boundary.
+NO_SANITIZE __attribute__((noinline, noreturn)) static void
+continuation_run_suspended(ContinuationBoundaryLabel b, SuspendFn *f, void *arg,
+                           Continuation *continuation) {
+    Handler *head = continuation->handlers, *tail = head;
+    while (tail->next != NULL)
+        tail = tail->next;
+    /*
+     * Execute the suspend callback with the captured boundary chain
+     * temporarily reinstalled. This allows nested suspend points in the
+     * callback to find the boundary label instead of observing only the
+     * resume handler.
+     */
+    handler_install(head, tail);
+    // assign it to the handler's return value
+    tail->result = f(continuation, arg);
+
+    Handler *split_head = NULL;
+    Handler *split_tail = NULL;
+    handler_split_at(b, &split_head, &split_tail);
+    if (split_head != head || split_tail != tail) {
+        DELIMCC_ERROR_ABORT(
+            "continuation_suspend: unexpected handler chain "
+            "after callback (label=%lu, expected head=%p tail=%p, "
+            "got head=%p tail=%p)\n",
+            (unsigned long)b, (void *)head, (void *)tail, (void *)split_head,
+            (void *)split_tail);
+    }
+
+    debug_printf("Putting result %p to slot %p, header = %p\n", tail->result,
+                 tail->result, tail);
+    AsanFakeStack_leaveFrames();
+    _lh_longjmp(tail->buf, 1);
+    __builtin_unreachable();
+}
+
+// suspend[T, R] : BoundaryLabel[T] -> T -> R
+//
+// Its frame is relocated by resume, so it may keep no address of itself. Kept
+// small for that: in unoptimized code for AArch64 LLVM addresses the locals of
+// frames over 256 bytes through a pointer stored in the frame.
+NO_SANITIZE
+void *scalanative_continuation_multishot_suspend(ContinuationBoundaryLabel b,
+                                                 SuspendFn *f, void *arg,
+                                                 void *alloc_arg)
+    __attribute__((disable_tail_calls)) {
+    void *volatile ret_val = NULL;
+    Continuation *continuation =
+        continuation_capture(b, _lh_get_sp(), (void *)&ret_val, alloc_arg);
 
     // we will be back...
-    if (_lh_setjmp(continuation->buf) == 0) {
-        /*
-         * Execute the suspend callback with the captured boundary chain
-         * temporarily reinstalled. This allows nested suspend points in the
-         * callback to find the boundary label instead of observing only the
-         * resume handler.
-         */
-        handler_install(head, tail);
-        // assign it to the handler's return value
-        tail->result = f(continuation, (void *)suspend_arg);
-
-        Handler *split_head = NULL;
-        Handler *split_tail = NULL;
-        handler_split_at(b, &split_head, &split_tail);
-        if (split_head != head || split_tail != tail) {
-            DELIMCC_ERROR_ABORT(
-                "continuation_suspend: unexpected handler chain "
-                "after callback (label=%lu, expected head=%p tail=%p, "
-                "got head=%p tail=%p)\n",
-                (unsigned long)b, (void *)head, (void *)tail,
-                (void *)split_head, (void *)split_tail);
-        }
-
-        debug_printf("Putting result %p to slot %p, header = %p\n",
-                     tail->result, tail->result, tail);
-        return _lh_longjmp(tail->buf, 1);
-    } else {
-        // We're back, ret_val should be populated.
-        return (void *)ret_val;
-    }
+    if (_lh_setjmp(continuation->buf) == 0)
+        continuation_run_suspended(b, f, arg, continuation);
+    // We're back, ret_val should be populated.
+    return ret_val;
 }
 
 #ifdef _WIN32
@@ -732,6 +766,21 @@ bool scalanative_continuation_multishot_frames_linked(
  * resumed code can push new frames without SIGBUS. */
 #define HEAP_FRAGMENT_SLACK ((size_t)(64 * 1024))
 
+// Room for __continuation_resume_impl below the fragment it copies.
+#define RESUME_STACK_RESERVE ((size_t)(16 * 1024))
+
+// Whether a fragment of `size` bytes fits on the stack below the caller. Not
+// when the caller itself runs on a heap fragment, outside of the bounds.
+NO_SANITIZE __attribute__((noinline)) static bool
+fragment_fits_on_stack(ptrdiff_t size) {
+    ThreadInfo *ti = scalanative_currentThreadInfo();
+    if (ti->stackTop == NULL || ti->stackBottom == NULL)
+        return true;
+    uintptr_t lo = (uintptr_t)ti->stackTop, hi = (uintptr_t)ti->stackBottom;
+    uintptr_t sp = (uintptr_t)_lh_get_sp();
+    return lo <= sp && sp < hi && sp - lo > (size_t)size + RESUME_STACK_RESERVE;
+}
+
 // Resumes the continuation to [tail - size, tail), returning to `ret_addr`.
 // `ret_fp`, the resumer's frame pointer, is passed on 64-bit outside Windows.
 NO_SANITIZE
@@ -748,25 +797,14 @@ void __continuation_resume_impl(void *tail, Continuation *continuation,
     target = (void *)((uintptr_t)tail - (uintptr_t)continuation->size);
     diff = continuation_address_diff(target, continuation->stack_top);
 
-    /* Avoid placing the continuation fragment in the guard region. If the
-     * carrier stack has no room (target < stackBottom), use a heap-allocated
-     * fragment (reused from continuation->heap_stack_fragment or newly
-     * allocated via continuation_alloc_fn). When we later resume on a
-     * carrier with enough stack, set heap_stack_fragment = NULL so the GC
+    /* Use a heap-allocated fragment (reused from
+     * continuation->heap_stack_fragment or newly allocated via
+     * continuation_alloc_fn) if the stack has no room: the resumer has then
+     * not reserved any, so this frame is above the target. When we later resume
+     * on a carrier with enough stack, set heap_stack_fragment = NULL so the GC
      * can reclaim it (no free; allocator is non-moving GC). */
     {
-        ThreadInfo *ti = scalanative_currentThreadInfo();
-        use_heap = 0;
-        if (ti->stackTop != NULL && ti->stackBottom != NULL) {
-            uintptr_t lo = (uintptr_t)ti->stackTop;
-            uintptr_t hi = (uintptr_t)ti->stackBottom;
-            if (lo > hi) {
-                uintptr_t t = lo;
-                lo = hi;
-                hi = t;
-            }
-            use_heap = ((uintptr_t)target < lo || (uintptr_t)target >= hi);
-        }
+        use_heap = (uintptr_t)_lh_get_sp() > (uintptr_t)target;
         if (use_heap) {
             size_t need = (size_t)continuation->size + HEAP_FRAGMENT_SLACK;
             if (continuation->heap_stack_fragment != NULL &&
@@ -923,6 +961,7 @@ void __continuation_resume_impl(void *tail, Continuation *continuation,
     // copy and fix the remaining information in the continuation
     new_return_slot = (void **)fixed_addr_clamped(continuation->return_slot);
     // install the memory
+    Asan_unpoison(target, (size_t)continuation->size);
     memcpy(target, continuation->stack, continuation->size);
     /* Do not rewrite arbitrary stack words here.
      * Rewriting non-pointer values that happen to look like stack addresses can
@@ -1043,8 +1082,11 @@ void *scalanative_continuation_multishot_resume(Continuation *continuation,
     handler_push(&h);
     resume_handler_pushed = 1;
     if (_lh_setjmp(h.buf) == 0) {
-        result = _lh_resume_entry(continuation->size, continuation,
-                                  (void *)resume_out);
+        // Without room for the fragment the stack pointer must not move past
+        // the end of the stack; the fragment goes to the heap.
+        ptrdiff_t reserved =
+            fragment_fits_on_stack(continuation->size) ? continuation->size : 0;
+        result = _lh_resume_entry(reserved, continuation, (void *)resume_out);
         handler_head_longjmp(1, label);
     }
     handlers_store((Handler *)saved_handlers);
@@ -1054,5 +1096,9 @@ void *scalanative_continuation_multishot_resume(Continuation *continuation,
 
     return (void *)result;
 }
+
+#ifdef SN_ASAN_FAKE_STACK
+#pragma clang attribute pop
+#endif
 
 #endif

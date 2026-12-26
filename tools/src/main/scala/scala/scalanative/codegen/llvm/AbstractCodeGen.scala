@@ -978,8 +978,10 @@ private[codegen] abstract class AbstractCodeGen(
           attrs,
           retty,
           isDecl,
-          // Reads the class list section as raw words, its redzones included
-          noAddressSanitize = name == nir.Rt.LinkedClassesFind
+          noAddressSanitize =
+            // Reads the class list section as raw words, its redzones included
+            name == nir.Rt.LinkedClassesFind ||
+              (meta.sanitizesRelocatedFrames && StackMemoryEscapes(insts))
         ),
         // Only with landing pads, or the unwinder calls it in every frame
         defn match {

@@ -138,8 +138,10 @@ jobs:
           SCALANATIVE_MODE: debug
           SCALANATIVE_GC: ${{ matrix.gc }}
           ASAN_OPTIONS: detect_stack_use_after_return=1:detect_leaks=0:halt_on_error=1
+        # The sandbox links no multi-shot continuations: with them, methods whose
+        # stack memory escapes are not instrumented, startup code included
         run: >-
-          sbt 'set LocalProject("tests3") / nativeConfig ~= (_.withSanitizer(scala.scalanative.build.Sanitizer.AddressSanitizer)); tests3/test'
+          sbt 'set Seq("sandbox3", "tests3").map(id => LocalProject(id) / nativeConfig ~= (_.withSanitizer(scala.scalanative.build.Sanitizer.AddressSanitizer))); sandbox3/run; tests3/test'
 
   llvm-versions:
     name: LLVM ${{ matrix.llvm }}

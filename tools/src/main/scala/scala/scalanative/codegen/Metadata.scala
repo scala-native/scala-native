@@ -25,6 +25,13 @@ private[scalanative] class Metadata(
   final val sanitizesAddress: Boolean =
     config.sanitizer.contains(build.Sanitizer.AddressSanitizer)
 
+  /** ASan addresses the stack memory of a method through a pointer kept in its
+   *  frame, which is stale once a multi-shot continuation relocates the frame:
+   *  methods whose stack memory escapes are not instrumented.
+   */
+  final lazy val sanitizesRelocatedFrames: Boolean =
+    sanitizesAddress && usesMultiShotContinuations
+
   /** Whole-program facts that code generation reads besides the definitions
    *  emitted to a file. Files generated with other facts are not reused, see
    *  IncrementalCodeGenContext.
@@ -33,6 +40,7 @@ private[scalanative] class Metadata(
     Seq(
       keepFramePointers,
       sanitizesAddress,
+      sanitizesRelocatedFrames,
       usesCompactClassRefs,
       usesCompactHeaders,
       listsStringLiterals
