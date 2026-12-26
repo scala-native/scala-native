@@ -27,7 +27,7 @@ import scalanative.posix.dirent._
 import scalanative.posix.direntOps._
 import scalanative.posix.errno._
 import scalanative.posix.sys.stat
-import scalanative.posix.{fcntl, limits, unistd}
+import scalanative.posix.{fcntl, limits, time, unistd}
 import scalanative.unsafe._
 import scalanative.unsigned._
 import scalanative.windows.ErrorHandlingApi._
@@ -151,6 +151,14 @@ object Files {
     result
   }
 
+  private def requireEmpty(dir: Path): Unit = {
+    val entries = newDirectoryStream(dir)
+    closing(entries) {
+      if (entries.iterator().hasNext())
+        throw new DirectoryNotEmptyException(dir.toString)
+    }
+  }
+
   /* Copy between file systems of two providers: neither of them knows the
    * other, so only what the public API offers can be used.
    */
@@ -271,13 +279,7 @@ object Files {
       // Moved as an empty directory. Like the JVM, refuse a dangling one.
       if (!exists(source, Array.empty))
         throw new AccessDeniedException(source.toString)
-    } else if (attrs.isDirectory()) {
-      val entries = newDirectoryStream(source)
-      closing(entries) {
-        if (entries.iterator().hasNext())
-          throw new DirectoryNotEmptyException(source.toString)
-      }
-    }
+    } else if (attrs.isDirectory()) requireEmpty(source)
     copyAcrossProviders(source, target, copyOptions)
     // Paths of two providers may name the same file, now the moved one
     if (!sameFileKey(source, target, Array(LinkOption.NOFOLLOW_LINKS)))
@@ -402,7 +404,7 @@ object Files {
       source: Path,
       target: Path,
       permissions: Set[PosixFilePermission]
-  ): Unit = {
+  )(onCopied: CInt => Unit): Unit = {
     if (isWindows)
       throw new IOException("Unix specific method; should never get here")
     else
@@ -564,8 +566,10 @@ object Files {
           )
           if (outFd == -1) throw UnixException(target.toString, errno)
 
-          try transferTo(inFd, outFd)
-          catch {
+          try {
+            transferTo(inFd, outFd)
+            onCopied(outFd)
+          } catch {
             case ex: Throwable =>
               unistd.close(outFd)
               unistd.unlink(cTarget) // leave no garbage
@@ -584,6 +588,25 @@ object Files {
         } finally unistd.close(inFd)
       }
   }
+
+  // Copies also the alternate data streams, the user-defined attributes
+  private def windowsCopyFile(source: Path, target: Path): Unit =
+    Zone.acquire { implicit z =>
+      val copied = CopyFileExW(
+        toWindowsPath(source.toAbsolutePath().toString),
+        toWindowsPath(target.toAbsolutePath().toString),
+        progressRoutine = null,
+        data = null,
+        cancel = null,
+        flags = COPY_FILE_FAIL_IF_EXISTS
+      )
+      if (!copied)
+        throw WindowsException.onPaths(
+          source.toString,
+          target.toString,
+          GetLastError()
+        )
+    }
 
   def copy(source: Path, target: Path, options: Array[CopyOption]): Path = {
     if (isForeign(source) || isForeign(target)) {
@@ -627,11 +650,8 @@ object Files {
         source,
         target,
         attrs.asInstanceOf[PosixFileAttributes].permissions()
-      )
-    } else { // Windows
-      val in = newInputStream(source, Array.empty)
-      closing(in)(foreignCopy(in, target, replaceExisting = false))
-    }
+      )(_ => ())
+    } else windowsCopyFile(source, target)
 
     /* Bug Alert! The following block appears to not copy Access Control Lists.
      * See Scala Native Issue #4381.
@@ -652,9 +672,11 @@ object Files {
           newAttrView.setPermissions(attrs.permissions())
         case (attrs: DosFileAttributes, newAttrView: DosFileAttributeView) =>
           newAttrView.setArchive(attrs.isArchive())
-          newAttrView.setHidden(attrs.isHidden())
-          newAttrView.setReadOnly(attrs.isReadOnly())
-          newAttrView.setSystem(attrs.isSystem())
+          if (!attrs.isRegularFile()) { // else kept by windowsCopyFile
+            newAttrView.setHidden(attrs.isHidden())
+            newAttrView.setReadOnly(attrs.isReadOnly())
+            newAttrView.setSystem(attrs.isSystem())
+          }
         case _ => ??? // ignore
       }
       newAttrView.setTimes(
@@ -767,8 +789,13 @@ object Files {
     }
 
     val mode = creationMode(attrs, default = 0x1b6) // 0666
-    if (!FileHelpers.createNewFileExclusive(path.toString, mode))
+    if (!FileHelpers.createNewFileExclusive(path.toString, mode)) {
+      if (isWindows) Zone.acquire { implicit z =>
+        if (isDirectoryEntry(toWindowsPath(path.toString)))
+          throw new AccessDeniedException(path.toString)
+      }
       throw new FileAlreadyExistsException(path.toString)
+    }
     path
   }
 
@@ -1588,42 +1615,141 @@ object Files {
         def rename(): CInt =
           if (stdio.rename(sourceCString, targetCString) == 0) 0 else errno
 
-        def onSameDevice(): Boolean = {
-          import scala.scalanative.posix.sys.statOps.statOps
-          val sourceStat, targetStat = alloc[stat.stat]()
-          stat.lstat(sourceCString, sourceStat) == 0 &&
-            stat.lstat(targetCString, targetStat) == 0 &&
-            sourceStat.st_dev == targetStat.st_dev
-        }
-
-        /* rename(2) replaces a directory only with a directory. A system may
-         * report that instead of EXDEV: keep a target which can't be replaced.
-         */
-        var err = rename()
-        if ((err == ENOTDIR || err == EISDIR) &&
-            !atomicMove && replaceExisting && onSameDevice()) {
-          Files.delete(target) // will detect & throw if target is not empty.
-          err = rename()
-        }
-
-        if (err != 0) {
+        def fail(err: CInt): Nothing =
           if (atomicMove && err == EXDEV)
             throw new AtomicMoveNotSupportedException(
               sourceAbs,
               targetAbs,
               "Unable to move file to a different file system"
             )
-          // POSIX rename permits either ENOTEMPTY or EEXIST when the
-          // target is a non-empty directory. glibc returns ENOTEMPTY;
-          // musl returns EEXIST. Normalise EEXIST to ENOTEMPTY so the
-          // JDK-compatible DirectoryNotEmptyException is raised
-          // instead of FileAlreadyExistsException.
-          throw UnixException(
-            target.toString,
-            if (err == EEXIST) ENOTEMPTY else err
-          )
+          else
+            // POSIX rename permits either ENOTEMPTY or EEXIST when the
+            // target is a non-empty directory. glibc returns ENOTEMPTY;
+            // musl returns EEXIST. Normalise EEXIST to ENOTEMPTY so the
+            // JDK-compatible DirectoryNotEmptyException is raised
+            // instead of FileAlreadyExistsException.
+            throw UnixException(
+              target.toString,
+              if (err == EEXIST) ENOTEMPTY else err
+            )
+
+        def renameOrCopy(): Unit = {
+          val err = rename()
+          if (err == EXDEV && !atomicMove) moveByCopy(source, target)
+          else if (err != 0) fail(err)
         }
+
+        // rename(2) replaces a directory only with a directory
+        val err = rename()
+        if (err == EXDEV || err == ENOTDIR || err == EISDIR) {
+          if (!atomicMove && replaceExisting &&
+              exists(target, Array(LinkOption.NOFOLLOW_LINKS)))
+            replacing(target)(renameOrCopy())
+          else if (err == EXDEV) renameOrCopy()
+          else fail(err)
+        } else if (err != 0) fail(err)
       }
+    }
+
+  /* Keeps the target under another name until the body, which creates a new
+   * one, succeeds. Restores it after a failure.
+   */
+  private def replacing(target: Path)(body: => Unit): Unit = {
+    if (isDirectory(target, Array(LinkOption.NOFOLLOW_LINKS)))
+      requireEmpty(target)
+    val backup = moveAside(target)
+    try body
+    catch {
+      case ex: Throwable => cleanUpAndThrow(ex)(unixRename(backup, target))
+    }
+    delete(backup)
+  }
+
+  private def moveByCopy(source: Path, target: Path): Unit = {
+    if (isDirectory(source, Array(LinkOption.NOFOLLOW_LINKS))) {
+      // Like rename(2) of a directory to another parent
+      if (!isWritable(source)) throw new AccessDeniedException(source.toString)
+      requireEmpty(source)
+    }
+    unixCopyForMove(source, target)
+    try deleteIfExists(source): Unit
+    catch {
+      case ex: Throwable => cleanUpAndThrow(ex)(delete(target))
+    }
+  }
+
+  // Renames to an unused name in the same directory
+  private def moveAside(path: Path): Path = {
+    val parent = path.toAbsolutePath().getParent()
+    createTempPath(parent.toString, ".", ".tmp") { name =>
+      val aside = Path.of(name, Array.empty)
+      val unused = !exists(aside, Array(LinkOption.NOFOLLOW_LINKS))
+      if (unused) unixRename(path, aside)
+      unused
+    }
+  }
+
+  private def unixRename(from: Path, to: Path): Unit = Zone.acquire {
+    implicit z =>
+      if (stdio.rename(toCString(from.toString), toCString(to.toString)) != 0)
+        throw UnixException(from.toString, errno)
+  }
+
+  // Keeps the owner, all mode bits and the times. Leaves nothing after a failure.
+  private def unixCopyForMove(source: Path, target: Path): Unit =
+    Zone.acquire { implicit z =>
+      import scala.scalanative.posix.sys.statOps.statOps
+
+      val cTarget = toCString(target.toString)
+      val attrs = alloc[stat.stat]()
+      if (stat.lstat(toCString(source.toString), attrs) != 0)
+        throw UnixException(source.toString, errno)
+      val mode = attrs.st_mode
+      val isDir = stat.S_ISDIR(mode) != 0
+
+      def check(result: CInt): Unit =
+        if (result != 0) throw UnixException(target.toString, errno)
+
+      def copyAttributes(fd: CInt): Unit = {
+        // Only a privileged user can keep a foreign owner
+        val ownerKept = unistd.fchown(fd, attrs.st_uid, attrs.st_gid) == 0
+        // 07777, or 01777 without the set-user-ID and set-group-ID bits
+        val modeMask = if (ownerKept) 0xfff.toUInt else 0x3ff.toUInt
+        check(stat.fchmod(fd, mode & modeMask))
+        val times = alloc[time.timespec](2)
+        times(0) = attrs.st_atim
+        times(1) = attrs.st_mtim
+        check(stat.futimens(fd, times))
+      }
+
+      if (stat.S_ISLNK(mode) != 0) {
+        createSymbolicLink(target, readSymbolicLink(source), Array.empty)
+        unistd.lchown(cTarget, attrs.st_uid, attrs.st_gid): Unit
+      } else if (isDir || stat.S_ISFIFO(mode) != 0) {
+        val ownerOnly = 0x1c0.toUInt // 0700
+        check(
+          if (isDir) stat.mkdir(cTarget, ownerOnly)
+          else stat.mkfifo(cTarget, ownerOnly)
+        )
+        try {
+          val fd = fcntl.open(
+            cTarget,
+            fcntl.O_RDONLY | fcntl.O_NOFOLLOW | fcntl.O_NONBLOCK
+          )
+          if (fd == -1) throw UnixException(target.toString, errno)
+          try copyAttributes(fd)
+          finally unistd.close(fd)
+        } catch {
+          case ex: Throwable => cleanUpAndThrow(ex)(delete(target))
+        }
+      } else if (stat.S_ISREG(mode) != 0)
+        unixCopyFile(source, target, Collections.emptySet())(copyAttributes)
+      else
+        throw new FileSystemException(
+          source.toString,
+          target.toString,
+          "devices and sockets can not be moved to another file system"
+        )
     }
 
   def newBufferedReader(path: Path): BufferedReader =

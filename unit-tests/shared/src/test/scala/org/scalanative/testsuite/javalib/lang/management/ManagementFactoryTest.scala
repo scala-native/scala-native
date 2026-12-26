@@ -1,11 +1,14 @@
 package org.scalanative.testsuite.javalib.lang.management
 
 import java.lang.management._
+import java.util.concurrent.{CountDownLatch, TimeUnit}
 
 import org.junit.Assert._
 import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
+
+import scala.scalanative.junit.utils.AssumesHelper.assumeMultithreadingIsEnabled
 
 class ManagementFactoryTest {
 
@@ -27,6 +30,39 @@ class ManagementFactoryTest {
     assertTrue(bean.getAllThreadIds().length >= 0)
     assertTrue(bean.dumpAllThreads(false, false).length >= 0)
     assertTrue(bean.dumpAllThreads(true, true).length >= 0)
+  }
+
+  @Test def threadMXBeanListsThreadsSharingTheirGetId(): Unit = {
+    assumeMultithreadingIsEnabled()
+
+    val running = new CountDownLatch(2)
+    val release = new CountDownLatch(1)
+    val names = Seq("same-id-1", "same-id-2")
+    val threads = names.map { name =>
+      new Thread(name) {
+        setDaemon(true)
+        override def getId(): Long = Long.MaxValue
+        override def run(): Unit = {
+          running.countDown()
+          release.await()
+        }
+      }
+    }
+    threads.foreach(_.start())
+    try {
+      assertTrue(running.await(10, TimeUnit.SECONDS))
+      val bean = ManagementFactory.getThreadMXBean
+      val ids = bean.getAllThreadIds()
+      // null for threads that ended
+      val listed = ids.zip(bean.getThreadInfo(ids)).filter(_._2 != null)
+      listed.foreach { case (id, info) => assertEquals(id, info.getThreadId()) }
+      val listedNames = listed.map(_._2.getThreadName())
+      assertEquals(names, listedNames.filter(names.contains(_)).sorted.toSeq)
+    } finally release.countDown()
+    threads.foreach { thread =>
+      thread.join(10000)
+      assertFalse(thread.isAlive())
+    }
   }
 
   @Test def threadMXBeanFailOnInvalidInput(): Unit = {

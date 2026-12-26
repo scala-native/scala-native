@@ -17,6 +17,15 @@ object WinBaseApi {
   type WaitOrTimerCallback = CFuncPtr2[CallbackContext, Boolean, Unit]
   type LocalHandle = CVoidPtr
 
+  def CopyFileExW(
+      existingFileName: CWString,
+      newFileName: CWString,
+      progressRoutine: CVoidPtr,
+      data: CVoidPtr,
+      cancel: Ptr[BOOL],
+      flags: DWord
+  ): Boolean = extern
+
   def CreateHardLinkW(
       linkFileName: CWString,
       existingFileName: CWString,
@@ -175,6 +184,8 @@ object WinBaseApiExt {
   final val WT_EXECUTELONGFUNCTION = 0x00000010.toUInt
   final val WT_EXECUTEONLYONCE = 0x00000008.toUInt
   final val WT_TRANSFER_IMPERSONATION = 0x00000100.toUInt
+
+  final val COPY_FILE_FAIL_IF_EXISTS = 0x1.toUInt
 
   final val MOVEFILE_REPLACE_EXISTING = 0x1.toUInt
   final val MOVEFILE_COPY_ALLOWED = 0x2.toUInt

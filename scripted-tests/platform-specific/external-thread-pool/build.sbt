@@ -1,10 +1,4 @@
-import java.util.Locale
 import java.util.concurrent.TimeUnit
-
-val isWindows = System
-  .getProperty("os.name", "unknown")
-  .toLowerCase(Locale.ROOT)
-  .startsWith("windows")
 
 scalaVersion := {
   val scalaVersion = System.getProperty("scala.version")
@@ -65,36 +59,26 @@ def runScenario(
 val scenarios = Seq("reuse", "churn")
 
 lazy val testAll = taskKey[Unit]("Run every thread pool scenario")
-testAll := Def.taskDyn {
-  if (isWindows) Def.task(println("Skipping thread pool tests, requires POSIX"))
-  else
-    Def.task {
-      implicit val conv: xsbti.FileConverter = Keys.fileConverter.value
-      val binary = nativeExecutable((Compile / nativeLink).value)
-      // A collector which never frees memory gets a tenth of the work.
-      val load =
-        if (nativeConfig.value.gc == scala.scalanative.build.GC.none) 1
-        else 10
-      scenarios.foreach(runScenario(binary, _, load, timeoutSeconds = 120))
-    }
-}.value
+testAll := {
+  implicit val conv: xsbti.FileConverter = Keys.fileConverter.value
+  val binary = nativeExecutable((Compile / nativeLink).value)
+  // A collector which never frees memory gets a tenth of the work.
+  val load =
+    if (nativeConfig.value.gc == scala.scalanative.build.GC.none) 1
+    else 10
+  scenarios.foreach(runScenario(binary, _, load, timeoutSeconds = 120))
+}
 
 lazy val testSingleThreaded =
   taskKey[Unit]("A single-threaded executable rejects foreign threads")
-testSingleThreaded := Def.taskDyn {
-  if (isWindows) Def.task(println("Skipping thread pool tests, requires POSIX"))
-  else
-    Def.task {
-      implicit val conv: xsbti.FileConverter = Keys.fileConverter.value
-      val binary = nativeExecutable((Compile / nativeLink).value)
-      Seq("reuse").foreach(
-        runScenario(
-          binary,
-          _,
-          load = 1,
-          timeoutSeconds = 60,
-          expectedError = Some("Enable multithreading")
-        )
-      )
-    }
-}.value
+testSingleThreaded := {
+  implicit val conv: xsbti.FileConverter = Keys.fileConverter.value
+  val binary = nativeExecutable((Compile / nativeLink).value)
+  runScenario(
+    binary,
+    "reuse",
+    load = 1,
+    timeoutSeconds = 60,
+    expectedError = Some("Enable multithreading")
+  )
+}

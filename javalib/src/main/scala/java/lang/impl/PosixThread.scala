@@ -1,5 +1,7 @@
 package java.lang.impl
 
+import java.nio.charset.StandardCharsets
+import java.util.Arrays
 import java.{lang => jl}
 
 import scala.annotation._
@@ -30,6 +32,8 @@ private[java] class PosixThread(
   import PosixThread._
 
   override def companion: NativeThread.Companion = PosixThread
+
+  override protected def threadId: scala.Long = thread.threadId()
 
   override def stackSize: scala.Int = NativeThread.calculateStackSize(
     userDefinedStackSize = userDefinedStackSize,
@@ -136,6 +140,18 @@ private[java] class PosixThread(
       schedParam.priority = priorityMapping(priority, !policy)
       pthread_setschedparam(handle, !policy, schedParam)
     }
+  }
+
+  override protected def setOSThreadName(
+      name: String,
+      isCurrent: Boolean
+  ): Unit = {
+    val bytes = name.getBytes(StandardCharsets.UTF_8)
+    val cName = Arrays.copyOf(bytes, bytes.length + 1)
+    nativeThreadName.set(
+      if (isCurrent) pthread_self() else handle,
+      cName.at(0)
+    )
   }
 
   override def interrupt(): Unit = if (isMultithreadingEnabled) {
@@ -515,6 +531,11 @@ private[lang] object PosixThread extends NativeThread.Companion {
   @alwaysinline def yieldThread(): Unit =
     if (isAppleSimulator) mach.thread_switch(0.toUInt, 0, 0.toUInt)
     else sched_yield()
+
+  @extern private object nativeThreadName {
+    @name("scalanative_setNativeThreadName")
+    def set(thread: pthread_t, name: CString): Unit = extern
+  }
 
   @extern private object mach {
     // thread_switch(MACH_PORT_NULL, SWITCH_OPTION_NONE, 0)

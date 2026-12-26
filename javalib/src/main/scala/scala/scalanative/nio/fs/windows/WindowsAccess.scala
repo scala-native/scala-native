@@ -19,13 +19,13 @@ import scala.scalanative.windows.winnt.AccessRights._
  */
 object WindowsAccess {
   def isExecutable(path: Path): Boolean =
-    isGranted(path) { target =>
-      target.toFile().exists() && checkAcl(target, FILE_EXECUTE)
-    }
+    isGranted(path)(checkAcl(_, FILE_EXECUTE))
 
   def isWritable(path: Path): Boolean =
     isGranted(path) { target =>
-      target.toFile().canWrite() && checkAcl(target, FILE_WRITE_DATA)
+      val file = target.toFile()
+      // Like the JDK, a dangling junction is executable, but not writable
+      file.canWrite() && file.exists() && checkAcl(target, FILE_WRITE_DATA)
     }
 
   private def isGranted(path: Path)(check: Path => Boolean): Boolean =

@@ -26,22 +26,18 @@ nativeConfig ~= {
 }
 
 lazy val testDlopen = taskKey[Unit]("Load the library with dlopen from C")
-testDlopen := Def.taskDyn {
-  if (isWindows) Def.task(streams.value.log.info("No dlopen on Windows"))
-  else testDlopenUnix
-}.value
-
-lazy val testDlopenUnix = Def.task {
+testDlopen := {
   val conv = Keys.fileConverter.value
   // sbt 1 links to a File, sbt 2 to a virtual file
   val library = ((Compile / nativeLink).value: Any) match {
     case f: File                   => f
     case ref: xsbti.VirtualFileRef => conv.toPath(ref).toFile
   }
-  val host = target.value / "dlopen.out"
+  val host = target.value / "dlopen.exe"
   val main = baseDirectory.value / "src" / "main" / "c" / "main.c"
   val compile =
-    Seq(Discover.clang().toString, main.getPath, "-o", host.getPath, "-ldl")
+    Seq(Discover.clang().toString, main.getPath, "-o", host.getPath) ++
+      (if (isWindows) Nil else Seq("-ldl"))
   assert(Process(compile).! == 0, "failed to compile")
   val res = Process(Seq(host.getPath, library.getAbsolutePath)).!
   assert(res == 0, s"$host failed with code $res")

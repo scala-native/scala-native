@@ -70,8 +70,8 @@ static inline size_t stackGuardPages() {
     // Reserved SO region must be large enough to finish the faulting frame and
     // re-enter a recursive method so StackOverflowGuards_check can throw
     // outside the signal/VEH context (monitor/finally cleanup requires that).
-    static size_t computed = -1;
-    if (computed == -1) {
+    static size_t computed = (size_t)-1;
+    if (computed == (size_t)-1) {
         computed = (32 * 1024 + resolvePageSize() - 1) / resolvePageSize();
         computed = computed * 3 / 2;
     }

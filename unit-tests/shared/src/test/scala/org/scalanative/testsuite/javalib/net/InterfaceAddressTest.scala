@@ -56,12 +56,6 @@ class InterfaceAddressTest {
     else
       s"0${osIPv6LoopbackSuffix}"
 
-  /* Test equals() but there is no good, simple way to test corresponding
-   * hashCode(). The contents of the components used in the hash vary by
-   * operating system.
-   *
-   * equals() calls hashCode() showing that the latter at least executes.
-   */
   @Test def testEquals(): Unit = {
     val netIf = NetworkInterface.getByIndex(loopbackIfIndex)
     assertNotNull(netIf)
@@ -76,6 +70,18 @@ class InterfaceAddressTest {
 
     assertEquals("InterfaceAddress equal", ifa1, ifa1)
     assertNotEquals("InterfaceAddress not equal", ifa1, ifa2)
+  }
+
+  // Each lookup creates new InterfaceAddress and broadcast InetAddress instances
+  @Test def testEqualsAcrossLookups(): Unit = {
+    NetworkInterface.getNetworkInterfaces().toScalaSeq.foreach { netIf =>
+      val first = netIf.getInterfaceAddresses()
+      val second =
+        NetworkInterface.getByName(netIf.getName()).getInterfaceAddresses()
+
+      assertEquals(netIf.getName(), first, second)
+      assertEquals(netIf.getName(), first.hashCode(), second.hashCode())
+    }
   }
 
   @Test def testGetAddress(): Unit = {
