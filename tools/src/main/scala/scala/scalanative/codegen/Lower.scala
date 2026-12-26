@@ -970,6 +970,15 @@ private[scalanative] object Lower {
         case _                   => None
       }
 
+    /** Raw pointer accesses (`Intrinsics.loadX`/`storeX`, `Ptr` dereferences) are `unordered` in NIR and follow `heapAccessOrder` when emitted, which also
+     *  covers NIR of published libraries. Applied after booleans with an order became bytes, so raw booleans stay byte accesses.
+     */
+    private def emittedOrder(ty: nir.Type, memoryOrder: Option[nir.MemoryOrder]): Option[nir.MemoryOrder] =
+      memoryOrder match {
+        case Some(nir.MemoryOrder.Unordered) => heapAccessOrder(ty)
+        case _                               => memoryOrder
+      }
+
     def genFieldOp(
         buf: nir.InstructionBuilder,
         n: nir.Local,
@@ -1012,7 +1021,7 @@ private[scalanative] object Lower {
         case nir.Op.Load(ty, ptr, memoryOrder) =>
           buf.let(
             n,
-            nir.Op.Load(ty, genVal(buf, ptr), memoryOrder),
+            nir.Op.Load(ty, genVal(buf, ptr), emittedOrder(ty, memoryOrder)),
             unwind
           )
       }
@@ -1048,7 +1057,7 @@ private[scalanative] object Lower {
         case nir.Op.Store(ty, ptr, value, memoryOrder) =>
           buf.let(
             n,
-            nir.Op.Store(ty, genVal(buf, ptr), genVal(buf, value), memoryOrder),
+            nir.Op.Store(ty, genVal(buf, ptr), genVal(buf, value), emittedOrder(ty, memoryOrder)),
             unwind
           )
       }
