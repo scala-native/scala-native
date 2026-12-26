@@ -49,7 +49,11 @@ class NetFdTest {
   }
 
   // What enterBlockingMode depends on, for a failure message.
-  private def blockingModeState(nfd: NetFd): String = {
+  private def blockingModeState(nfd: NetFd): String =
+    if (isWindows) "blocking mode" // link-time guard: no fcntl
+    else blockingModeStatePosix(nfd)
+
+  private def blockingModeStatePosix(nfd: NetFd): String = {
     val flags = scala.scalanative.posix.fcntl.fcntl(
       nfd.fd,
       scala.scalanative.posix.fcntl.F_GETFL,
