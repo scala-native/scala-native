@@ -2,6 +2,11 @@
 #define YieldPointTrap_H
 
 typedef void **safepoint_t;
+
+/* The polls at the entry of recursive methods read the page at this offset
+ * from the trap (see codegen/llvm/AbstractCodeGen.scala), which is armed while
+ * a stack overflow is pending (stackOverflowGuards.c). Covers 64 KiB pages. */
+#define YIELDPOINT_TRAP_STACK_OVERFLOW_OFFSET 65536
 /* Return NULL when the OS cannot allocate a trap page. */
 safepoint_t YieldPointTrap_init(void);
 /** macOS: clear task EXC_BAD_ACCESS Mach exception ports so faults reach

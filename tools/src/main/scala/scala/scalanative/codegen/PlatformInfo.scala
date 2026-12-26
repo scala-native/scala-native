@@ -9,6 +9,7 @@ private[scalanative] case class PlatformInfo(
     is32Bit: Boolean,
     isMultithreadingEnabled: Boolean,
     useGCYieldPointTraps: Boolean,
+    useStackOverflowPollTraps: Boolean,
     useCxxExceptions: Boolean,
     alignmentOf64BitPrimitives: Int
 ) {
@@ -23,6 +24,11 @@ private[scalanative] object PlatformInfo {
     is32Bit = config.compilerConfig.is32BitPlatform,
     isMultithreadingEnabled = config.compilerConfig.multithreadingSupport,
     useGCYieldPointTraps = config.useTrapBasedGCYieldPoints,
+    // Where the GC's trap handler can throw at the poll: see Lower.StackOverflowPoll
+    useStackOverflowPollTraps =
+      config.useTrapBasedGCYieldPoints && !config.usingCppExceptions &&
+        (config.targetsLinux || config.targetsApple) &&
+        (config.targetsAarch64 || config.targetsX86_64),
     useCxxExceptions = config.usingCppExceptions,
     alignmentOf64BitPrimitives = alignmentOf64BitPrimitives(
       config.compilerConfig.configuredOrDetectedTriple
