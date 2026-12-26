@@ -1049,6 +1049,50 @@ class ArraysTest {
     assertFalse(Arrays.equals(a1, Array[Long](1L, -7L, 11L, 20L)))
   }
 
+  // Only the highest bit of the last element differs, which comparing too few
+  // bytes would miss
+  @Test def equals_LastElementDiffers(): Unit = {
+    val n = 100
+
+    val bools = Array.fill(n)(true)
+    val bools2 = bools.clone()
+    assertTrue(Arrays.equals(bools, bools2))
+    bools2(n - 1) = false
+    assertFalse(Arrays.equals(bools, bools2))
+
+    val bytes = Array.tabulate[Byte](n)(_.toByte)
+    val bytes2 = bytes.clone()
+    assertTrue(Arrays.equals(bytes, bytes2))
+    bytes2(n - 1) = (bytes2(n - 1) ^ Byte.MinValue).toByte
+    assertFalse(Arrays.equals(bytes, bytes2))
+
+    val chars = Array.tabulate[Char](n)(_.toChar)
+    val chars2 = chars.clone()
+    assertTrue(Arrays.equals(chars, chars2))
+    chars2(n - 1) = (chars2(n - 1) ^ 0x8000).toChar
+    assertFalse(Arrays.equals(chars, chars2))
+
+    val shorts = Array.tabulate[Short](n)(_.toShort)
+    val shorts2 = shorts.clone()
+    assertTrue(Arrays.equals(shorts, shorts2))
+    shorts2(n - 1) = (shorts2(n - 1) ^ Short.MinValue).toShort
+    assertFalse(Arrays.equals(shorts, shorts2))
+
+    val ints = Array.tabulate[Int](n)(identity)
+    val ints2 = ints.clone()
+    assertTrue(Arrays.equals(ints, ints2))
+    ints2(n - 1) ^= Int.MinValue
+    assertFalse(Arrays.equals(ints, ints2))
+
+    val longs = Array.tabulate[Long](n)(_.toLong)
+    val longs2 = longs.clone()
+    assertTrue(Arrays.equals(longs, longs2))
+    longs2(n - 1) ^= Long.MinValue
+    assertFalse(Arrays.equals(longs, longs2))
+
+    assertTrue(Arrays.equals(new Array[Long](0), new Array[Long](0)))
+  }
+
   @Test def equals_Floats(): Unit = {
     val a1 = Array[Float](1.1f, -7.4f, 10.0f)
 

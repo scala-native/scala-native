@@ -23,6 +23,10 @@
      ('AnyRef',  None,           'reference')
    ]
 
+   # Element size in bytes of the primitives that `equalsImpl` compares bytewise
+   elemSize = {'Boolean': 1, 'Byte': 1, 'Char': 2, 'Int': 4, 'Long': 8,
+               'Short': 2}
+
    # `x op y` in the ordering used by `sort` and `binarySearch`.
    def cmp(javaType, kind, op, x, y):
      if kind == 'floating':
@@ -44,6 +48,10 @@ import scala.annotation.tailrec
 
 import java.{lang => jl}
 
+import scala.scalanative.runtime.{
+  BooleanArray, ByteArray, CharArray, IntArray, Intrinsics, LongArray,
+  ShortArray, ffi
+}
 import scala.scalanative.unsafe.{Ptr, stackalloc}
 
 /* Per element type copies of the helpers behind the public `Arrays`
@@ -215,6 +223,7 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
 %     if kind == 'reference':
   // Elements are equal as by `Objects.equals`.
 %     else:
+  // Elements are equal exactly when their bytes are, so compare the bytes.
   // Floating point arrays compare elements with `equals` semantics instead.
 %     end
   @inline
@@ -227,17 +236,21 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
     val len = a.length
     if (b.length != len)
       return false
+%     if kind == 'reference':
     var i = 0
     while (i != len) {
-%     if kind == 'reference':
       if (!Objects.equals(a(i), b(i)))
-%     else:
-      if (a(i) != b(i))
-%     end
         return false
       i += 1
     }
     true
+%     else:
+    len == 0 || ffi.memcmp(
+      a.asInstanceOf[${T}Array].atRawUnsafe(0),
+      b.asInstanceOf[${T}Array].atRawUnsafe(0),
+      Intrinsics.castLongToRawSize(len.toLong * ${elemSize[T]})
+    ) == 0
+%     end
     // scalastyle:on return
   }
 %   end

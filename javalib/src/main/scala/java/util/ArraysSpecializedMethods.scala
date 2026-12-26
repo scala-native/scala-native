@@ -11,6 +11,10 @@ import scala.annotation.tailrec
 
 import java.{lang => jl}
 
+import scala.scalanative.runtime.{
+  BooleanArray, ByteArray, CharArray, IntArray, Intrinsics, LongArray,
+  ShortArray, ffi
+}
 import scala.scalanative.unsafe.{Ptr, stackalloc}
 
 /* Per element type copies of the helpers behind the public `Arrays`
@@ -155,6 +159,7 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
     }
   }
 
+  // Elements are equal exactly when their bytes are, so compare the bytes.
   // Floating point arrays compare elements with `equals` semantics instead.
   @inline
   final private[util] def equalsImpl(a: Array[scala.Boolean], b: Array[scala.Boolean]): Boolean = {
@@ -166,13 +171,11 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
     val len = a.length
     if (b.length != len)
       return false
-    var i = 0
-    while (i != len) {
-      if (a(i) != b(i))
-        return false
-      i += 1
-    }
-    true
+    len == 0 || ffi.memcmp(
+      a.asInstanceOf[BooleanArray].atRawUnsafe(0),
+      b.asInstanceOf[BooleanArray].atRawUnsafe(0),
+      Intrinsics.castLongToRawSize(len.toLong * 1)
+    ) == 0
     // scalastyle:on return
   }
 
@@ -255,6 +258,7 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
     }
   }
 
+  // Elements are equal exactly when their bytes are, so compare the bytes.
   // Floating point arrays compare elements with `equals` semantics instead.
   @inline
   final private[util] def equalsImpl(a: Array[scala.Byte], b: Array[scala.Byte]): Boolean = {
@@ -266,13 +270,11 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
     val len = a.length
     if (b.length != len)
       return false
-    var i = 0
-    while (i != len) {
-      if (a(i) != b(i))
-        return false
-      i += 1
-    }
-    true
+    len == 0 || ffi.memcmp(
+      a.asInstanceOf[ByteArray].atRawUnsafe(0),
+      b.asInstanceOf[ByteArray].atRawUnsafe(0),
+      Intrinsics.castLongToRawSize(len.toLong * 1)
+    ) == 0
     // scalastyle:on return
   }
 
@@ -820,6 +822,7 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
     }
   }
 
+  // Elements are equal exactly when their bytes are, so compare the bytes.
   // Floating point arrays compare elements with `equals` semantics instead.
   @inline
   final private[util] def equalsImpl(a: Array[scala.Char], b: Array[scala.Char]): Boolean = {
@@ -831,13 +834,11 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
     val len = a.length
     if (b.length != len)
       return false
-    var i = 0
-    while (i != len) {
-      if (a(i) != b(i))
-        return false
-      i += 1
-    }
-    true
+    len == 0 || ffi.memcmp(
+      a.asInstanceOf[CharArray].atRawUnsafe(0),
+      b.asInstanceOf[CharArray].atRawUnsafe(0),
+      Intrinsics.castLongToRawSize(len.toLong * 2)
+    ) == 0
     // scalastyle:on return
   }
 
@@ -2547,6 +2548,7 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
     }
   }
 
+  // Elements are equal exactly when their bytes are, so compare the bytes.
   // Floating point arrays compare elements with `equals` semantics instead.
   @inline
   final private[util] def equalsImpl(a: Array[scala.Int], b: Array[scala.Int]): Boolean = {
@@ -2558,13 +2560,11 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
     val len = a.length
     if (b.length != len)
       return false
-    var i = 0
-    while (i != len) {
-      if (a(i) != b(i))
-        return false
-      i += 1
-    }
-    true
+    len == 0 || ffi.memcmp(
+      a.asInstanceOf[IntArray].atRawUnsafe(0),
+      b.asInstanceOf[IntArray].atRawUnsafe(0),
+      Intrinsics.castLongToRawSize(len.toLong * 4)
+    ) == 0
     // scalastyle:on return
   }
 
@@ -3112,6 +3112,7 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
     }
   }
 
+  // Elements are equal exactly when their bytes are, so compare the bytes.
   // Floating point arrays compare elements with `equals` semantics instead.
   @inline
   final private[util] def equalsImpl(a: Array[scala.Long], b: Array[scala.Long]): Boolean = {
@@ -3123,13 +3124,11 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
     val len = a.length
     if (b.length != len)
       return false
-    var i = 0
-    while (i != len) {
-      if (a(i) != b(i))
-        return false
-      i += 1
-    }
-    true
+    len == 0 || ffi.memcmp(
+      a.asInstanceOf[LongArray].atRawUnsafe(0),
+      b.asInstanceOf[LongArray].atRawUnsafe(0),
+      Intrinsics.castLongToRawSize(len.toLong * 8)
+    ) == 0
     // scalastyle:on return
   }
 
@@ -3677,6 +3676,7 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
     }
   }
 
+  // Elements are equal exactly when their bytes are, so compare the bytes.
   // Floating point arrays compare elements with `equals` semantics instead.
   @inline
   final private[util] def equalsImpl(a: Array[scala.Short], b: Array[scala.Short]): Boolean = {
@@ -3688,13 +3688,11 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
     val len = a.length
     if (b.length != len)
       return false
-    var i = 0
-    while (i != len) {
-      if (a(i) != b(i))
-        return false
-      i += 1
-    }
-    true
+    len == 0 || ffi.memcmp(
+      a.asInstanceOf[ShortArray].atRawUnsafe(0),
+      b.asInstanceOf[ShortArray].atRawUnsafe(0),
+      Intrinsics.castLongToRawSize(len.toLong * 2)
+    ) == 0
     // scalastyle:on return
   }
 
