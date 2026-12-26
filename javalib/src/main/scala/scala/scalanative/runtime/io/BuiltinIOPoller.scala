@@ -46,18 +46,18 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
       val callback: ReadyCallback,
       fd: Int
   ) {
-    @volatile private var outcome = Waiter.Pending
+    @volatile private var state: WaitState = WaitState.Pending
     // The persistent entry this waiter was installed in, if any; set before
     // it is installed, read by the parked thread. Such a waiter leaves its
     // slot by compare-and-set, never under `lock`.
     var entry: Entry = null
 
-    def isPending: Boolean = outcome == Waiter.Pending
-    def isReady: Boolean = outcome == Waiter.Ready
+    def isPending: Boolean = state == WaitState.Pending
+    def isReady: Boolean = state == WaitState.Ready
 
-    /** Sets the outcome; under `lock`, so a timed-out waiter sees it. */
+    /** Ends the wait; under `lock`, so a timed-out waiter sees it. */
     def resolve(ready: Boolean): Unit =
-      outcome = if (ready) Waiter.Ready else Waiter.Cancelled
+      state = if (ready) WaitState.Ready else WaitState.Cancelled
 
     /** Wakes the thread, or leaves the entry and runs the callback. Not under
      *  `lock`: every resolved waiter ends up here exactly once.
@@ -72,9 +72,18 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
         callback.ready()
       }
   }
-  private object Waiter {
+
+  /** Where a [[Waiter]]'s wait stands; it leaves `Pending` once. */
+  private type WaitState = Int
+  private object WaitState {
+
+    /** Still waiting. */
     final val Pending = 0
+
+    /** The fd may be ready, or the queue closed: the caller retries. */
     final val Ready = 1
+
+    /** Ended by `wakeup`, `release` or `cancelAsync`, without readiness. */
     final val Cancelled = 2
   }
 
@@ -689,7 +698,7 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
     try { arm(fd, e, e.interest, OneShot); true }
     catch { case _: IOException | _: IllegalStateException => false }
 
-  /** Sets `w`'s outcome (if any) and returns it. Under `lock`. */
+  /** Ends the wait of `w` (if any) and returns `w`. Under `lock`. */
   private def resolved(w: Waiter, ready: Boolean): Waiter = {
     if (w != null) w.resolve(ready)
     w
