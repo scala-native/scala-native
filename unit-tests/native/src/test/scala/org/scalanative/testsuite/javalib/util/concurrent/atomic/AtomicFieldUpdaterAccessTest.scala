@@ -50,6 +50,31 @@ class AtomicFieldUpdaterAccessTest {
     new NonNestmates.AtomicReferenceFieldUpdaterTestSubclass()
       .checkCompareAndSetProtectedSub()
 
+  /** Object and wildcard array updaters of fields declared with other types */
+  @Test def testReferenceFieldsReadAsDeclaredClass(): Unit = {
+    import AtomicFieldUpdaterAccessTest.ErasedBox
+    val box = new ErasedBox[String]
+    val anys = AtomicReferenceFieldUpdater.newUpdater(
+      classOf[ErasedBox[_]],
+      classOf[AnyRef],
+      "any"
+    )
+    val boxed = Integer.valueOf(1)
+    assertTrue(anys.compareAndSet(box, null, boxed))
+    assertSame(boxed, anys.getAndSet(box, "next"))
+    assertEquals("next", box.any)
+
+    val arrays = AtomicReferenceFieldUpdater.newUpdater(
+      classOf[ErasedBox[_]],
+      classOf[Array[Array[Option[_]]]],
+      "nested"
+    )
+    val nested = Array(Array[Option[String]](Some("a")))
+    box.nested = nested
+    assertSame(nested, arrays.getAndSet(box, null))
+    assertNull(box.nested)
+  }
+
   /** Legacy Function1 factory overloads remain functional for binary compat */
   @Test def testLegacyFunction1FactoryOverloads(): Unit = {
     import AtomicFieldUpdaterAccessTest.LegacyBox
@@ -276,6 +301,11 @@ object AtomicFieldUpdaterAccessTest {
     @volatile var i: Int = 1
     @volatile var l: Long = 2L
     @volatile var r: String = "a"
+  }
+
+  final class ErasedBox[A] {
+    @volatile var any: Any = null
+    @volatile var nested: Array[Array[Option[A]]] = null
   }
 
   final class GenericCell[A <: AnyRef](@volatile var elem: A)

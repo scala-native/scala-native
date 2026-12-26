@@ -477,6 +477,22 @@ class PostInlineNativeInterop extends PluginPhase with VarHandleInterop {
     }
     def erasedConforms(lhs: Type, rhs: Type): Boolean =
       (lhs <:< rhs)(using ctx.withPhase(ctx.base.erasurePhase.next))
+    // Every reference field reads as Object, including one typed Any, AnyVal or
+    // Int | String, which erases to Object without conforming to it.
+    // Arrays are invariant, so a class literal can only name the element type of
+    // a generic field with wildcards, e.g. classOf[Array[Node[?]]] for
+    // Array[Node[A]]. Compare the elements, unless a cast promises more.
+    def readsAs(field: Type, value: Type, usesCastToken: Boolean): Boolean =
+      value.typeSymbol == defn.ObjectClass || field <:< value ||
+        (!usesCastToken && ((field, value) match {
+          case (defn.ArrayOf(fieldElem), defn.ArrayOf(valueElem)) =>
+            readsAs(
+              boundsOf(fieldElem)._2,
+              boundsOf(valueElem)._2,
+              usesCastToken
+            )
+          case _ => false
+        }))
     val promisedUpdaterType =
       stripNullType(app.tpe).baseType(stripNullType(app.tpe).typeSymbol)
     promisedUpdaterType match {
@@ -506,12 +522,10 @@ class PostInlineNativeInterop extends PluginPhase with VarHandleInterop {
                     core.TypeErasure.erasure(valueLo),
                     erasedFieldType
                   ) && (!usesCastToken || (valueLo <:< fieldLo)))
-              val effectiveFieldHi =
-                if fieldHi =:= defn.AnyType then defn.ObjectType else fieldHi
-              val readOk = effectiveFieldHi <:< valueHi
+              val readOk = readsAs(fieldHi, valueHi, usesCastToken)
               if !writeOk || !readOk then
                 return fail(
-                  s"Atomic field updater type does not match field $fieldName, expected $promisedValue but got $effectiveFieldHi",
+                  s"Atomic field updater type does not match field $fieldName, expected $promisedValue but got $promisedFieldType",
                   args(1)
                 )
             case Nil => ()

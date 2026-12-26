@@ -776,6 +776,24 @@ abstract class PrepNativeInterop[G <: Global with Singleton](
             (abstracted, abstracted)
           }
       }
+      def arrayElement(tpe: Type): Option[Type] = tpe.dealias match {
+        case ExistentialType(qsyms, underlying) =>
+          arrayElement(underlying).map(existentialAbstraction(qsyms, _))
+        case TypeRef(_, ArrayClass, List(elem)) => Some(elem)
+        case _                                  => None
+      }
+      // Every reference field reads as Object, including one typed Any or
+      // AnyVal, which erases to Object without conforming to it.
+      // Arrays are invariant, so a class literal can only name the element type
+      // of a generic field with wildcards, e.g. classOf[Array[Node[_]]] for
+      // Array[Node[A]]. Compare the elements, unless a cast promises more.
+      def readsAs(field: Type, value: Type, usesCastToken: Boolean): Boolean =
+        value.typeSymbol == ObjectClass || field <:< value ||
+          (!usesCastToken && ((arrayElement(field), arrayElement(value)) match {
+            case (Some(fieldElem), Some(valueElem)) =>
+              readsAs(fieldElem, valueElem, usesCastToken)
+            case _ => false
+          }))
       val updaterSym = underlyingAppTpe.dealiasWiden.typeSymbol
       underlyingAppTpe.dealiasWiden.baseType(updaterSym).typeArgs match {
         case promisedTarget :: rest =>
@@ -804,9 +822,7 @@ abstract class PrepNativeInterop[G <: Global with Singleton](
                   valueLo.typeSymbol == NothingClass ||
                     ((valueLo.erasure <:< fieldType.erasure) &&
                     (!usesCastToken || (valueLo <:< fieldLo)))
-                val effectiveFieldHi =
-                  if (fieldHi =:= AnyTpe) ObjectTpe else fieldHi
-                val readOk = effectiveFieldHi <:< valueHi
+                val readOk = readsAs(fieldHi, valueHi, usesCastToken)
                 if (!writeOk || !readOk)
                   return fail(
                     s"Atomic field updater type does not match field $fieldName, expected ${promisedValue} but got $promisedFieldType",

@@ -122,6 +122,69 @@ class AtomicFieldUpdaterTests {
        |"""
   )
 
+  @Test def acceptsObjectUpdatersOfFieldsErasedToObject(): Unit = {
+    compile(
+      """|
+         |import java.util.concurrent.atomic.AtomicReferenceFieldUpdater
+         |
+         |class Target {
+         |  @volatile var any: Any = null
+         |  @volatile var anyVal: AnyVal = 0
+         |  val anys = AtomicReferenceFieldUpdater.newUpdater(
+         |    classOf[Target], classOf[AnyRef], "any"
+         |  )
+         |  val anyVals = AtomicReferenceFieldUpdater.newUpdater(
+         |    classOf[Target], classOf[AnyRef], "anyVal"
+         |  )
+         |}
+         |"""
+    )
+    if (scala.util.Properties.versionNumberString.startsWith("3.")) {
+      compile(
+        """|
+           |import java.util.concurrent.atomic.AtomicReferenceFieldUpdater
+           |
+           |class Target[A <: Matchable] {
+           |  @volatile var union: Int | String = 0
+           |  @volatile var matchable: Matchable = 0
+           |  @volatile var elem: A = null.asInstanceOf[A]
+           |}
+           |object Target {
+           |  val unions = AtomicReferenceFieldUpdater.newUpdater(
+           |    classOf[Target[?]], classOf[AnyRef], "union"
+           |  )
+           |  val matchables = AtomicReferenceFieldUpdater.newUpdater(
+           |    classOf[Target[?]], classOf[AnyRef], "matchable"
+           |  )
+           |  val elems = AtomicReferenceFieldUpdater.newUpdater(
+           |    classOf[Target[?]], classOf[AnyRef], "elem"
+           |  )
+           |}
+           |"""
+      )
+    }
+  }
+
+  @Test def acceptsArraysOfWildcardedElements(): Unit = compile(
+    """|
+       |import java.util.concurrent.atomic.AtomicReferenceFieldUpdater
+       |
+       |class Node[A <: AnyRef]
+       |class Table[A <: AnyRef] {
+       |  @volatile var nodes: Array[Node[A]] = null
+       |  @volatile var nested: Array[Array[Node[A]]] = null
+       |}
+       |object Table {
+       |  val nodes = AtomicReferenceFieldUpdater.newUpdater(
+       |    classOf[Table[?]], classOf[Array[Node[?]]], "nodes"
+       |  )
+       |  val nested = AtomicReferenceFieldUpdater.newUpdater(
+       |    classOf[Table[?]], classOf[Array[Array[Node[?]]]], "nested"
+       |  )
+       |}
+       |"""
+  )
+
   @Test def acceptsCastClassLiteralsForGenericContainers(): Unit = compile(
     """|
        |import java.util.concurrent.atomic._
@@ -399,6 +462,18 @@ class AtomicFieldUpdaterTests {
       errorFor(
         "@volatile var value: List[String] = Nil",
         "AtomicReferenceFieldUpdater.newUpdater(classOf[Target], classOf[List[?]].asInstanceOf[Class[? >: List[Integer]]], \"value\")"
+      ) -> "type does not match field value",
+      errorFor(
+        "@volatile var value: Array[Int] = null",
+        "AtomicReferenceFieldUpdater.newUpdater(classOf[Target], new Array[Object](0).getClass, \"value\")"
+      ) -> "type does not match field value",
+      errorFor(
+        "@volatile var value: Array[List[String]] = null",
+        "AtomicReferenceFieldUpdater.newUpdater(classOf[Target], classOf[Array[List[Integer]]], \"value\")"
+      ) -> "type does not match field value",
+      errorFor(
+        "@volatile var value: Array[List[String]] = null",
+        "AtomicReferenceFieldUpdater.newUpdater(classOf[Target], classOf[Array[List[?]]].asInstanceOf[Class[? <: Array[List[?]]]], \"value\")"
       ) -> "type does not match field value",
       errorFor(
         "class Cell[A <: AnyRef] { @volatile var elem: A = null.asInstanceOf[A] }; def bad[A <: AnyRef, B <: AnyRef] = AtomicReferenceFieldUpdater.newUpdater(classOf[Cell[?]].asInstanceOf[Class[Cell[A]]], classOf[AnyRef].asInstanceOf[Class[B]], \"elem\")",
