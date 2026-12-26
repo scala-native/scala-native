@@ -30,9 +30,8 @@ import scala.scalanative.unsafe._
  *      waiter, so the wakeup either finds the waiter or the waiter sees the
  *      flag, even when it has not parked yet;
  *    - a platform (or pinned virtual) thread waits in `poll(2)` on the fd and
- *      on a cancel descriptor (an eventfd or a pipe, created on first such
- *      wait). `close` makes it readable for good, so a wait that starts after
- *      the close returns at once too. On Windows such a thread parks on the
+ *      on a cancel descriptor (an eventfd or a pipe, kept while such waits
+ *      last, so idle channels cost no extra fds). `close` makes it readable. On Windows such a thread parks on the
  *      builtin poller like a virtual thread instead (see `IOWait`).
  *  Leases are a counter with a closing bit, changed by CAS, so an operation
  *  takes no lock. `close` sets the bit while holding a lease of its own, then
@@ -87,6 +86,7 @@ final class NetFd(val fd: Int, stream: Boolean = true)
   private var readerPoller: IOPoller = _
   private var writerPoller: IOPoller = _
   private var cancel: Wakeup = _
+  private var cancelUsers = 0 // waits on `cancel`, under `lock`
   private var owners: List[IOPoller] = Nil // every poller parked on, to release
 
   private def closing: Boolean = (state.get() & Closing) != 0
@@ -374,6 +374,7 @@ final class NetFd(val fd: Int, stream: Boolean = true)
         // Never on Windows, where every thread has a poller.
         if (!isWindows) {
           if (cancel == null) cancel = new Wakeup()
+          cancelUsers += 1
           cancelFd = cancel.readFd
         }
       } else {
@@ -387,13 +388,19 @@ final class NetFd(val fd: Int, stream: Boolean = true)
         poller.parkOwned(fd.toLong, events, deadlineNanos, this)
       else IOWait.blockingWait(fd, events, deadlineNanos, cancelFd)
     } finally {
-      if (poller != null) {
-        val interruptedAgain = lockQuietly()
-        try {
+      var unused: Wakeup = null
+      val interruptedAgain = lockQuietly()
+      try {
+        if (poller != null) {
           if (events == IOPoller.Read) readerPoller = null
           else writerPoller = null
-        } finally unlock(interruptedAgain)
-      }
+        } else if (cancelFd >= 0) {
+          cancelUsers -= 1
+          if (cancelUsers == 0) { unused = cancel; cancel = null }
+        }
+      } finally unlock(interruptedAgain)
+      // close signals `cancel` under `lock`, so it is not in use any more.
+      if (unused != null) unused.close()
     }
   }
 }
