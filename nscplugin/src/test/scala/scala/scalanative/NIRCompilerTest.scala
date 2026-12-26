@@ -4,7 +4,7 @@ import java.io.IOException
 import java.nio.file.Files
 
 import org.junit.Assert._
-import org.junit.Assume.assumeNoException
+import org.junit.Assume.{assumeFalse, assumeNoException}
 import org.junit.Test
 
 import scala.scalanative.api.CompilationFailedException
@@ -95,6 +95,17 @@ class NIRCompilerTest {
 
   @Test def replaceLinkToWritableNirFile(): Unit =
     compileOverLink(readOnly = false)
+
+  @Test def replaceReadOnlyNirFile(): Unit = {
+    assumeFalse("Can't be deleted on Windows", scala.util.Properties.isWin)
+    val outDir = Files.createTempDirectory("native-test-out")
+    val nirFile = Files.write(outDir.resolve("A.nir"), Array[Byte](1, 2, 3))
+    assertTrue(nirFile.toFile.setReadOnly())
+
+    NIRCompiler(outDir) { _.compile("class A") }
+
+    assertTrue(Files.size(nirFile) > 3)
+  }
 
   @Test def externMethodWithoutResultType(): Unit = {
     // given

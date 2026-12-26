@@ -27,10 +27,22 @@ private[nscplugin] object NirFileOutput {
         catch {
           // Opening a link fails with a plain IOException on Unix
           case ex: IOException =>
-            if (Files.isDirectory(path) || !Files.deleteIfExists(path)) throw ex
-            Files.newOutputStream(path, options: _*)
+            if (!hasToBeReplaced(path)) throw ex
+            try {
+              Files.delete(path)
+              Files.newOutputStream(path, options: _*)
+            } catch {
+              case retryEx: IOException =>
+                retryEx.addSuppressed(ex)
+                throw retryEx
+            }
         }
       }
     new BufferedOutputStream(stream)
   }
+
+  // Any other file is kept if it can't be opened, e.g. for too many open files
+  private def hasToBeReplaced(path: Path): Boolean =
+    Files.isSymbolicLink(path) ||
+      Files.isRegularFile(path) && !Files.isWritable(path)
 }
