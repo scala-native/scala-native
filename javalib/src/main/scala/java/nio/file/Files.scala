@@ -199,16 +199,19 @@ object Files {
       else if (exists(target, Array.empty))
         throw new FileAlreadyExistsException(target.toString)
 
+    var created = false
     def copyTo(path: Path): Unit = {
       if (attrs.isDirectory()) {
         if (path eq target) replaceTarget()
         createDirectory(path, Array.empty)
+        created = true
       } else {
         val in = newInputStream(source, Array.empty)
         closing(in) {
           if (path eq target) replaceTarget()
           // A file that appeared after the check is not replaced
           foreignCopy(in, path, replaceExisting = false)
+          created = true
         }
       }
 
@@ -235,15 +238,17 @@ object Files {
       // The target is replaced only once the whole copy is next to it
       requireReplaceable(target, reported = target)
       val copy = unusedSibling(target)
-      // copyTo leaves nothing after a failure
-      try copyTo(copy)
-      catch {
-        case ex: AccessDeniedException if ex.getFile() == copy.toString =>
-          throw new AccessDeniedException(target.toString)
-      }
-      try replaceByMove(copy, target)
-      catch {
-        case ex: Throwable => cleanUpAndThrow(ex)(deleteIfExists(copy): Unit)
+      try {
+        copyTo(copy)
+        replaceByMove(copy, target)
+      } catch {
+        case ex: Throwable =>
+          val failure = ex match {
+            case ex: AccessDeniedException if ex.getFile() == copy.toString =>
+              new AccessDeniedException(target.toString)
+            case _ => ex
+          }
+          cleanUpAndThrow(failure)(if (created) deleteIfExists(copy): Unit)
       }
     } else copyTo(target)
   }
@@ -1684,18 +1689,33 @@ object Files {
     }
 
   /* Keeps the target under another name until the source is moved in its
-   * place. A failure leaves both as they were.
+   * place. A failure leaves both as they were, or tells where the target is.
    */
   private def replacing(source: Path, target: Path)(body: => Unit): Unit = {
     requireReplaceable(target, reported = target)
     val backup = unusedSibling(target)
+    def undoAndThrow(failure: Throwable)(undo: => Unit): Nothing =
+      cleanUpAndThrow(failure) {
+        try undo
+        catch {
+          case ex: Throwable =>
+            val kept = new FileSystemException(
+              target.toString,
+              backup.toString,
+              "the replaced file was not restored"
+            )
+            kept.initCause(ex)
+            throw kept
+        }
+      }
+
     renamePath(target, backup)
     try {
       // An entry may have been added before the rename
       requireReplaceable(backup, reported = target)
       body
     } catch {
-      case ex: Throwable => cleanUpAndThrow(ex)(renamePath(backup, target))
+      case ex: Throwable => undoAndThrow(ex)(renamePath(backup, target))
     }
     // Fails for a running program or an entry added at the last moment
     try delete(backup)
@@ -1708,7 +1728,10 @@ object Files {
             new AccessDeniedException(target.toString)
           case _ => ex
         }
-        cleanUpAndThrow(failure) {
+        undoAndThrow(failure) {
+          // rename(2) would replace it
+          if (exists(source, Array(LinkOption.NOFOLLOW_LINKS)))
+            throw new FileAlreadyExistsException(source.toString)
           moveImpl(target, source, replaceExisting = false, atomicMove = false)
           renamePath(backup, target)
         }

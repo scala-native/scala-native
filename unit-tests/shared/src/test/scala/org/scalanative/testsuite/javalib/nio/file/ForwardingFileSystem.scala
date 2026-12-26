@@ -22,7 +22,7 @@ final class ForwardingFileSystemProvider(base: Path)
   @volatile var accessDenied: Path = null
   @volatile var failListingAfterFirstEntry: Path = null
 
-  /** Thrown when an output stream or a directory stream has been closed. */
+  /** Thrown when a stream has been closed. */
   @volatile var closeFailure: IOException = null
   @volatile var openDirectories = 0
 
@@ -69,6 +69,10 @@ final class ForwardingFileSystemProvider(base: Path)
       override def read(bytes: Array[Byte], offset: Int, length: Int): Int = {
         if (readFailure != null) throw readFailure
         in.read(bytes, offset, length)
+      }
+      override def close(): Unit = {
+        in.close()
+        if (closeFailure != null) throw closeFailure
       }
     }
 

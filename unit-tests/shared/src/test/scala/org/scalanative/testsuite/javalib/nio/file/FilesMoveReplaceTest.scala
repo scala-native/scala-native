@@ -323,6 +323,36 @@ class FilesMoveReplaceTest {
     }
   }
 
+  @Test def failedCloseOfSourceOfOtherProvider(): Unit = withDir { base =>
+    withDir { dir =>
+      val provider = new ForwardingFileSystemProvider(base)
+      val source = write(provider.fileSystem.getPath("/source"), "new")
+      val target = dir.resolve("target")
+      def check(content: String)(copy: => Any): Unit = {
+        provider.closeFailure = new IOException("close failed")
+        try
+          assertSame(
+            provider.closeFailure,
+            assertThrows(classOf[IOException], copy)
+          )
+        finally provider.closeFailure = null
+        assertEquals("new", read(source))
+        assertEquals(Set("target"), names(dir))
+        assertEquals(content, read(target))
+        Files.delete(target)
+      }
+      check("new")(Files.copy(source, target))
+      check("new")(Files.move(source, target))
+
+      // The JVM deletes the target first
+      val kept = if (executingInJVM) "new" else "old"
+      write(target, "old")
+      check(kept)(Files.copy(source, target, REPLACE_EXISTING))
+      write(target, "old")
+      check(kept)(Files.move(source, target, REPLACE_EXISTING))
+    }
+  }
+
   @Test def targetOfOtherProviderInReadOnlyDirectory(): Unit = {
     assumeFalse("POSIX permissions", isWindows)
     withDir { dir =>
