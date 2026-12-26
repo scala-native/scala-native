@@ -321,15 +321,16 @@ class SocketChannelTest {
     )
   }
 
-  // A buffer given twice is consumed, never advanced past its limit.
+  // A buffer given twice is sent twice, in order, and consumed once.
   @Test def gatherWriteWithRepeatedBuffer(): Unit = withPair { (a, b) =>
-    val src = ByteBuffer.wrap(Array[Byte](7))
-    val n = a.write(Array(src, src))
-    assertTrue(s"wrote $n", n >= 1 && n <= 2)
-    assertEquals(0, src.remaining())
-    val dst = ByteBuffer.allocate(2)
-    while (dst.position() < n) b.read(dst)
-    assertEquals(7, dst.get(0))
+    val x = ByteBuffer.wrap(Array[Byte](65))
+    val y = ByteBuffer.wrap(Array[Byte](66))
+    assertEquals(3L, a.write(Array(x, x, y)))
+    assertEquals(0, x.remaining())
+    assertEquals(0, y.remaining())
+    val dst = ByteBuffer.allocate(3)
+    while (dst.hasRemaining()) b.read(dst)
+    assertArrayEquals(Array[Byte](65, 65, 66), dst.array())
   }
 
   @Test def isConnectedIsFalseAfterClose(): Unit = withPair { (a, _) =>

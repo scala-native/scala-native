@@ -175,7 +175,7 @@ final class NetFd(val fd: Int, stream: Boolean = true)
         else if (stream) {
           socket.shutdown(fd, socket.SHUT_RDWR)
           // A recv that was just starting can miss the shutdown (macOS).
-          if (signalWakeAvailable) signalCallers()
+          if (signalHandlerInstalled) signalCallers()
         } else endCallsBySignal()
       }
     } finally unlock(interrupted)
@@ -213,8 +213,9 @@ final class NetFd(val fd: Int, stream: Boolean = true)
    *  signal.
    */
   private def canEndDirectCalls: Boolean =
-    if (isApple) signalWakeAvailable
-    else stream || signalWakeAvailable
+    if (isWindows) stream
+    else if (stream) { if (isApple) signalHandlerInstalled else true }
+    else signalHandlerInstalled && placeholderFd() >= 0
 
   /** Sets `O_NONBLOCK` for good: a virtual thread is about to wait on the fd,
    *  or an operation does not block. The caller holds a lease, so this works
@@ -281,7 +282,7 @@ final class NetFd(val fd: Int, stream: Boolean = true)
   // Under `lock`. Never on Windows, where only stream sockets block.
   private def endCallsBySignal(): Unit = if (!isWindows) {
     // dup2 clears FD_CLOEXEC; the fd is closed soon, at the last lease.
-    if (unistd.dup2(placeholderFd, fd) >= 0)
+    if (unistd.dup2(placeholderFd(), fd) >= 0)
       fcntl.fcntl(fd, fcntl.F_SETFD, fcntl.FD_CLOEXEC)
     signalCallers()
   }
@@ -396,17 +397,26 @@ private object NetFd {
   // The state bit set by close; the lower bits count leases.
   final val Closing = 1 << 30
 
-  /** Whether calls on a non-stream fd can be ended with a signal. */
-  lazy val signalWakeAvailable: Boolean =
-    if (isWindows) false
-    else placeholderFd >= 0 && NetFdWake.install() == 0
+  /** Whether the handler that lets a signal end a blocked call is installed. */
+  lazy val signalHandlerInstalled: Boolean =
+    if (isWindows) false else NetFdWake.install() == 0
 
   /** Read-only `/dev/null`, put over a closing fd: a read returns EOF at once,
    *  any other call fails at once (EBADF, ENOTSOCK), and none raises SIGPIPE.
-   *  Opened once and kept.
+   *  Kept once opened; -1 while no descriptor is free, and tried again later.
    */
-  lazy val placeholderFd: Int =
-    fcntl.open(c"/dev/null", fcntl.O_RDONLY | fcntl.O_CLOEXEC)
+  def placeholderFd(): Int = {
+    val fd = placeholder
+    if (fd >= 0) fd else openPlaceholder()
+  }
+
+  @volatile private var placeholder = -1
+
+  private def openPlaceholder(): Int = synchronized {
+    if (placeholder < 0)
+      placeholder = fcntl.open(c"/dev/null", fcntl.O_RDONLY | fcntl.O_CLOEXEC)
+    placeholder
+  }
 }
 
 @define("__SCALANATIVE_JAVALIB_NETFD_WAKE")

@@ -177,8 +177,14 @@ private[channels] final class SocketChannelImpl private (
       ensureOpen()
       ensureConnected()
       if (!outputShut) {
-        Net.shutdown(nfd, Net.SHUT_WR)
+        // Set first, so a write that the shutdown fails sees it.
         outputShut = true
+        try Net.shutdown(nfd, Net.SHUT_WR)
+        catch {
+          case e: Throwable =>
+            outputShut = false
+            throw e
+        }
       }
     }
     this
@@ -348,6 +354,7 @@ private[channels] object SocketChannelImpl {
       val bufs: Array[ByteBuffer],
       val addrs: Array[Long],
       val lens: Array[Int],
+      val starts: Array[Int],
       val count: Int
   ) {
     def advance(n: Long): Unit = {
@@ -356,7 +363,9 @@ private[channels] object SocketChannelImpl {
       while (left > 0 && i < count) {
         val b = bufs(i)
         val step = Math.min(left, lens(i).toLong).toInt
-        b.position(b.position() + step)
+        // From the entry's own start: a buffer given twice is not moved twice.
+        val target = starts(i) + step
+        if (target > b.position()) b.position(target)
         left -= step
         i += 1
       }
@@ -367,28 +376,23 @@ private[channels] object SocketChannelImpl {
     val bufs = new Array[ByteBuffer](Math.min(length, MaxBuffers))
     val addrs = new Array[Long](bufs.length)
     val lens = new Array[Int](bufs.length)
+    val starts = new Array[Int](bufs.length)
     var count = 0
     var i = offset
     while (i < offset + length && count < MaxBuffers) {
       val b = all(i)
       val rem = b.remaining()
-      // A buffer given twice takes part once, so `advance` stays in bounds.
-      if (rem > 0 && !includes(bufs, count, b)) {
+      if (rem > 0) {
         bufs(count) = b
         addrs(count) = scala.scalanative.runtime.Intrinsics.castRawPtrToLong(
           scala.scalanative.runtime.toRawPtr(b.address + b.position())
         )
         lens(count) = rem
+        starts(count) = b.position()
         count += 1
       }
       i += 1
     }
-    new Vector(bufs, addrs, lens, count)
-  }
-
-  private def includes(bufs: Array[ByteBuffer], count: Int, b: ByteBuffer) = {
-    var i = 0
-    while (i < count && (bufs(i) ne b)) i += 1
-    i < count
+    new Vector(bufs, addrs, lens, starts, count)
   }
 }
