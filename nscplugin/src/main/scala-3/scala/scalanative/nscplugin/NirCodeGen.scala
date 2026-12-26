@@ -162,8 +162,11 @@ class NirCodeGen(val settings: GenNIR.Settings)(using ctx: Context)
       outfile: dotty.tools.io.AbstractFile,
       defns: Seq[nir.Defn]
   ): Unit = {
-    val channel =
-      Channels.newChannel(CompilerCompat.abstractFileOutput(outfile))
+    val output = outfile match {
+      case outfile: PlainFile => NirFileOutput.open(outfile.jpath)
+      case _                  => CompilerCompat.abstractFileOutput(outfile)
+    }
+    val channel = Channels.newChannel(output)
     try serializeBinary(defns, channel)
     finally channel.close()
   }
