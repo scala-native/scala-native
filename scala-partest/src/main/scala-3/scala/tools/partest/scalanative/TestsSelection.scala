@@ -2,10 +2,9 @@ package scala.tools.partest.scalanative
 
 import java.io.File
 
+import dotty.Properties
 import scala.io.Source
 import scala.util.Using
-
-import dotty.Properties
 
 import PartestOptions.Selection
 
