@@ -31,8 +31,9 @@ import scala.scalanative.unsafe._
  *      flag, even when it has not parked yet;
  *    - a platform (or pinned virtual) thread waits in `poll(2)` on the fd and
  *      on a cancel descriptor (an eventfd or a pipe, kept while such waits
- *      last, so idle channels cost no extra fds). `close` makes it readable. On Windows such a thread parks on the
- *      builtin poller like a virtual thread instead (see `IOWait`).
+ *      last, so idle channels cost no extra fds). `close` makes it readable. On
+ *      Windows such a thread parks on the builtin poller like a virtual thread
+ *      instead (see `IOWait`).
  *  Leases are a counter with a closing bit, changed by CAS, so an operation
  *  takes no lock. `close` sets the bit while holding a lease of its own, then
  *  wakes waiters under `lock`; registration and the closed check happen under
