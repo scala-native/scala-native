@@ -144,7 +144,7 @@ void Phase_StartSweep(Heap *heap) {
     atomic_thread_fence(memory_order_seq_cst);
 
     heap->sweep.cursor = 0;
-    uint32_t blockCount = heap->blockCount;
+    uint32_t blockCount = Heap_blockRange(heap);
     heap->sweep.limit = blockCount;
     BlockRange_Clear(&heap->lazySweep.inFlight);
     heap->sweep.coalesceDone = 0;
@@ -171,13 +171,15 @@ void Phase_StartSweep(Heap *heap) {
 
 void Phase_SweepDone(Heap *heap, Stats *stats) {
     if (!heap->sweep.postSweepDone) {
-        if (atomic_load_explicit(&heap->growAfterCollection,
-                                 memory_order_acquire)) {
+        bool explicitCollection = !atomic_load_explicit(
+            &heap->growAfterCollection, memory_order_acquire);
+        if (!explicitCollection) {
             Heap_GrowIfNeeded(heap);
             // Keep the mark time ratio relative to mutator time, not to the gap
             // between explicit collections.
             heap->mark.lastEnd_ns = heap->mark.currentEnd_ns;
         }
+        Heap_ReleaseIfNeeded(heap, explicitCollection);
         BlockAllocator_ReserveBlocks(&blockAllocator);
         Heap_RefillEmergencyBlock(heap);
         BlockAllocator_FinishCoalescing(&blockAllocator);

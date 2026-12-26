@@ -1,0 +1,13 @@
+# =============================================================================
+# GC Heap Release Tests
+# =============================================================================
+# Grows the heap with a large live set, drops it and checks that the heap
+# shrinks: on System.gc() and, with allocation going on, by itself. The memory
+# given back is then used again by a new live set, whose objects must start
+# out zeroed.
+
+> set nativeConfig ~= { _.withGC(scala.scalanative.build.GC.immix) }
+> runRelease
+
+> set nativeConfig ~= { _.withGC(scala.scalanative.build.GC.commix) }
+> runRelease

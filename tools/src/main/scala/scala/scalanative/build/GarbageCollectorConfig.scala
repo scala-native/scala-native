@@ -91,6 +91,11 @@ sealed trait GarbageCollectorConfig {
   /** Fraction of the heap, between 0 and 1, above which a free heap stops
    *  growing for [[timeRatio]].
    *
+   *  `System.gc()` also gives memory back to the OS until this fraction is
+   *  free. Other collections do so only when the heap stayed more than halfway
+   *  between this fraction and all of it free for a while. With 1 the heap
+   *  never shrinks.
+   *
    *  Environment variable: `GC_MAX_FREE_RATIO`
    *
    *  Supported by: Immix, Commix
