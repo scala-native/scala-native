@@ -87,8 +87,7 @@ private[java] class PosixThread(
   }
 
   private val handle: pthread_t =
-    if (isMainThread) 0.toUSize // main thread
-    else if (isExternalThread) pthread_self()
+    if (isMainThread || isExternalThread) pthread_self()
     else if (!isMultithreadingEnabled)
       throw new LinkageError(
         "Multithreading support disabled - cannot create new threads"
@@ -134,12 +133,18 @@ private[java] class PosixThread(
   override def setPriority(
       priority: CInt
   ): Unit = if (isMultithreadingEnabled) {
-    val schedParam = stackalloc[sched_param]()
-    val policy = stackalloc[CInt]()
-    if (0 == pthread_getschedparam(handle, policy, schedParam)) {
-      schedParam.priority = priorityMapping(priority, !policy)
-      pthread_setschedparam(handle, !policy, schedParam)
-    }
+    // A host thread can exit, ending its handle, long before onTermination
+    if (isHostThread && (NativeThread.currentNativeThread ne this)) return
+    val guard = unparkGuardAtomic
+    if (!UnparkGuard.tryEnter(guard)) return
+    try {
+      val schedParam = stackalloc[sched_param]()
+      val policy = stackalloc[CInt]()
+      if (0 == pthread_getschedparam(handle, policy, schedParam)) {
+        schedParam.priority = priorityMapping(priority, !policy)
+        pthread_setschedparam(handle, !policy, schedParam)
+      }
+    } finally UnparkGuard.exit(guard)
   }
 
   override protected def setOSThreadName(

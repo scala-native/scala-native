@@ -10,6 +10,7 @@ package org.scalanative.testsuite.javalib.lang
 
 import java.lang._
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.locks.LockSupport
 import java.util.concurrent.{CountDownLatch, Executors, FutureTask, TimeUnit}
 
 import org.junit.Assert._
@@ -205,6 +206,31 @@ class ThreadTest {
     assertEquals(3, thread.getPriority())
     thread.setPriority(2)
     assertEquals(2, thread.getPriority())
+  }
+
+  @Test def setPriorityOfCurrentThread(): Unit = {
+    val thread = Thread.currentThread()
+    val previous = thread.getPriority()
+    try {
+      thread.setPriority(Thread.MIN_PRIORITY)
+      assertEquals(Thread.MIN_PRIORITY, thread.getPriority())
+    } finally thread.setPriority(previous)
+    assertEquals(previous, thread.getPriority())
+  }
+
+  @Test def setPriorityDoesNotTakeMonitorOfThread(): Unit = {
+    assumeMultithreadingIsEnabled()
+
+    val target = new Thread(() => LockSupport.park(), "priority-target")
+    target.setDaemon(true)
+    target.start()
+    val setter = new Thread(() => target.setPriority(Thread.MIN_PRIORITY))
+    target.synchronized {
+      setter.start()
+      setter.join(10000)
+      assertFalse(setter.isAlive())
+    }
+    LockSupport.unpark(target)
   }
 
   @Test def defaultThreadFactoryRespectsThreadGroupMaximum(): Unit = {

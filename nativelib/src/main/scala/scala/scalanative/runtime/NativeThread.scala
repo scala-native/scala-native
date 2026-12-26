@@ -26,6 +26,10 @@ trait NativeThread {
   def companion: NativeThread.Companion
   protected def isExternalThread: Boolean = false
 
+  /** The OS thread belongs to the host, which can end it at any time. */
+  protected final def isHostThread: scala.Boolean =
+    isExternalThread || (isLibrary && isMainThread)
+
   /** Overridden with the final `Thread.threadId()`, which nativelib cannot use:
    *  it also compiles with JDKs older than 19. `getId` can be overridden.
    */
@@ -148,7 +152,7 @@ trait NativeThread {
    */
   final def setName(name: String): Unit = {
     val isCurrent = NativeThread.currentNativeThread eq this
-    // The main thread has no handle, on Linux its name is the process name
+    // The main thread has no handle on Windows, and names the process on Linux
     def canBeNamed =
       if (isLinux) !isMainThread
       else isCurrent || !isMainThread
@@ -275,6 +279,10 @@ object NativeThread {
   }
 
   private def MainThreadId = 0L
+
+  // Set before any other thread starts
+  private[runtime] var isLibrary: scala.Boolean = false
+
   private final val MaxDurationMillis = Long.MaxValue / 1000000L
 
   def calculateStackSize(
