@@ -5,7 +5,8 @@ import java.nio.channels.FileChannel
 import java.nio.file.StandardCopyOption._
 import java.nio.file.StandardOpenOption.{CREATE, CREATE_NEW, READ, WRITE}
 import java.nio.file._
-import java.nio.file.attribute.PosixFilePermissions
+import java.nio.file.attribute._
+import java.util.{ArrayList, Collections}
 
 import org.junit.Assert._
 import org.junit.Assume._
@@ -209,6 +210,86 @@ class FilesMoveReplaceTest {
       finally open.close()
       assertEquals("new", read(target))
       assertEquals(Set("a.zip", "target"), names(dir))
+    }
+  }
+
+  // The copy next to the target can't be renamed to it
+  @Test def failedReplaceFromOtherProviderKeepsTarget(): Unit = {
+    assumeTrue("Windows ACLs", isWindows)
+    assumeFalse("The JVM writes the target in place", executingInJVM)
+    withDir { dir =>
+      withArchive(dir) { fs =>
+        val parent = Files.createDirectory(dir.resolve("parent"))
+        val target = write(parent.resolve("target"), "old")
+        val source = write(fs.getPath("/file"), "new")
+        def entry(
+            tpe: AclEntryType,
+            permissions: AclEntryPermission*
+        ): AclEntry = {
+          val builder = AclEntry
+            .newBuilder()
+            .setType(tpe)
+            .setPrincipal(Files.getOwner(parent))
+          builder.setPermissions(permissions: _*).build()
+        }
+        def view(path: Path) =
+          Files.getFileAttributeView(path, classOf[AclFileAttributeView])
+        val original = view(parent).getAcl()
+        val restricted = new ArrayList[AclEntry]()
+        restricted.add(
+          entry(AclEntryType.DENY, AclEntryPermission.DELETE_CHILD)
+        )
+        restricted.add(
+          AclEntry
+            .newBuilder(entry(AclEntryType.DENY, AclEntryPermission.DELETE))
+            .setFlags(AclEntryFlag.FILE_INHERIT, AclEntryFlag.INHERIT_ONLY)
+            .build()
+        )
+        restricted.addAll(original)
+        view(parent).setAcl(restricted)
+        try {
+          view(target).setAcl(
+            Collections.singletonList(
+              entry(AclEntryType.ALLOW, AclEntryPermission.values().toSeq: _*)
+            )
+          )
+          val ex = assertThrows(
+            classOf[AccessDeniedException],
+            Files.move(source, target, REPLACE_EXISTING)
+          )
+          assertEquals(target.toString(), ex.getFile())
+          assertEquals("old", read(target))
+          assertEquals("new", read(source))
+          // Proves that the target itself could be deleted
+          Files.delete(target)
+        } finally view(parent).setAcl(original)
+      }
+    }
+  }
+
+  // Can be renamed, but not deleted
+  @Test def runningProgramIsNotReplacedFromOtherProvider(): Unit = {
+    assumeTrue("Running programs can be deleted", isWindows)
+    withDir { dir =>
+      withArchive(dir) { fs =>
+        val cmd = Paths.get(System.getenv("SystemRoot"), "System32", "cmd.exe")
+        val target = Files.copy(cmd, dir.resolve("target.exe"))
+        val source = write(fs.getPath("/file"), "new")
+        val process = new ProcessBuilder(target.toString(), "/d", "/k").start()
+        try {
+          val ex = assertThrows(
+            classOf[AccessDeniedException],
+            Files.move(source, target, REPLACE_EXISTING)
+          )
+          assertEquals(target.toString(), ex.getFile())
+          assertEquals(-1L, Files.mismatch(cmd, target))
+          assertEquals("new", read(source))
+          assertEquals(Set("a.zip", "target.exe"), names(dir))
+        } finally {
+          process.destroy()
+          process.waitFor()
+        }
+      }
     }
   }
 
