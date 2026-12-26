@@ -59,8 +59,7 @@ object NetOptions {
       if (name == SSO.SO_LINGER) {
         setLinger(fd, v)
         nfd.lingers = v > 0
-      }
-      else if (name == SSO.IP_TOS) setTos(fd, ipv6, v)
+      } else if (name == SSO.IP_TOS) setTos(fd, ipv6, v)
       else {
         val (level, opt) = levelAndName(name)
         if (!Net.setIntOption(fd, level, opt, v))
