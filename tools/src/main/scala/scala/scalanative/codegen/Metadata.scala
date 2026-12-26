@@ -30,8 +30,13 @@ private[scalanative] class Metadata(
       keepFramePointers,
       usesCompactClassRefs,
       usesCompactHeaders,
-      listsStringLiterals
+      listsStringLiterals,
+      inlinesAllocation
     )
+
+  /** See AllocationFastPath */
+  final lazy val inlinesAllocation: Boolean =
+    AllocationFastPath.isUsed(config, analysis)
 
   /** String.intern is reachable: literals are listed in the StringList section
    */
@@ -159,11 +164,6 @@ private[scalanative] class Metadata(
     if (config.optimizerConfig.stackAllocateLambdas && config.mode != build.Mode.Debug && config.optimize)
       LambdaEscapeAnalysis(analysis)
     else Map.empty
-
-  /** Multi-shot continuations relocate frames, see docs/contrib/nir.md */
-  lazy val usesMultiShotContinuations: Boolean =
-    analysis.preprocessorDefinitions
-      .exists(_.name == "__SCALANATIVE_DELIMCC_MULTISHOT")
 
   /** Proxies of reflectively called methods, registered at startup */
   lazy val reflectiveProxies: nir.Defn.Const =

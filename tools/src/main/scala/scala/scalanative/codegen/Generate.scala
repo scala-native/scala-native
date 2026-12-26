@@ -50,6 +50,7 @@ private[codegen] object Generate {
       buf += meta.reflectiveProxies
       buf ++= ThreadBootstrapDecls
       buf ++= Lower.injects
+      if (meta.inlinesAllocation) buf ++= AllocationFastPath.injects
     }
 
     // RTTI of every class and trait, with its entries in the class list and in
