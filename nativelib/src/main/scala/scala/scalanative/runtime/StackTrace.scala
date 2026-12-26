@@ -180,7 +180,7 @@ private[runtime] object StackTrace {
 
     def withNameFromDWARF() = {
       // SymbolFormatter accepts both ordinary and decorated linkage names.
-      parseStackTraceElement(position.linkageName, position)
+      parseStackTraceElement(position.linkageName.at(0), position)
     }
 
     def withNameFromUnwind() = {

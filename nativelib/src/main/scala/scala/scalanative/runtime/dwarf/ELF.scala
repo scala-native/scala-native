@@ -112,15 +112,13 @@ private[runtime] object ELF {
       sectionAlignment: Long,
       entrySize: Long
   ) {
-    private var sectionName: Option[String] = None
+
+    /** SHF_COMPRESSED */
+    def isCompressed: Boolean = (flags & 0x800L) != 0L
+
     def getName(sectionNamesOffset: Long)(implicit bf: BinaryFile): String = {
-      sectionName.getOrElse {
-        bf.seek(sectionNamesOffset)
-        bf.skipNBytes(sectionNameAddress.toLong)
-        val name = new String(bf.readWhile(_ != 0))
-        sectionName = Some(name)
-        name
-      }
+      bf.seek(sectionNamesOffset + sectionNameAddress.toLong)
+      new String(bf.readWhile(_ != 0))
     }
   }
 

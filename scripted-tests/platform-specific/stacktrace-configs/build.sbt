@@ -52,19 +52,20 @@ runStackTraceTest := {
         !config.sourceLevelDebuggingConfig.generateFunctionSourcePositions)
       "module-offsets"
     else "symbols"
-  val declaration = """ def (\w+)\(""".r.unanchored
-  val methodLines = (Compile / sources).value
+  // Calls are marked with the name of the method they are in
+  val call = """// call in (\w+)$""".r.unanchored
+  val callLines = (Compile / sources).value
     .filter(_.getName == "Main.scala")
     .flatMap(IO.readLines(_))
     .zipWithIndex
-    .collect { case (declaration(name), idx) => s"$name=${idx + 1}" }
+    .collect { case (call(method), idx) => s"$method=${idx + 1}" }
     .mkString(",")
   // On macOS dsymutil does not find the object file of an LTO link
   val hasLines =
     config.sourceLevelDebuggingConfig.generateFunctionSourcePositions &&
       !(isMac && config.lto != LTO.none)
   val expectedLines =
-    if (hasLines) Seq("METHOD_LINES" -> methodLines) else Nil
+    if (hasLines) Seq("CALL_LINES" -> callLines) else Nil
   val env = ("FRAME_NAMES" -> names) +: expectedLines
   val result = Process(bin.getAbsolutePath, None, env: _*).!
   if (result != 0) {

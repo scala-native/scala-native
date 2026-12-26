@@ -19,8 +19,9 @@ import scala.scalanative.meta.LinktimeInfo
 object Main {
   def main(args: Array[String]): Unit = {
     printConfiguration()
-    testBasicStackTrace()
-    testExceptionStackTrace()
+    testBasicStackTrace() // call in main
+    testExceptionStackTrace() // call in main
+    testCallsInOneMethod()
     println("All stack trace tests passed!")
   }
 
@@ -42,16 +43,22 @@ object Main {
 
   @noinline def testBasicStackTrace(): Unit = {
     println("\nTesting basic stack trace capture...")
-    level1()
+    level1() // call in testBasicStackTrace
   }
 
-  @noinline def level1(): Unit = level2()
-  @noinline def level2(): Unit = level3()
-  @noinline def level3(): Unit = verifyStackTrace()
+  @noinline def level1(): Unit = {
+    level2() // call in level1
+  }
+  @noinline def level2(): Unit = {
+    level3() // call in level2
+  }
+  @noinline def level3(): Unit = {
+    verifyStackTrace() // call in level3
+  }
 
   @noinline def verifyStackTrace(): Unit = {
     checkStackTrace(
-      new Error("test").getStackTrace(),
+      new Error("test").getStackTrace(), // call in verifyStackTrace
       debugMethods = Set(
         "verifyStackTrace",
         "level3",
@@ -68,7 +75,7 @@ object Main {
   @noinline def testExceptionStackTrace(): Unit = {
     println("\nTesting exception stack trace...")
     try {
-      throwingMethod()
+      throwingMethod() // call in testExceptionStackTrace
       assert(false, "Expected exception was not thrown")
     } catch {
       case e: RuntimeException =>
@@ -113,20 +120,16 @@ object Main {
       missing.isEmpty,
       s"Expected methods missing: ${missing.mkString(", ")}$trace"
     )
-    // Frames are positioned at the declaration of their method
-    Option(System.getenv("METHOD_LINES")).foreach { lines =>
-      val declaredAt = lines
-        .split(',')
-        .map(_.split('='))
-        .map { case Array(name, line) => name -> line.toInt }
-        .toMap
-      val mispositioned = ourMethods.filterNot { e =>
+    if (hasLines) {
+      // Without the static forwarder, which is not in the source
+      val methods = ourMethods.filter(_.getClassName == "Main$")
+      val mispositioned = methods.filterNot { e =>
         e.getFileName != null && e.getFileName.endsWith("Main.scala") &&
-        declaredAt.get(e.getMethodName).forall(_ == e.getLineNumber)
+        callLines(e.getMethodName).contains(e.getLineNumber)
       }
       assert(
         mispositioned.isEmpty,
-        s"Wrong file or line in: ${mispositioned.mkString(", ")}, expected $declaredAt"
+        s"Wrong file or line in: ${mispositioned.mkString(", ")}"
       )
     }
     // The C entry point is <none>.main
@@ -134,6 +137,38 @@ object Main {
   }
 
   @noinline def throwingMethod(): Unit = {
-    throw new RuntimeException("Test exception for stack trace verification")
+    val message = "Test exception for stack trace verification"
+    throw new RuntimeException(message) // call in throwingMethod
+  }
+
+  // The lines of the calls marked in this file, if they are to be checked
+  val hasLines = System.getenv("CALL_LINES") != null
+  def callLines(method: String): Seq[Int] =
+    System
+      .getenv("CALL_LINES")
+      .split(',')
+      .map(_.split('='))
+      .collect { case Array(`method`, line) => line.toInt }
+      .toSeq
+
+  @noinline def newException(): Exception =
+    new Exception()
+
+  @noinline def callTwice(): Seq[Exception] = {
+    val first = newException() // call in callTwice
+    val second = newException() // call in callTwice
+    Seq(first, second)
+  }
+
+  @noinline def testCallsInOneMethod(): Unit = if (hasLines) {
+    println("\nTesting calls in one method...")
+    val lines = callTwice()
+      .flatMap(
+        _.getStackTrace().filter(_.getMethodName == "callTwice")
+      )
+      .map(_.getLineNumber)
+    val expected = callLines("callTwice")
+    assert(lines == expected, s"Expected lines $expected, got $lines")
+    println("Calls in one method test passed!")
   }
 }
