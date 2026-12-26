@@ -32,7 +32,11 @@ trait NirGenFile[G <: Global with Singleton] { self: NirGenPhase[G] =>
   }
 
   def genIRFile(path: AbstractFile, defns: Seq[nir.Defn]): Unit = {
-    val channel = Channels.newChannel(path.bufferedOutput)
+    val output = path match {
+      case path: PlainFile => NirFileOutput.open(path.file.toPath)
+      case _               => path.bufferedOutput
+    }
+    val channel = Channels.newChannel(output)
     try nir.serialization.serializeBinary(defns, channel)
     finally channel.close()
   }
