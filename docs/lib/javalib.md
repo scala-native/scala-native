@@ -355,6 +355,22 @@ and deflated, the `releaseVersion` (multi-release jar) and
 UTF-8), `newFileChannel` on entries, `WatchService`, archives inside
 archives.
 
+(probe_content_type)=
+## Content types of files
+
+`java.nio.file.Files.probeContentType` asks these sources in order and
+returns the first answer:
+
+1.  the `java.nio.file.spi.FileTypeDetector` service providers enabled in
+    the configuration (see [below](service_providers)),
+2.  the system: on Windows the `Content Type` value which the registry
+    holds for the extension (`HKEY_CLASSES_ROOT\.<ext>`), on other
+    platforms `~/.mime.types` and then `/etc/mime.types`,
+3.  `java.net.URLConnection.getFileNameMap`.
+
+The system sources only use the name of the file, not its content. Like
+on the JVM, the answer for an extension may differ between machines.
+
 (service_providers)=
 ## Support for discovering service providers
 

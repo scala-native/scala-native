@@ -895,6 +895,9 @@ object Build {
               // The zip file system of javalib, for the "jar" URI scheme
               "java.nio.file.spi.FileSystemProvider" -> Seq(
                 "scala.scalanative.nio.fs.zip.ZipFileSystemProvider"
+              ),
+              "java.nio.file.spi.FileTypeDetector" -> Seq(
+                "org.scalanative.testsuite.javalib.nio.file.TestFileTypeDetector"
               )
             )
           )
