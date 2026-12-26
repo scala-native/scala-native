@@ -26,6 +26,7 @@ class MapMicro:
     Array(
       "HashMap",
       "LinkedHashMap",
+      "IdentityHashMap",
       "TreeMap",
       "ConcurrentHashMap",
       "ConcurrentSkipListMap"
@@ -62,6 +63,7 @@ class MapMicro:
   private def newMap(): ju.Map[AnyRef, AnyRef] = map match
     case "HashMap"               => new ju.HashMap()
     case "LinkedHashMap"         => new ju.LinkedHashMap()
+    case "IdentityHashMap"       => new ju.IdentityHashMap()
     case "TreeMap"               => new ju.TreeMap()
     case "ConcurrentHashMap"     => new ConcurrentHashMap()
     case "ConcurrentSkipListMap" => new ConcurrentSkipListMap()
