@@ -56,7 +56,10 @@ object NetOptions {
   ): Unit = {
     val v = checkValue(name, value)
     nfd.use { fd =>
-      if (name == SSO.SO_LINGER) setLinger(fd, v)
+      if (name == SSO.SO_LINGER) {
+        setLinger(fd, v)
+        nfd.lingers = v > 0
+      }
       else if (name == SSO.IP_TOS) setTos(fd, ipv6, v)
       else {
         val (level, opt) = levelAndName(name)

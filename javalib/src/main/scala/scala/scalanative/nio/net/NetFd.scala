@@ -76,6 +76,9 @@ final class NetFd(val fd: Int, stream: Boolean = true)
   private var nonBlockingForGood = false
   // O_NONBLOCK is clear; written under `lock`.
   @volatile private var blockingMode = false
+
+  /** Set once `SO_LINGER` asks close to wait for queued output. */
+  @volatile private[net] var lingers = false
   // Under `lock`: the threads inside a call that may block, by direction.
   private var readerInCall = false
   private var readerThread: pthread_t = _
@@ -320,9 +323,11 @@ final class NetFd(val fd: Int, stream: Boolean = true)
       try p.release(fd.toLong)
       catch { case _: Throwable => () } // the fd is closed regardless
     }
-    if (isWindows) WinSock.close(fd)
+    // A lingering close may wait: a blocking call lets a virtual thread's
+    // carrier be compensated.
+    if (isWindows) WinSock.close(fd, lingers)
     else {
-      unistd.close(fd)
+      if (lingers) LingeringClose.close(fd) else unistd.close(fd)
       if (c != null) c.close()
     }
   }
@@ -417,6 +422,11 @@ private object NetFd {
       placeholder = fcntl.open(c"/dev/null", fcntl.O_RDONLY | fcntl.O_CLOEXEC)
     placeholder
   }
+}
+
+@extern
+private object LingeringClose {
+  @blocking def close(fd: CInt): CInt = extern
 }
 
 @define("__SCALANATIVE_JAVALIB_NETFD_WAKE")

@@ -83,6 +83,16 @@ private[scalanative] object WinSock {
 
   def close(fd: Int): Unit = WinSocketApi.closeSocket(handle(fd))
 
+  /** Closes a socket; a lingering close of a non-blocking socket refuses to
+   *  wait (`WSAEWOULDBLOCK`) and keeps it open, so it waits in blocking mode.
+   */
+  def close(fd: Int, lingers: Boolean): Unit =
+    if (WinSocketApi.closeSocket(handle(fd)) != 0 && lingers &&
+        lastError() == EWOULDBLOCK) {
+      setNonBlocking(fd, false)
+      WinSocketApi.closeSocket(handle(fd))
+    }
+
   /** Bytes readable without blocking, or -1 with [[lastError]] set. */
   def available(fd: Int): Int = {
     val n = stackalloc[CInt]()

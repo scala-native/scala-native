@@ -363,9 +363,9 @@ private[channels] object SocketChannelImpl {
       while (left > 0 && i < count) {
         val b = bufs(i)
         val step = Math.min(left, lens(i).toLong).toInt
-        // From the entry's own start: a buffer given twice is not moved twice.
-        val target = starts(i) + step
-        if (target > b.position()) b.position(target)
+        // From the entry's own start, so a buffer given twice stays in
+        // bounds; the last entry it reached sets its position.
+        b.position(starts(i) + step)
         left -= step
         i += 1
       }

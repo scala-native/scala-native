@@ -333,6 +333,32 @@ class SocketChannelTest {
     assertArrayEquals(Array[Byte](65, 65, 66), dst.array())
   }
 
+  // A short write with a repeated buffer: the last entry reached sets its
+  // position.
+  @Test def partialGatherWriteWithRepeatedBuffer(): Unit = withPair { (a, b) =>
+    val size = 40000
+    val bytes = Array.tabulate(size)(i => (i % 251).toByte)
+    val x = ByteBuffer.wrap(bytes)
+    val y = ByteBuffer.allocate(8 << 20)
+    a.setOption(StandardSocketOptions.SO_SNDBUF, Integer.valueOf(64 * 1024))
+    a.configureBlocking(false)
+    val n = a.write(Array(x, x, y))
+    assertTrue(s"wrote $n", n > 0 && n < 2L * size + y.capacity())
+    val xPos =
+      if (n <= size) n
+      else if (n <= 2L * size) n - size
+      else size.toLong
+    assertEquals("x position", xPos, x.position().toLong)
+    assertEquals("y position", Math.max(0L, n - 2L * size), y.position().toLong)
+    val dst = ByteBuffer.allocate(n.toInt)
+    while (dst.hasRemaining()) b.read(dst)
+    var i = 0
+    while (i < Math.min(n, 2L * size)) {
+      if (dst.get(i) != bytes(i % size)) fail(s"byte $i")
+      i += 1
+    }
+  }
+
   @Test def isConnectedIsFalseAfterClose(): Unit = withPair { (a, _) =>
     assertTrue(a.isConnected())
     a.close()
