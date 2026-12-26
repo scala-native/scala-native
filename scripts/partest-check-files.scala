@@ -26,7 +26,9 @@ def checkFiles(scalaVersion: String): Unit = {
     RelPath("scala/tools/partest/scalanative") / scalaVersion
 
   val partestSourcesDir = partestSourcesDirs / scalaVersion
-  val testFiles = partestSourcesDir / "test" / "files"
+  val testFiles =
+    if (scalaVersion.startsWith("3.")) partestSourcesDir / "tests"
+    else partestSourcesDir / "test" / "files"
 
   def showRelPath(p: os.Path): String =
     s"${p.relativeTo(pwd)} ${if exists(p) then "" else "missing!!!"}"
@@ -82,7 +84,9 @@ def checkFiles(scalaVersion: String): Unit = {
     kindDir <- list(partestTestsDir) if isDir(kindDir)
     file <- list(kindDir)
     relativePath = file.relativeTo(partestTestsDir)
-    if !exists(testFiles / relativePath)
+    // `run-dirs/test.check` defines output of the directory `run/test`
+    upstreamPath = RelPath(relativePath.toString.replace("-dirs/", "/"))
+    if !exists(testFiles / upstreamPath)
   } {
     println(s"$relativePath does not exist in upstream")
   }

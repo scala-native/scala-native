@@ -1,9 +1,12 @@
 name: Run tests partests
-# Scala 2 partests. Called from ci.yml, see scripts/ci/plan.scala
+# Scala 2 partests and Scala 3 compiler tests (Vulpix). Called from ci.yml, see scripts/ci/plan.scala
 on:
   workflow_call:
     inputs:
       extended: { type: boolean, default: false }
+
+env:
+  CI_SHARE_BUILD_OUTPUTS: ${{ vars.CI_SHARE_BUILD_OUTPUTS != 'false' }}
 
 permissions:
   contents: read
@@ -11,7 +14,7 @@ permissions:
 jobs:
   # Disabled tests list and a single test of each kind
   smoketest:
-    name: Partests infrastructure (2.13)
+    name: Partests infrastructure
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -22,7 +25,7 @@ jobs:
       - uses: VirtusLab/scala-cli-setup@v1.20
       - name: Check partest disabled tests list
         run: |
-          sbt "scalaPartest2_13/fetchScalaSource"
+          sbt "scalaPartest2_13/fetchScalaSource; scalaPartest3/fetchScalaSource"
           scala-cli scripts/partest-check-files.scala
       # scala-cli-setup can override default java version
       - uses: ./.github/actions/linux-setup-env
@@ -31,21 +34,33 @@ jobs:
       - name: Test partests infrastructure
         # Covered by the partests job
         if: ${{ !inputs.extended }}
-        timeout-minutes: 45
+        timeout-minutes: 75
         run: >
           sbt "-J-Xmx3G"
-          "scalaPartestTests2_13/testOnly -- --showDiff neg/abstract.scala pos/abstract.scala run/Course-2002-01.scala"
+          "scalaPartestTests2_13/testOnly -- --showDiff neg/abstract.scala pos/abstract.scala run/Course-2002-01.scala;
+          scalaPartestTests3/testOnly -- -Ddotty.tests.filter=pos/i100,neg/i100,run/i100,run-macros/i5"
 
   # Running all partests takes ~4h
   partests:
-    name: Partests (2.13)
+    name: Partests
     if: inputs.extended
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - scala: "2.13"
+            command: "scalaPartestTests2_13/testOnly -- --showDiff"
+          - scala: "3"
+            command: "scalaPartestTests3/test"
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/linux-setup-env
         with:
-          scala-version: "2.13"
+          scala-version: ${{ matrix.scala }}
+      - uses: ./.github/actions/restore-build-outputs
+        with:
+          scala-version: ${{ matrix.scala }}
       - name: Run all of partests
         timeout-minutes: 300
-        run: sbt "-J-Xmx3G" "scalaPartestTests2_13/testOnly -- --showDiff"
+        run: sbt "-J-Xmx3G" "${{ matrix.command }}"

@@ -28,9 +28,19 @@ object Deps {
   }
   def ScalaPartest(scalaVersion: String) = List(SbtTestInterface) ++ scalaVersionsDependendent(scalaVersion) {
     case (2, _) => "org.scala-lang" % "scala-partest" % scalaVersion :: Nil
-    case (3, _) => "org.scala-lang" % "scala-partest" % ScalaVersions.scala213 :: Nil
-
+    case _      => Nil // Not published, see Vulpix
   }
+  // Dependencies of Vulpix, compiled from the sources of the Scala 3 compiler tests
+  def Vulpix(scalaVersion: String) = List(
+    ScalaCompiler(scalaVersion),
+    JUnit,
+    // Used by the tests compiled with other versions of the compiler
+    ("io.get-coursier" %% "coursier"                 % "2.1.25-M26").cross(CrossVersion.for3Use2_13),
+    "org.scala-lang"   %% "scala3-directives-parser" % scalaVersion
+  )
+  // Used by the tests of the Scala 3 standard library. Runtime comes from the build instead of the published artifacts
+  lazy val ScalaCheckNative = ("org.scalacheck" % "scalacheck_native0.5_3" % "1.20.0")
+    .excludeAll(ExclusionRule("org.scala-native"))
   lazy val TestRunner = List(SbtTestInterface, JUnitInterface % "test", JUnit % "test")
   lazy val JUnitJvm   = List(JUnitInterface % "test", JUnit % "test")
   private def scalaVersionsDependendent(
