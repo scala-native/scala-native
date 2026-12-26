@@ -343,7 +343,8 @@ class SocketChannelTest {
     a.setOption(StandardSocketOptions.SO_SNDBUF, Integer.valueOf(64 * 1024))
     a.configureBlocking(false)
     val n = a.write(Array(x, x, y))
-    assertTrue(s"wrote $n", n > 0 && n < 2L * size + y.capacity())
+    // Windows may take it all at once, which the same positions describe.
+    assertTrue(s"wrote $n", n > 0 && n <= 2L * size + y.capacity())
     val xPos =
       if (n <= size) n
       else if (n <= 2L * size) n - size
