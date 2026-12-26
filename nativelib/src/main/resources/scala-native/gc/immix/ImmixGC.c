@@ -47,11 +47,11 @@ NOINLINE void scalanative_GC_init() {
     atexit(scalanative_afterexit);
 }
 
-INLINE void *scalanative_GC_alloc_small(Rtti *info, size_t size) {
+GC_ALLOC_INLINE void *scalanative_GC_alloc_small(Rtti *info, size_t size) {
     size = MathUtils_RoundToNextMultiple(size, ALLOCATION_ALIGNMENT);
 
     Object *alloc = (Object *)Allocator_AllocInline(
-        &currentMutatorThread->allocator, &heap, size);
+        &SN_THREAD_LOCAL_DIRECT(currentMutatorThread)->allocator, &heap, size);
     Object_SetRtti((Object *)alloc, info);
     return (void *)alloc;
 }

@@ -394,7 +394,8 @@ static void destroyBound(ExternalThread *record) {
 }
 
 // Mirrors the current record's depth for a cheap scalanative_in_managed_scope.
-static SN_ThreadLocal uintptr_t managedScopeDepth = 0;
+SN_THREAD_LOCAL_DEFINE(SN_ThreadLocal, static, uintptr_t, managedScopeDepth, 0);
+#define managedScopeDepth SN_THREAD_LOCAL(managedScopeDepth)
 
 scalanative_thread_scope_t scalanative_enter_managed_automatic(void) {
     ExternalThread *record;

@@ -29,7 +29,7 @@
 #endif
 #include "nativeThreadTLS.h"
 
-INLINE void *scalanative_GC_alloc(Rtti *info, size_t size) {
+static INLINE void *allocObject(Rtti *info, size_t size) {
     size = MathUtils_RoundToNextMultiple(size, ALLOCATION_ALIGNMENT);
 
     assert(size % ALLOCATION_ALIGNMENT == 0);
@@ -44,6 +44,10 @@ INLINE void *scalanative_GC_alloc(Rtti *info, size_t size) {
     return (void *)alloc;
 }
 
+GC_ALLOC_INLINE void *scalanative_GC_alloc(Rtti *info, size_t size) {
+    return allocObject(info, size);
+}
+
 INLINE void *scalanative_GC_alloc_large(Rtti *info, size_t size) {
     size = MathUtils_RoundToNextMultiple(size, ALLOCATION_ALIGNMENT);
 
@@ -52,8 +56,8 @@ INLINE void *scalanative_GC_alloc_large(Rtti *info, size_t size) {
     return (void *)alloc;
 }
 
-INLINE void *scalanative_GC_alloc_array(Rtti *info, size_t length,
-                                        size_t stride) {
+GC_ALLOC_INLINE void *scalanative_GC_alloc_array(Rtti *info, size_t length,
+                                                 size_t stride) {
     size_t size;
     // A size that a size_t cannot hold (on 32-bit platforms) is larger than
     // any heap: the largest aligned size stands for it, which the large-object
@@ -62,7 +66,7 @@ INLINE void *scalanative_GC_alloc_array(Rtti *info, size_t length,
         __builtin_add_overflow(size, (size_t)info->size, &size) ||
         size > MAX_ALLOCATION_SIZE)
         size = MAX_ALLOCATION_SIZE;
-    ArrayHeader *alloc = (ArrayHeader *)scalanative_GC_alloc(info, size);
+    ArrayHeader *alloc = (ArrayHeader *)allocObject(info, size);
     alloc->length = length;
     alloc->stride = stride;
     return (void *)alloc;

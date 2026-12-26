@@ -7,6 +7,11 @@
 extern int scalanative_GC_pthread_create(pthread_t *, pthread_attr_t *,
                                          void *(*)(void *), void *);
 extern void scalanative_GC_collect(void);
+extern void scalanative_GC_set_mutator_thread_state(int);
+
+// Called only from inline asm: the reference keeps LTO from dropping it.
+__attribute__((used)) static void (*const setMutatorThreadState)(int) =
+    scalanative_GC_set_mutator_thread_state;
 
 #define STRINGIFY(x) #x
 #define SYMBOL_(prefix, name) STRINGIFY(prefix) #name

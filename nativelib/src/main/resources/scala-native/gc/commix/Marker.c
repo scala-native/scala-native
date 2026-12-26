@@ -81,36 +81,40 @@ typedef struct {
 
 /* Marking runs on GC threads even in single-threaded builds, so this is
  * always thread-local. */
-static _Thread_local MarkOverflow overflow;
+SN_THREAD_LOCAL_DEFINE(_Thread_local, static, MarkOverflow, overflow, {0});
+#define overflow SN_THREAD_LOCAL(overflow)
 
 static void Marker_pushOverflow(Object *object) {
-    if (overflow.size == overflow.capacity) {
+    MarkOverflow *stack = &overflow;
+    if (stack->size == stack->capacity) {
         size_t capacity =
-            overflow.capacity == 0 ? GREY_PACKET_ITEMS : overflow.capacity * 2;
-        Object **items = realloc(overflow.items, capacity * sizeof(Object *));
+            stack->capacity == 0 ? GREY_PACKET_ITEMS : stack->capacity * 2;
+        Object **items = realloc(stack->items, capacity * sizeof(Object *));
         if (items == NULL) {
             Heap_exitWithOutOfMemory("for the mark overflow stack");
         }
-        overflow.items = items;
-        overflow.capacity = capacity;
+        stack->items = items;
+        stack->capacity = capacity;
     }
-    overflow.items[overflow.size++] = object;
+    stack->items[stack->size++] = object;
 }
 
 static void Marker_releaseOverflow() {
-    assert(overflow.size == 0);
-    free(overflow.items);
-    overflow.items = NULL;
-    overflow.capacity = 0;
+    MarkOverflow *stack = &overflow;
+    assert(stack->size == 0);
+    free(stack->items);
+    stack->items = NULL;
+    stack->capacity = 0;
 }
 
 /* Moves up to a packet worth of overflow objects into an empty packet. */
 static void Marker_refillFromOverflow(GreyPacket *packet) {
+    MarkOverflow *stack = &overflow;
     assert(GreyPacket_IsEmpty(packet));
     size_t count =
-        overflow.size < GREY_PACKET_ITEMS ? overflow.size : GREY_PACKET_ITEMS;
-    overflow.size -= count;
-    memcpy(packet->items, overflow.items + overflow.size,
+        stack->size < GREY_PACKET_ITEMS ? stack->size : GREY_PACKET_ITEMS;
+    stack->size -= count;
+    memcpy(packet->items, stack->items + stack->size,
            count * sizeof(Stack_Type));
     packet->size = (uint16_t)count;
     packet->type = grey_packet_reflist;

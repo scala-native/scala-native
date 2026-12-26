@@ -1,4 +1,5 @@
 #include "nativeThreadTLS.h"
+#include "gc/shared/ThreadUtil.h"
 #include <string.h>
 #ifdef _MSC_VER
 #include <intrin.h>

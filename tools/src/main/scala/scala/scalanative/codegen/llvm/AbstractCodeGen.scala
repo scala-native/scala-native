@@ -371,12 +371,7 @@ private[codegen] abstract class AbstractCodeGen(
         add(ir.AttributeKind.OptimizeNone)
         add(ir.AttributeKind.NoInline)
       case _ =>
-        attrs.inlineHint match {
-          case nir.Attr.InlineHint   => add(ir.AttributeKind.InlineHint)
-          case nir.Attr.NoInline     => add(ir.AttributeKind.NoInline)
-          case nir.Attr.AlwaysInline => add(ir.AttributeKind.AlwaysInline)
-          case _                     => ()
-        }
+        inlineAttribute(attrs.inlineHint).foreach(add)
     }
     // See Metadata.keepFramePointers
     if (meta.keepFramePointers && !isDecl)
@@ -1355,15 +1350,17 @@ private[codegen] abstract class AbstractCodeGen(
          * on function types, each extern method in deps is generated only once in IR file.
          * In this case LLVM linking would otherwise result in call arguments type mismatch.
          */
-        val callDef = call.ptr match {
+        val (callDef, inlining) = call.ptr match {
           case nir.Val.Global(m @ nir.Global.Member(_, sig), valty)
               if sig.isExtern && !isExternRedirect(m) =>
+            // Hint of this binding, not of the one its symbol is emitted as
+            val inlining = externCallInlining(m)
             val glob = externSigMembers.getOrElseUpdate(sig, m)
-            if (glob == m) call
-            else call.copy(ptr = nir.Val.Global(glob, valty))
-          case _ => call
+            if (glob == m) (call, inlining)
+            else (call.copy(ptr = nir.Val.Global(glob, valty)), inlining)
+          case _ => (call, ir.AttributeSetId.Empty)
         }
-        genCall(result, callDef, unwind, inst.pos, inst.scopeId)
+        genCall(result, callDef, unwind, inst.pos, inst.scopeId, inlining)
         dbgLocalValue(id, ty)(inst.pos, inst.scopeId)
 
       case nir.Op.Load(ty, ptr, memoryOrder) =>
@@ -1460,7 +1457,8 @@ private[codegen] abstract class AbstractCodeGen(
       call: nir.Op.Call,
       unwind: nir.Next,
       srcPos: nir.SourcePosition,
-      scopeId: nir.ScopeId
+      scopeId: nir.ScopeId,
+      externInlining: ir.AttributeSetId = ir.AttributeSetId.Empty
   ): Unit = {
 
     /** There are situations where the position is empty, for example in
@@ -1471,7 +1469,10 @@ private[codegen] abstract class AbstractCodeGen(
 
     val nir.Op.Call(ty, pointee, args) = call
 
-    def genCallTo(callee: ir.Value): Unit = {
+    def genCallTo(
+        callee: ir.Value,
+        fnAttrs: ir.AttributeSetId = ir.AttributeSetId.Empty
+    ): Unit = {
       val nir.Type.Function(argtys, retty) = ty
       val fnTy = llvmType(ty)
       val varargs = types.functionType(fnTy).varargs
@@ -1491,7 +1492,7 @@ private[codegen] abstract class AbstractCodeGen(
         i += 1
       }
       val attrs = moduleBuilder.attributes.list(
-        ir.AttributeSetId.Empty,
+        fnAttrs,
         if (varargs) ir.AttributeSetId.Empty else returnAttrs(retty),
         paramAttrs,
         argCount
@@ -1551,10 +1552,10 @@ private[codegen] abstract class AbstractCodeGen(
       case nir.Val.Global(pointee: nir.Global.Member, _)
           if lookup(pointee) == ty =>
         touch(pointee)
-        genCallTo(ir.Value.global(globalRef(pointee)))
+        genCallTo(ir.Value.global(globalRef(pointee)), externInlining)
 
       case ptr =>
-        genCallTo(value(ptr))
+        genCallTo(value(ptr), externInlining)
     }
 
   }
@@ -1679,4 +1680,23 @@ private[codegen] abstract class AbstractCodeGen(
     case nir.Conv.Inttoptr => ir.CastOp.IntToPtr
     case nir.Conv.Bitcast  => ir.CastOp.BitCast
   }
+
+  private def inlineAttribute(hint: nir.Attr): Option[ir.AttributeKind] =
+    hint match {
+      case nir.Attr.InlineHint   => Some(ir.AttributeKind.InlineHint)
+      case nir.Attr.NoInline     => Some(ir.AttributeKind.NoInline)
+      case nir.Attr.AlwaysInline => Some(ir.AttributeKind.AlwaysInline)
+      case _                     => None
+    }
+
+  /** `@noinline` or `@alwaysinline` of an extern, emitted on its calls. */
+  private def externCallInlining(callee: nir.Global.Member): ir.AttributeSetId =
+    env.get(callee) match {
+      case Some(nir.Defn.Declare(attrs, _, _))
+          if attrs.isExtern && attrs.inlineHint != nir.Attr.InlineHint =>
+        inlineAttribute(attrs.inlineHint).fold(ir.AttributeSetId.Empty) {
+          kind => moduleBuilder.attributes.set(ir.Attribute.Enum(kind))
+        }
+      case _ => ir.AttributeSetId.Empty
+    }
 }
