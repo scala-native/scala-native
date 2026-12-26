@@ -234,6 +234,9 @@ run/t4536.scala
 neg/f-interpolator-neg.scala
 neg/i8752.scala
 
+# Does not compile using JDK 25 or newer, its class IO is ambiguous with java.lang.IO
+pos-custom-args/captures/fill-cbn.scala
+
 ## Bugs or missing features of Scala Native, to be enabled when fixed
 
 # Thread.getStackTrace returns an empty array

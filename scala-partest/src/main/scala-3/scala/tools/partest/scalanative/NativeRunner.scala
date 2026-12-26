@@ -101,6 +101,10 @@ object NativeRunner {
     Scope { implicit scope =>
       Await.result(Build.build(config), Duration.Inf)
     }
+    // Not the copy of it returned by the build. The copy is written by this JVM,
+    // processes started meanwhile by other tests inherit its file descriptor and
+    // executing it can fail with ETXTBSY, "Text file busy"
+    config.buildPath
   }
 
   private def execute(executable: Path): Result = {
