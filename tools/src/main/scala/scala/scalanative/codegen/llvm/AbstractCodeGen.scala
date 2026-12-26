@@ -101,16 +101,13 @@ private[codegen] abstract class AbstractCodeGen(
   // Globals defined by the file, in order
   private val definedGlobals = new ir.IntBuf(1024)
 
-  private def isGnu: Boolean = {
-    meta.buildConfig.compilerConfig.configuredOrDetectedTriple.env
-      .startsWith("gnu")
-  }
-
   final val os: OsCompat = {
     import scala.scalanative.codegen.llvm.compat.os._
     if (meta.platform.targetsWindows)
-      if (isGnu)
+      if (meta.buildConfig.targetsWindowsGnu)
         new WindowsGnuCompat(this)
+      else if (meta.buildConfig.usingWindowsLandingPads)
+        new WindowsLandingPadsCompat(this)
       else
         new WindowsCompat(this)
     else new UnixCompat(this)

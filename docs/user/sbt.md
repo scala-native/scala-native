@@ -163,6 +163,8 @@ Set C and C++ only options using the folowing in `sbt`:
 // Example setting standard flags
 // Other C or C++ flags can be added to the `Seq`
 // To enable C++ exceptions, add `"-fcxx-exceptions"` to `cppOptions`
+// It also makes Scala code use C++ exceptions on x86-64 Windows (MSVC),
+// the only choice on other Windows targets
 nativeConfig ~= {
   _.withCOptions(Seq("-std=c17"))
   .withCppOptions(Seq("-std=c++17"))

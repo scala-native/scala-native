@@ -192,6 +192,10 @@ sealed trait Config {
   private[scalanative] lazy val targetsCygwin: Boolean =
     targets(Platform.isCygwin)("windows-cygnus")
 
+  private[scalanative] lazy val targetsWindowsGnu: Boolean =
+    targetsWindows &&
+      compilerConfig.configuredOrDetectedTriple.env.startsWith("gnu")
+
   private[scalanative] lazy val targetsLinux: Boolean =
     targets(Platform.isLinux)("linux")
 
@@ -265,12 +269,22 @@ sealed trait Config {
       case _ => false
     }
 
+  private lazy val requestsCppExceptions: Boolean = {
+    val disabled = compilerConfig.cppOptions.contains("-fno-cxx-exceptions")
+    val enabled = compilerConfig.cppOptions.contains("-fcxx-exceptions")
+    !disabled && enabled
+  }
+
   private[scalanative] lazy val usingCppExceptions: Boolean =
-    targetsWindows || {
-      val disabled = compilerConfig.cppOptions.contains("-fno-cxx-exceptions")
-      val enabled = compilerConfig.cppOptions.contains("-fcxx-exceptions")
-      !disabled && enabled
-    }
+    targetsWindows || requestsCppExceptions
+
+  /** Scala code on x86-64 MSVC targets uses landing pads and the personality of
+   *  the runtime. C++ exceptions are thrown only into host code, unless
+   *  `-fcxx-exceptions` selects them everywhere.
+   */
+  private[scalanative] lazy val usingWindowsLandingPads: Boolean =
+    targetsWindows && targetsX86_64 && !targetsWindowsGnu && !targetsMsys &&
+      !targetsCygwin && !requestsCppExceptions
 }
 
 /** Factory to create [[#empty]] [[Config]] objects */

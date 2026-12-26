@@ -187,7 +187,22 @@ static void scalanative_terminate_handler() {
     std::abort();
 }
 
-void scalanative_throw(void *obj) { throw scalanative::ExceptionWrapper(obj); }
+#if defined(SCALANATIVE_WINDOWS_LANDING_PADS)
+// Used by platform/windows/personality.cpp
+void *scalanative_ExceptionWrapper_release(void *wrapper) {
+    auto *exception = static_cast<scalanative::ExceptionWrapper *>(wrapper);
+    // The exception may lose its root, make its stack slots visible to the GC
+    scalanative_externalGC_admit();
+    void *obj = exception->obj;
+    exception->~ExceptionWrapper();
+    return obj;
+}
+void scalanative_throw_cxx(void *obj) {
+#else
+void scalanative_throw(void *obj) {
+#endif
+    throw scalanative::ExceptionWrapper(obj);
+}
 [[noreturn]] void
 scalanative_leave_managed_and_throw(scalanative_thread_scope_t scope,
                                     void *obj) {

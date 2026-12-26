@@ -18,7 +18,7 @@ private[codegen] class UnixCompat(codegen: AbstractCodeGen)
       !codegen.meta.buildConfig.targetsApple
   }
 
-  def supportsCleanupLandingPads: Boolean =
+  override def supportsCleanupLandingPads: Boolean =
     !usingCppExceptions && !usingArmEHABI
 
   private var personalityFn: ir.GlobalId = _
@@ -29,7 +29,7 @@ private[codegen] class UnixCompat(codegen: AbstractCodeGen)
       scalanativeRethrow: ir.GlobalId = _
 
   def personality: ir.Value = ir.Value.global(personalityFn)
-  def cleanupRethrow: ir.GlobalId = scalanativeRethrow
+  override def cleanupRethrow: ir.GlobalId = scalanativeRethrow
 
   def genPrelude(): Unit = {
     val ptr = types.ptr
@@ -88,7 +88,7 @@ private[codegen] class UnixCompat(codegen: AbstractCodeGen)
         Nil
       )(pos, scopeId)
 
-  def genCleanupLandingPad(
+  override def genCleanupLandingPad(
       unwind: nir.Next.Unwind,
       pos: nir.SourcePosition,
       scopeId: nir.ScopeId
@@ -113,32 +113,10 @@ private[codegen] class UnixCompat(codegen: AbstractCodeGen)
   )(pos: nir.SourcePosition, scopeId: nir.ScopeId): Unit = {
     val nir.Next.Unwind(nir.Val.Local(excname, _), next) = unwind: @unchecked
     val ptr = types.ptr
-    val recTy = landingPadType
-    val excpad = codegen.landingPadOf(excname)
     val excsucc = codegen.landingPadSuccOf(excname)
     val exc = codegen.localOf(excname, ptr)
-    val rec = codegen.freshLocal(recTy)
 
-    functionBuilder.startBlock(excpad)
-    if (cleanup)
-      functionBuilder.landingPad(
-        recTy,
-        cleanup = true,
-        ir.Values.empty,
-        Array.empty,
-        rec
-      )
-    else {
-      val catchAll = ir.Value.const(moduleBuilder.constants.nullOf(ptr))
-      functionBuilder.landingPad(
-        recTy,
-        cleanup = false,
-        ir.Values(catchAll),
-        Array(false),
-        rec
-      )
-    }
-    functionBuilder.extractValue(ir.Value.local(rec), Array(0), header)
+    startLandingPad(excname, cleanup, header)
     functionBuilder.br(excsucc)
 
     functionBuilder.startBlock(excsucc)

@@ -4,7 +4,7 @@ import java.lang.ref.WeakReference
 
 import scala.util.control.NoStackTrace
 
-import org.junit.Assert.{assertEquals, assertFalse, fail}
+import org.junit.Assert.{assertEquals, assertFalse, assertNull, fail}
 import org.junit.Assume.assumeTrue
 import org.junit.{Before, Test}
 
@@ -39,6 +39,7 @@ class ExceptionsThroughHostFramesTest {
   @Test def rethrownByHost(): Unit = if (isWindows) {
     assertEquals(3, caught(Native.rethrow(throwing, 3)))
     assertEquals(0, Native.uncaught())
+    assertNull(Native.currentException())
   }
 
   @Test def caughtByHost(): Unit = if (isWindows) {
@@ -182,6 +183,8 @@ object ExceptionsThroughHostFramesTest {
     def throwInt(value: CInt): Unit = extern
     @name("scalanative_test_eh_catch_int")
     def catchInt(fn: Callback, arg: CInt): CInt = extern
+    @name("scalanative_current_exception")
+    def currentException(): CVoidPtr = extern
     @name("scalanative_test_eh_uncaught")
     def uncaught(): CInt = extern
   }
