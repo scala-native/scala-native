@@ -84,8 +84,8 @@ object Net {
   /** A new non-blocking, close-on-exec stream socket. */
   def openStreamSocket(ipv6: Boolean): Int = {
     val family = if (ipv6) socket.AF_INET6 else socket.AF_INET
-    val fd = socket.socket(family, socket.SOCK_STREAM, 0)
-    if (fd < 0) throw socketException("socket", errno)
+    val fd = rawSocket(family) // starts Winsock on Windows
+    if (fd < 0) throw socketException("socket", lastError())
     try {
       configure(fd)
       if (ipv6 && !setIntOption(fd, in.IPPROTO_IPV6, in.IPV6_V6ONLY, 0))

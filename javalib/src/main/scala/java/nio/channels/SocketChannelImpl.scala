@@ -74,7 +74,7 @@ private[channels] final class SocketChannelImpl private (
 
   // Connection
 
-  def isConnected(): Boolean = state == Connected
+  def isConnected(): Boolean = state == Connected && isOpen()
 
   def isConnectionPending(): Boolean = state == Pending
 
@@ -194,8 +194,8 @@ private[channels] final class SocketChannelImpl private (
   def read(dst: ByteBuffer): Int = {
     if (dst.isReadOnly()) throw new IllegalArgumentException("Read-only buffer")
     ensureOpen()
-    ensureConnected()
     blockingOp(readLock) {
+      ensureConnected() // after any connect in progress
       if (inputShut) -1
       else {
         val pos = dst.position()
@@ -219,8 +219,8 @@ private[channels] final class SocketChannelImpl private (
       i += 1
     }
     ensureOpen()
-    ensureConnected()
     blockingOp(readLock) {
+      ensureConnected() // after any connect in progress
       if (inputShut) -1L
       else {
         val v = vectorOf(dsts, offset, length)
@@ -238,14 +238,16 @@ private[channels] final class SocketChannelImpl private (
 
   def write(src: ByteBuffer): Int = {
     ensureOpen()
-    ensureConnected()
     blockingOp(writeLock) {
+      ensureConnected() // after any connect in progress
       if (outputShut) throw new ClosedChannelException()
       val pos = src.position()
       val rem = src.remaining()
       if (rem == 0) 0
       else {
-        val n = Net.write(nfd, src.address + pos, rem, isBlocking())
+        val n = shutDuringWrite {
+          Net.write(nfd, src.address + pos, rem, isBlocking())
+        }
         if (n > 0) src.position(pos + n)
         n
       }
@@ -255,18 +257,31 @@ private[channels] final class SocketChannelImpl private (
   def write(srcs: Array[ByteBuffer], offset: Int, length: Int): Long = {
     checkBounds(srcs, offset, length)
     ensureOpen()
-    ensureConnected()
     blockingOp(writeLock) {
+      ensureConnected() // after any connect in progress
       if (outputShut) throw new ClosedChannelException()
       val v = vectorOf(srcs, offset, length)
       if (v.count == 0) 0L
       else {
-        val n = Net.writev(nfd, v.addrs, v.lens, v.count, isBlocking())
+        val n = shutDuringWrite {
+          Net.writev(nfd, v.addrs, v.lens, v.count, isBlocking())
+        }
         if (n > 0) v.advance(n)
         n
       }
     }
   }
+
+  /** A write that `shutdownOutput` ended fails asynchronously, as specified. */
+  private def shutDuringWrite[T](body: => T): T =
+    try body
+    catch {
+      case e: IOException
+          if outputShut && !e.isInstanceOf[ClosedChannelException] =>
+        val ace = new AsynchronousCloseException()
+        ace.addSuppressed(e)
+        throw ace
+    }
 
   // Lifecycle
 
@@ -357,7 +372,8 @@ private[channels] object SocketChannelImpl {
     while (i < offset + length && count < MaxBuffers) {
       val b = all(i)
       val rem = b.remaining()
-      if (rem > 0) {
+      // A buffer given twice takes part once, so `advance` stays in bounds.
+      if (rem > 0 && !includes(bufs, count, b)) {
         bufs(count) = b
         addrs(count) = scala.scalanative.runtime.Intrinsics.castRawPtrToLong(
           scala.scalanative.runtime.toRawPtr(b.address + b.position())
@@ -368,5 +384,11 @@ private[channels] object SocketChannelImpl {
       i += 1
     }
     new Vector(bufs, addrs, lens, count)
+  }
+
+  private def includes(bufs: Array[ByteBuffer], count: Int, b: ByteBuffer) = {
+    var i = 0
+    while (i < count && (bufs(i) ne b)) i += 1
+    i < count
   }
 }

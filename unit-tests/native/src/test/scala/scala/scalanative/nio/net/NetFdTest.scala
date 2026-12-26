@@ -4,10 +4,10 @@ import java.nio.channels.{AsynchronousCloseException, ClosedChannelException}
 import java.util.concurrent.CountDownLatch
 
 import org.junit.Assert._
-import org.junit.Assume.assumeFalse
+import org.junit.Assume.{assumeFalse, assumeTrue}
 import org.junit.Test
 
-import scala.scalanative.meta.LinktimeInfo.isWindows
+import scala.scalanative.meta.LinktimeInfo.{isMultithreadingEnabled, isWindows}
 import scala.scalanative.runtime.IOPoller
 import scala.scalanative.runtime.io.IOTestUtils
 
@@ -60,19 +60,29 @@ class NetFdTest {
       throw new AssertionError(s"expected ${expected.getName}: $e", e)
   }
 
+  /* Closing the writer lets a read that close failed to end see EOF, so a
+   * failed test does not leave the reader behind.
+   */
+  private def releaseReader(t: Thread, w: Int): Unit = {
+    IOTestUtils.close(w)
+    t.join(Bound)
+  }
+
   @Test def closeEndsBlockingPipeRead(): Unit = {
     assumeFalse("POSIX only", isWindows)
+    assumeTrue("needs threads", isMultithreadingEnabled)
     val (r, w) = IOTestUtils.pipe()
     val nfd = new NetFd(r, stream = false)
     nfd.enterBlockingMode()
     assertTrue("blocking mode", nfd.inBlockingMode)
     val started = new CountDownLatch(1)
     val (t, outcome) = blockedReader(nfd, started)
-    started.await()
-    Thread.sleep(100) // into read(2)
-    nfd.close()
-    checkClosed(t, outcome, classOf[AsynchronousCloseException])
-    IOTestUtils.close(w)
+    try {
+      started.await()
+      Thread.sleep(100) // into read(2)
+      nfd.close()
+      checkClosed(t, outcome, classOf[AsynchronousCloseException])
+    } finally releaseReader(t, w)
   }
 
   /* An operation that holds a lease may be about to make a call that must not
@@ -99,6 +109,7 @@ class NetFdTest {
   // The close lands anywhere from before the call to inside it.
   @Test def closeRacingWithBlockingPipeReadNeverHangs(): Unit = {
     assumeFalse("POSIX only", isWindows)
+    assumeTrue("needs threads", isMultithreadingEnabled)
     var i = 0
     while (i < 300) {
       val (r, w) = IOTestUtils.pipe()
@@ -106,12 +117,13 @@ class NetFdTest {
       nfd.enterBlockingMode()
       val started = new CountDownLatch(1)
       val (t, outcome) = blockedReader(nfd, started)
-      if ((i & 1) == 0) started.await()
-      if ((i & 2) == 0) Thread.`yield`()
-      nfd.close()
-      // Before acquire: ClosedChannelException, its superclass.
-      checkClosed(t, outcome, classOf[ClosedChannelException])
-      IOTestUtils.close(w)
+      try {
+        if ((i & 1) == 0) started.await()
+        if ((i & 2) == 0) Thread.`yield`()
+        nfd.close()
+        // Before acquire: ClosedChannelException, its superclass.
+        checkClosed(t, outcome, classOf[ClosedChannelException])
+      } finally releaseReader(t, w)
       i += 1
     }
   }

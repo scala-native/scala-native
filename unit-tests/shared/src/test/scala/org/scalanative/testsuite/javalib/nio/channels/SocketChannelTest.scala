@@ -251,6 +251,7 @@ class SocketChannelTest {
   }
 
   @Test def blockingWriteWritesEverything(): Unit = withPair { (a, b) =>
+    assumeMultithreadingIsEnabled()
     val size = 8 * 1024 * 1024
     val payload = new Array[Byte](size)
     var i = 0
@@ -320,7 +321,25 @@ class SocketChannelTest {
     )
   }
 
+  // A buffer given twice is consumed, never advanced past its limit.
+  @Test def gatherWriteWithRepeatedBuffer(): Unit = withPair { (a, b) =>
+    val src = ByteBuffer.wrap(Array[Byte](7))
+    val n = a.write(Array(src, src))
+    assertTrue(s"wrote $n", n >= 1 && n <= 2)
+    assertEquals(0, src.remaining())
+    val dst = ByteBuffer.allocate(2)
+    while (dst.position() < n) b.read(dst)
+    assertEquals(7, dst.get(0))
+  }
+
+  @Test def isConnectedIsFalseAfterClose(): Unit = withPair { (a, _) =>
+    assertTrue(a.isConnected())
+    a.close()
+    assertFalse(a.isConnected())
+  }
+
   @Test def largeGatherWriteIsComplete(): Unit = withPair { (a, b) =>
+    assumeMultithreadingIsEnabled()
     val parts = 2000
     val srcs =
       Array.tabulate(parts)(i => ByteBuffer.wrap(Array.fill(1000)(i.toByte)))
