@@ -630,4 +630,132 @@ class LoweringTest extends CodeGenSpec {
       )
     }
   }
+
+  @Test def polymorphicAtomicFieldUpdatersDoNotAllocatePtrBoxes(): Unit =
+    lowered(
+      "Main",
+      Map(
+        "Main.scala" ->
+          """|import java.util.concurrent.atomic._
+             |class Node {
+             |  @volatile var head: AnyRef = null
+             |  @volatile var tail: AnyRef = null
+             |  @volatile var count: Int = 0
+             |  @volatile var count2: Int = 0
+             |  @volatile var stamp: Long = 0L
+             |  @volatile var stamp2: Long = 0L
+             |}
+             |object Main {
+             |  val headU = AtomicReferenceFieldUpdater.newUpdater(
+             |    classOf[Node], classOf[AnyRef], "head"
+             |  )
+             |  val tailU = AtomicReferenceFieldUpdater.newUpdater(
+             |    classOf[Node], classOf[AnyRef], "tail"
+             |  )
+             |  val countU = AtomicIntegerFieldUpdater.newUpdater(
+             |    classOf[Node], "count"
+             |  )
+             |  val count2U = AtomicIntegerFieldUpdater.newUpdater(
+             |    classOf[Node], "count2"
+             |  )
+             |  val stampU = AtomicLongFieldUpdater.newUpdater(
+             |    classOf[Node], "stamp"
+             |  )
+             |  val stamp2U = AtomicLongFieldUpdater.newUpdater(
+             |    classOf[Node], "stamp2"
+             |  )
+             |  @noinline def step(
+             |      u: AtomicReferenceFieldUpdater[Node, AnyRef],
+             |      iu: AtomicIntegerFieldUpdater[Node],
+             |      lu: AtomicLongFieldUpdater[Node],
+             |      n: Node,
+             |      v: AnyRef
+             |  ): Boolean = {
+             |    val cur = u.getAndSet(n, v)
+             |    val c = iu.getAndSet(n, 1) + iu.getAndIncrement(n) +
+             |      iu.addAndGet(n, 2) + iu.getAndDecrement(n)
+             |    val s = lu.getAndSet(n, c.toLong) + lu.incrementAndGet(n) +
+             |      lu.decrementAndGet(n)
+             |    u.compareAndSet(n, v, cur) || u.weakCompareAndSet(n, cur, v) || s < 0L
+             |  }
+             |  def main(args: Array[String]): Unit = {
+             |    val n = new Node
+             |    val u = if (args.length > 0) headU else tailU
+             |    val iu = if (args.length > 0) countU else count2U
+             |    val lu = if (args.length > 0) stampU else stamp2U
+             |    step(u, iu, lu, n, args)
+             |    iu.set(n, iu.get(n) + 1)
+             |    lu.lazySet(n, lu.get(n) + 1L)
+             |    println(s"${u.get(n)} ${iu.get(n)} ${lu.get(n)}")
+             |  }
+             |}""".stripMargin
+      ),
+      setupConfig = _.withMode(build.Mode.releaseFast)
+    ) { defns =>
+      val updaterImpls = defns.collect {
+        case d: nir.Defn.Define
+            if d.name.top.id.startsWith(
+              "scala.scalanative.runtime.AtomicFieldUpdater$"
+            ) && d.name.top.id.endsWith("Impl") =>
+          d
+      }
+      val mainHotMethods = defns.collect {
+        case d: nir.Defn.Define
+            if d.name.top.id == "Main$" && (d.name.sig.unmangled match {
+              case nir.Sig.Method(name, _, _) =>
+                name == "step" || name.contains("lambda") ||
+                  name.contains("anonfun")
+              case _ => false
+            }) =>
+          d
+      }
+      assertTrue(
+        "expected lowered AtomicFieldUpdater.*Impl methods",
+        updaterImpls.nonEmpty
+      )
+      assertTrue(
+        "expected lowered Main.step / FieldBinding methods",
+        mainHotMethods.nonEmpty
+      )
+      val boxToPtr = Lower.BoxTo(nir.Rt.BoxedPtr)
+      val boxedPtrRtti =
+        nir.Rt.BoxedPtr.name.member(nir.Sig.Generated("type"))
+      (updaterImpls ++ mainHotMethods).foreach { defn =>
+        assertFalse(
+          s"${defn.name.show} must not allocate or box Ptr on the hot path",
+          defn.insts.exists {
+            case inst if isCallTo(inst, boxToPtr)            => true
+            case nir.Inst.Let(_, nir.Op.Call(_, _, args), _) =>
+              args.exists {
+                case nir.Val.Global(g, _) => g == boxedPtrRtti
+                case _                    => false
+              }
+            case _ => false
+          }
+        )
+      }
+      val externCalls = updaterImpls.flatMap(_.insts.collect {
+        case nir.Inst.Let(
+              _,
+              nir.Op.Call(_, nir.Val.Global(nir.Global.Member(_, sig), _), _),
+              _
+            ) if sig.isExtern =>
+          sig.unmangled match {
+            case nir.Sig.Extern(id) => id
+            case _                  => ""
+          }
+      })
+      assertTrue(
+        s"expected direct atomic_exchange calls in updaterImpls, got: $externCalls",
+        externCalls.exists(_.startsWith("scalanative_atomic_exchange_"))
+      )
+      assertTrue(
+        s"expected direct atomic_fetch_add calls in updaterImpls, got: $externCalls",
+        externCalls.exists(_.startsWith("scalanative_atomic_fetch_add_"))
+      )
+      assertTrue(
+        s"expected direct atomic_fetch_sub calls in updaterImpls, got: $externCalls",
+        externCalls.exists(_.startsWith("scalanative_atomic_fetch_sub_"))
+      )
+    }
 }
