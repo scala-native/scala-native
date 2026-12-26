@@ -1366,7 +1366,7 @@ private[codegen] abstract class AbstractCodeGen(
         genCall(result, callDef, unwind, inst.pos, inst.scopeId)
         dbgLocalValue(id, ty)(inst.pos, inst.scopeId)
 
-      case nir.Op.Load(ty, ptr, memoryOrder) =>
+      case nir.Op.Load(ty, ptr, memoryOrder, _) =>
         val atomicOrdering = this.atomicOrdering(memoryOrder)
         val isAtomic = atomicOrdering != ir.AtomicOrdering.NotAtomic
         val t = llvmType(ty)
@@ -1392,7 +1392,7 @@ private[codegen] abstract class AbstractCodeGen(
         genDbgLine(inst.pos, inst.scopeId)
         dbgLocalValue(id, ty)(inst.pos, inst.scopeId)
 
-      case nir.Op.Store(ty, ptr, v, memoryOrder) =>
+      case nir.Op.Store(ty, ptr, v, memoryOrder, _) =>
         val sv = value(v)
         val p = value(ptr)
         functionBuilder.store(

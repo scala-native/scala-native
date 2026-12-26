@@ -41,8 +41,8 @@ class HeapAccessOrderTest extends CodeGenSpec {
       }
       assertTrue("Main.touch not found", touch.isDefined)
       touch.get.insts.collect {
-        case nir.Inst.Let(_, nir.Op.Load(ty, _, order), _)     => (ty, order)
-        case nir.Inst.Let(_, nir.Op.Store(ty, _, _, order), _) => (ty, order)
+        case nir.Inst.Let(_, nir.Op.Load(ty, _, order, _), _)     => (ty, order)
+        case nir.Inst.Let(_, nir.Op.Store(ty, _, _, order, _), _) => (ty, order)
       }
     }
 

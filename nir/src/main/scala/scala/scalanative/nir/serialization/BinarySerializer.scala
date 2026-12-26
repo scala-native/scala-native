@@ -444,24 +444,25 @@ final class BinarySerializer(channel: WritableByteChannel) {
         putVal(l)
         putVal(r)
 
-      case Op.Load(ty, ptr, None) =>
+      // The access kind is not serialized: only lowering sets it.
+      case Op.Load(ty, ptr, None, _) =>
         putTag(T.LoadOp)
         putType(ty)
         putVal(ptr)
 
-      case Op.Load(ty, ptr, Some(memoryOrder)) =>
+      case Op.Load(ty, ptr, Some(memoryOrder), _) =>
         putTag(T.LoadAtomicOp)
         putType(ty)
         putVal(ptr)
         putMemoryOrder(memoryOrder)
 
-      case Op.Store(ty, value, ptr, None) =>
+      case Op.Store(ty, value, ptr, None, _) =>
         putTag(T.StoreOp)
         putType(ty)
         putVal(value)
         putVal(ptr)
 
-      case Op.Store(ty, value, ptr, Some(memoryOrder)) =>
+      case Op.Store(ty, value, ptr, Some(memoryOrder), _) =>
         putTag(T.StoreAtomicOp)
         putType(ty)
         putVal(value)
