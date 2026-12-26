@@ -231,6 +231,26 @@ Scala Native supports three distinct linking modes:
     inliner. Similar to clang's `-O3` with addition of link-time
     optimization over the whole application code.
 
+## Faster Builds During Development
+
+Most of the time of an incremental build in the `debug` mode is spent on
+analysing and optimizing the whole program, not in LLVM. For the shortest
+time between an edit and a running program, skip the Scala Native optimizer
+and link with [LLD](https://lld.llvm.org), which has to be installed:
+
+```scala
+nativeConfig ~= {
+  _.withOptimize(false)
+    .withLinkingOptions(_ :+ "-fuse-ld=lld")
+}
+```
+
+The resulting program is larger and somewhat slower. Keep the optimizer
+enabled when measuring performance and for released programs.
+
+Keep sbt running between builds. The first builds in a new sbt session take
+several times longer than the later ones.
+
 ## Garbage collectors
 
 1.  **immix.** (default since 0.3.8, introduced in 0.3)
