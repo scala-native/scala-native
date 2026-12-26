@@ -254,14 +254,8 @@ object Files {
       // An open file is not replaced on Windows, but can be moved and deleted
       case ex: AccessDeniedException =>
         if (!isWindows) throw ex
-        replacing(target) { backup =>
+        replacing(copy, target) {
           moveImpl(copy, target, replaceExisting = false, atomicMove = false)
-          // Fails for a running program
-          try delete(backup)
-          catch {
-            case _: IOException =>
-              cleanUpAndThrow(ex)(renamePath(target, copy))
-          }
         }
     }
 
@@ -1602,7 +1596,7 @@ object Files {
       target: Path,
       replaceExisting: Boolean,
       atomicMove: Boolean
-  ) =
+  ): Unit =
     Zone.acquire { implicit z =>
       val sourceAbs = source.toAbsolutePath().toString
       val targetAbs = target.toAbsolutePath().toString
@@ -1644,7 +1638,7 @@ object Files {
 
         // MoveFileEx never replaces a directory
         if (!atomicMove && replaceExisting && isDirectoryEntry(targetCString))
-          replacing(target)(_ => moveFile())
+          replacing(source, target)(moveFile())
         else moveFile()
       } else {
         val sourceCString = toCString(sourceAbs)
@@ -1682,28 +1676,43 @@ object Files {
         if (err == EXDEV || err == ENOTDIR || err == EISDIR) {
           if (!atomicMove && replaceExisting &&
               exists(target, Array(LinkOption.NOFOLLOW_LINKS)))
-            replacing(target)(_ => renameOrCopy())
+            replacing(source, target)(renameOrCopy())
           else if (err == EXDEV) renameOrCopy()
           else fail(err)
         } else if (err != 0) fail(err)
       }
     }
 
-  /* Keeps the target under another name until the body, which creates a new
-   * one, succeeds. Restores it after a failure.
+  /* Keeps the target under another name until the source is moved in its
+   * place. A failure leaves both as they were.
    */
-  private def replacing(target: Path)(body: Path => Unit): Unit = {
+  private def replacing(source: Path, target: Path)(body: => Unit): Unit = {
     requireReplaceable(target, reported = target)
     val backup = unusedSibling(target)
     renamePath(target, backup)
     try {
       // An entry may have been added before the rename
       requireReplaceable(backup, reported = target)
-      body(backup)
+      body
     } catch {
       case ex: Throwable => cleanUpAndThrow(ex)(renamePath(backup, target))
     }
-    deleteIfExists(backup): Unit
+    // Fails for a running program or an entry added at the last moment
+    try delete(backup)
+    catch {
+      case ex: IOException =>
+        val failure = ex match {
+          case _: DirectoryNotEmptyException =>
+            new DirectoryNotEmptyException(target.toString)
+          case _: AccessDeniedException =>
+            new AccessDeniedException(target.toString)
+          case _ => ex
+        }
+        cleanUpAndThrow(failure) {
+          moveImpl(target, source, replaceExisting = false, atomicMove = false)
+          renamePath(backup, target)
+        }
+    }
   }
 
   // Refuses a directory which could not be deleted
