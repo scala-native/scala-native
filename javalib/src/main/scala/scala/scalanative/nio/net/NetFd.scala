@@ -77,7 +77,7 @@ final class NetFd(val fd: Int, stream: Boolean = true)
   // O_NONBLOCK is clear; written under `lock`.
   @volatile private var blockingMode = false
 
-  /** Set once `SO_LINGER` asks close to wait for queued output. */
+  /** Set once `SO_LINGER` may ask close to wait for queued output. */
   @volatile private[net] var lingers = false
   // Under `lock`: the threads inside a call that may block, by direction.
   private var readerInCall = false

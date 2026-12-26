@@ -58,7 +58,8 @@ object NetOptions {
     nfd.use { fd =>
       if (name == SSO.SO_LINGER) {
         setLinger(fd, v)
-        nfd.lingers = v > 0
+        // Never reset: a concurrent setter may have enabled it again.
+        if (v > 0) nfd.lingers = true
       } else if (name == SSO.IP_TOS) setTos(fd, ipv6, v)
       else {
         val (level, opt) = levelAndName(name)
