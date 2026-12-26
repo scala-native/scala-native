@@ -367,7 +367,7 @@ Corresponds to LLVM's
 ### load
 
 ``` text
-load[$type] $ptr
+[atomic] load[$type] $ptr [$order] [$access]
 ```
 
 Load value of given type from memory. Corresponds to LLVM's
@@ -376,11 +376,19 @@ Load value of given type from memory. Corresponds to LLVM's
 ### store
 
 ``` text
-store[$type] $ptr, $value
+[atomic] store[$type] $ptr, $value [$order] [$access]
 ```
 
 Store value of given type to memory. Corresponds to LLVM's
 [store](http://llvm.org/docs/LangRef.html#store-instruction).
+
+`$order` is the memory order of an atomic access. `$access` says what the
+access reads or writes: `field` (a field of an object), `arrayelem` (an element
+of an array), `arraylength` (the length of an array, written only when the
+array is allocated). Without it the access is `raw`: any memory, through any
+type. Only the lowering of field and array operations emits the other kinds,
+and only `raw` accesses may read or write a location through a type other than
+its declared one. The access kind is not stored in NIR files.
 
 ### elem
 

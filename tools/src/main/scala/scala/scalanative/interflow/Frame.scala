@@ -175,7 +175,7 @@ private[interflow] object Frame {
       case nir.Inst.Let(_, op, unwind) =>
         // An address stored in memory may be read after the slot is reused
         val stored = op match {
-          case nir.Op.Store(_, _, value, _) => mentions(uses.onVal(value))
+          case nir.Op.Store(_, _, value, _, _) => mentions(uses.onVal(value))
           case _: nir.Op.Fieldstore | _: nir.Op.Arraystore |
               _: nir.Op.Varstore =>
             mentions(uses.onOp(op))

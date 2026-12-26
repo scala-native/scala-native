@@ -58,10 +58,10 @@ trait Traverse {
       onType(ty)
       onVal(ptrv)
       argvs.foreach(onVal)
-    case Op.Load(ty, ptrv, sync) =>
+    case Op.Load(ty, ptrv, _, _) =>
       onType(ty)
       onVal(ptrv)
-    case Op.Store(ty, ptrv, v, sync) =>
+    case Op.Store(ty, ptrv, v, _, _) =>
       onType(ty)
       onVal(ptrv)
       onVal(v)
