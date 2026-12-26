@@ -10,7 +10,6 @@ import org.junit.Test
 import scala.scalanative.meta.LinktimeInfo.{isMultithreadingEnabled, isWindows}
 import scala.scalanative.runtime.IOPoller
 import scala.scalanative.runtime.io.IOTestUtils
-import scala.scalanative.unsafe._
 
 /* Blocking mode on a descriptor that shutdown(2) cannot wake (a pipe): close
  * must end a platform thread's blocking call with dup2 and a signal.
@@ -49,28 +48,6 @@ class NetFdTest {
     (t, () => outcome)
   }
 
-  // What enterBlockingMode depends on, for a failure message.
-  private def blockingModeState(nfd: NetFd): String =
-    if (isWindows) "blocking mode" // link-time guard: no fcntl
-    else blockingModeStatePosix(nfd)
-
-  private def blockingModeStatePosix(nfd: NetFd): String = {
-    val flags = scala.scalanative.posix.fcntl.fcntl(
-      nfd.fd,
-      scala.scalanative.posix.fcntl.F_GETFL,
-      0
-    )
-    import scala.scalanative.posix.signal._
-    import scala.scalanative.posix.signalOps._
-    val current = stackalloc[sigaction]()
-    val rc = sigaction(SIGURG, null, current)
-    val handler = !current.at1.asInstanceOf[Ptr[CVoidPtr]]
-    s"blocking mode (handler ${NetFd.signalHandlerInstalled}, " +
-      s"placeholder ${NetFd.placeholderFd()}, flags $flags, SIGURG rc $rc " +
-      s"handler $handler sa_flags ${current.sa_flags}, " +
-      s"install ${NetFdWake.install()})"
-  }
-
   private def checkClosed(
       t: Thread,
       outcome: () => Throwable,
@@ -97,7 +74,7 @@ class NetFdTest {
     val (r, w) = IOTestUtils.pipe()
     val nfd = new NetFd(r, stream = false)
     nfd.enterBlockingMode()
-    if (!nfd.inBlockingMode) fail(blockingModeState(nfd))
+    assertTrue("blocking mode", nfd.inBlockingMode)
     val started = new CountDownLatch(1)
     val (t, outcome) = blockedReader(nfd, started)
     try {
@@ -122,7 +99,7 @@ class NetFdTest {
         assertFalse("blocking mode under a lease", nfd.inBlockingMode)
       } finally nfd.release()
       nfd.enterBlockingMode()
-      if (!nfd.inBlockingMode) fail(blockingModeState(nfd))
+      assertTrue("blocking mode", nfd.inBlockingMode)
     } finally {
       nfd.close()
       IOTestUtils.close(w)

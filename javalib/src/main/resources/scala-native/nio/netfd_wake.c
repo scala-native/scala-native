@@ -22,12 +22,12 @@ int scalanative_netfd_wake_install(void) {
     struct sigaction current;
     if (sigaction(SCALANATIVE_NETFD_WAKE_SIGNAL, NULL, &current) != 0)
         return -1;
-    if (!(current.sa_flags & SA_SIGINFO)) {
-        if (current.sa_handler == scalanative_netfd_wake_handler)
-            return 0;
-        if (current.sa_handler != SIG_DFL && current.sa_handler != SIG_IGN)
-            return -1;
-    } else
+    // SIG_DFL and SIG_IGN may come with SA_SIGINFO set (macOS): only the
+    // handler, which shares storage with sa_sigaction, tells them apart.
+    if (current.sa_handler == scalanative_netfd_wake_handler &&
+        !(current.sa_flags & SA_SIGINFO))
+        return 0;
+    if (current.sa_handler != SIG_DFL && current.sa_handler != SIG_IGN)
         return -1;
     struct sigaction action;
     memset(&action, 0, sizeof(action));

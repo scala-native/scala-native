@@ -431,7 +431,7 @@ private object LingeringClose {
 
 @define("__SCALANATIVE_JAVALIB_NETFD_WAKE")
 @extern
-private[net] object NetFdWake {
+private object NetFdWake {
   @name("scalanative_netfd_wake_install")
   def install(): CInt = extern
 
