@@ -253,16 +253,22 @@ object Files {
     } else copyTo(target)
   }
 
-  private def replaceByMove(copy: Path, target: Path): Unit =
+  private def replaceByMove(copy: Path, target: Path): Unit = {
+    // moveImpl has already moved a directory aside
+    val retry =
+      if (isWindows) Zone.acquire { implicit z =>
+        !isDirectoryEntry(toWindowsPath(target.toAbsolutePath().toString))
+      }
+      else false
     try moveImpl(copy, target, replaceExisting = true, atomicMove = false)
     catch {
       // An open file is not replaced on Windows, but can be moved and deleted
-      case ex: AccessDeniedException =>
-        if (!isWindows) throw ex
+      case _: AccessDeniedException if retry =>
         replacing(copy, target) {
           moveImpl(copy, target, replaceExisting = false, atomicMove = false)
         }
     }
+  }
 
   private def checkMoveOptions(
       options: Array[CopyOption],
