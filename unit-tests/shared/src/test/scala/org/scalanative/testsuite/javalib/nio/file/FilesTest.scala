@@ -2676,8 +2676,7 @@ class FilesTest {
   }
 
   /* ATOMIC_MOVE publishes a file over an existing one, the way rename(2) and
-   * MOVEFILE_REPLACE_EXISTING do. REPLACE_EXISTING is not needed for that, and
-   * every other option is ignored when ATOMIC_MOVE is given.
+   * MOVEFILE_REPLACE_EXISTING do. REPLACE_EXISTING is not needed for that.
    */
   @Test def filesMoveAtomicallyReplacesExistingFile(): Unit = {
     withTemporaryDirectory { dirFile =>

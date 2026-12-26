@@ -1,6 +1,6 @@
 package org.scalanative.testsuite.javalib.nio.file
 
-import java.io.{File, FilterOutputStream, IOException, OutputStream}
+import java.io._
 import java.net.URI
 import java.nio.channels.SeekableByteChannel
 import java.nio.file._
@@ -22,9 +22,12 @@ final class ForwardingFileSystemProvider(base: Path)
   @volatile var accessDenied: Path = null
   @volatile var failListingAfterFirstEntry: Path = null
 
-  /** Thrown when an output stream or a directory stream has been closed. */
+  /** Thrown when a stream has been closed. */
   @volatile var closeFailure: IOException = null
   @volatile var openDirectories = 0
+
+  /** Thrown by reads of an input stream. */
+  @volatile var readFailure: IOException = null
 
   /** Thrown for every directory to create, whether it exists or not. */
   @volatile var creationFailure: Exception = null
@@ -60,6 +63,18 @@ final class ForwardingFileSystemProvider(base: Path)
     checkDenied(path)
     Files.newByteChannel(unwrap(path), options, attrs: _*)
   }
+
+  override def newInputStream(path: Path, options: OpenOption*): InputStream =
+    new FilterInputStream(Files.newInputStream(unwrap(path), options: _*)) {
+      override def read(bytes: Array[Byte], offset: Int, length: Int): Int = {
+        if (readFailure != null) throw readFailure
+        in.read(bytes, offset, length)
+      }
+      override def close(): Unit = {
+        in.close()
+        if (closeFailure != null) throw closeFailure
+      }
+    }
 
   override def newOutputStream(
       path: Path,
