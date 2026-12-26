@@ -10,6 +10,7 @@ import org.junit.Test
 import scala.scalanative.meta.LinktimeInfo.{isMultithreadingEnabled, isWindows}
 import scala.scalanative.runtime.IOPoller
 import scala.scalanative.runtime.io.IOTestUtils
+import scala.scalanative.unsafe._
 
 /* Blocking mode on a descriptor that shutdown(2) cannot wake (a pipe): close
  * must end a platform thread's blocking call with dup2 and a signal.
@@ -59,8 +60,15 @@ class NetFdTest {
       scala.scalanative.posix.fcntl.F_GETFL,
       0
     )
+    import scala.scalanative.posix.signal._
+    import scala.scalanative.posix.signalOps._
+    val current = stackalloc[sigaction]()
+    val rc = sigaction(SIGURG, null, current)
+    val handler = !current.at1.asInstanceOf[Ptr[CVoidPtr]]
     s"blocking mode (handler ${NetFd.signalHandlerInstalled}, " +
-      s"placeholder ${NetFd.placeholderFd()}, flags $flags)"
+      s"placeholder ${NetFd.placeholderFd()}, flags $flags, SIGURG rc $rc " +
+      s"handler $handler sa_flags ${current.sa_flags}, " +
+      s"install ${NetFdWake.install()})"
   }
 
   private def checkClosed(
