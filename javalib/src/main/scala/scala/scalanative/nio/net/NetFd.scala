@@ -4,7 +4,7 @@ import java.nio.channels.{AsynchronousCloseException, ClosedChannelException}
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.locks.ReentrantLock
 
-import scala.scalanative.meta.LinktimeInfo.isWindows
+import scala.scalanative.meta.LinktimeInfo.{isApple, isWindows}
 import scala.scalanative.posix.pthread.pthread_self
 import scala.scalanative.posix.sys.socket
 import scala.scalanative.posix.sys.types.pthread_t
@@ -195,7 +195,7 @@ final class NetFd(val fd: Int, stream: Boolean = true)
    *  sees the other.
    */
   def enterBlockingMode(): Unit =
-    if ((stream || signalWakeAvailable) && tryAcquire()) {
+    if (canEndDirectCalls && tryAcquire()) {
       try {
         val interrupted = lockQuietly()
         try
@@ -207,6 +207,14 @@ final class NetFd(val fd: Int, stream: Boolean = true)
         finally unlock(interrupted)
       } finally release()
     }
+
+  /** Whether `close` can always end a blocked call: on Apple systems a recv
+   *  that was just starting can miss the shutdown, so stream sockets need the
+   *  signal.
+   */
+  private def canEndDirectCalls: Boolean =
+    if (isApple) signalWakeAvailable
+    else stream || signalWakeAvailable
 
   /** Sets `O_NONBLOCK` for good: a virtual thread is about to wait on the fd,
    *  or an operation does not block. The caller holds a lease, so this works
