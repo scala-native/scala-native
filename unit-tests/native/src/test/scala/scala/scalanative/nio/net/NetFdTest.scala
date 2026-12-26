@@ -48,6 +48,17 @@ class NetFdTest {
     (t, () => outcome)
   }
 
+  // What enterBlockingMode depends on, for a failure message.
+  private def blockingModeState(nfd: NetFd): String = {
+    val flags = scala.scalanative.posix.fcntl.fcntl(
+      nfd.fd,
+      scala.scalanative.posix.fcntl.F_GETFL,
+      0
+    )
+    s"blocking mode (handler ${NetFd.signalHandlerInstalled}, " +
+      s"placeholder ${NetFd.placeholderFd()}, flags $flags)"
+  }
+
   private def checkClosed(
       t: Thread,
       outcome: () => Throwable,
@@ -74,7 +85,7 @@ class NetFdTest {
     val (r, w) = IOTestUtils.pipe()
     val nfd = new NetFd(r, stream = false)
     nfd.enterBlockingMode()
-    assertTrue("blocking mode", nfd.inBlockingMode)
+    if (!nfd.inBlockingMode) fail(blockingModeState(nfd))
     val started = new CountDownLatch(1)
     val (t, outcome) = blockedReader(nfd, started)
     try {
@@ -99,7 +110,7 @@ class NetFdTest {
         assertFalse("blocking mode under a lease", nfd.inBlockingMode)
       } finally nfd.release()
       nfd.enterBlockingMode()
-      assertTrue("blocking mode", nfd.inBlockingMode)
+      if (!nfd.inBlockingMode) fail(blockingModeState(nfd))
     } finally {
       nfd.close()
       IOTestUtils.close(w)
