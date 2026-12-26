@@ -74,6 +74,29 @@ class ClassPathTest {
       assertFalse(open(jar)(_.contains(B)))
     }
 
+  // On Windows a jar can't be replaced while it is open
+  @Test def readsSingleVersionOfJarReplacedMeanwhile(): Unit =
+    if (!scala.util.Properties.isWin)
+      withJar("class A; class B { def before = 1 }") { jar =>
+        load(jar, A)
+        open(jar) { cp =>
+          assertTrue(cp.load(A).isDefined)
+          writeJar(jar, "class A; class B { def after = 1 }")
+          assertTrue(cp.load(B).get.exists(_.name.show.contains("before")))
+        }
+        assertTrue(load(jar, B).exists(_.name.show.contains("after")))
+      }
+
+  // Sources are looked up by these paths, which must not depend on the platform
+  @Test def pathsInJarAreRelative(): Unit =
+    withJar("class A") { jar =>
+      load(jar, A).foreach { defn =>
+        val source = defn.pos.nirSource
+        assertEquals(jar, source.directory)
+        assertEquals(java.nio.file.Paths.get("A.nir"), source.path)
+      }
+    }
+
   @Test def readsJarBehindRedirectedLinkAgain(): Unit =
     if (!scala.util.Properties.isWin)
       withJar("class A") { first =>

@@ -55,9 +55,8 @@ object ClassPath {
   ): ClassPath =
     if (Files.isDirectory(path)) apply(VirtualDirectory.real(path), log)
     else {
-      // Not opened if everything needed is already in memory
-      lazy val directory = VirtualDirectory.real(path)
-      new Impl(directory, JarCache.contents(path, directory), log)
+      val (directory, contents) = JarCache.open(path)
+      new Impl(directory, contents, log)
     }
 
   /** What is known about the files of a classpath entry. Can be shared by
@@ -117,38 +116,53 @@ object ClassPath {
     private val entries =
       TrieMap.empty[Path, (Stamp, SoftReference[Contents])]
 
-    def contents(jar: Path, directory: => VirtualDirectory): Contents = {
+    /** The jar is opened even if everything needed might be in memory: this
+     *  build has to see a single version of it, also if it is replaced before
+     *  the last class is loaded.
+     */
+    def open(jar: Path)(implicit in: Scope): (VirtualDirectory, Contents) = {
       val key = jar.toAbsolutePath()
-      // Taken before reading: a jar replaced meanwhile is read again next time.
-      // The real path, as a link can be redirected to a file of the same age
-      val file = key.toRealPath()
-      val stamp =
-        Stamp(file, Files.size(file), Files.getLastModifiedTime(file))
-      entries
-        .get(key)
-        .collect { case (`stamp`, contents) => contents.get() }
-        .filter(_ != null)
-        .getOrElse {
-          entries.foreach {
-            case (key, (_, contents)) =>
-              if (contents.get() == null) entries.remove(key)
-          }
-          // Paths of the jar's file system would keep it in memory
-          val files = directory.files.map(path => Paths.get(path.toString))
-          val contents = new Contents(files)
-          entries.put(key, (stamp, new SoftReference(contents)))
-          contents
-        }
+      val before = stampOf(key)
+      val directory = VirtualDirectory.real(jar)
+      val contents =
+        // Replaced meanwhile: it is not known which version was opened
+        if (stampOf(key) != before) read(directory)
+        else
+          entries
+            .get(key)
+            .collect { case (`before`, contents) => contents.get() }
+            .filter(_ != null)
+            .getOrElse {
+              entries.foreach {
+                case (key, (_, contents)) =>
+                  if (contents.get() == null) entries.remove(key)
+              }
+              val contents = read(directory)
+              entries.put(key, (before, new SoftReference(contents)))
+              contents
+            }
+      (directory, contents)
     }
+
+    // The real path, as a link can be redirected to a file of the same age
+    private def stampOf(jar: Path): Stamp = {
+      val file = jar.toRealPath()
+      Stamp(file, Files.size(file), Files.getLastModifiedTime(file))
+    }
+
+    // Paths of the jar's file system would keep it in memory. They are relative
+    // to the jar: on Windows a rooted path would no longer start with a `/`.
+    private def read(directory: VirtualDirectory): Contents =
+      new Contents(
+        directory.files.map(path => Paths.get(path.toString.stripPrefix("/")))
+      )
   }
 
   private final class Impl(
-      openDirectory: => VirtualDirectory,
+      directory: VirtualDirectory,
       contents: Contents,
       log: Logger
   ) extends ClassPath {
-    private lazy val directory = openDirectory
-
     def contains(name: nir.Global) =
       contents.nirFiles.contains(name.top)
 
