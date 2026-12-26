@@ -218,16 +218,52 @@ private[interflow] trait Inline { self: Interflow =>
     }
   }
 
-  def `inline`(name: nir.Global.Member, args: Seq[nir.Val])(implicit
+  /** The code of a constructor of a throwable, positioned at its call: stack
+   *  traces are captured in there, but start at the caller.
+   */
+  private def positionedAt(
+      callPosition: nir.SourcePosition,
+      defn: nir.Defn.Define
+  ): nir.Defn.Define = {
+    implicit val pos: nir.SourcePosition = callPosition
+    defn.copy(
+      insts = defn.insts.map {
+        case inst: nir.Inst.Let         => inst.copy()(pos, inst.scopeId)
+        case inst: nir.Inst.Label       => inst.copy()
+        case inst: nir.Inst.Ret         => inst.copy()
+        case inst: nir.Inst.Jump        => inst.copy()
+        case inst: nir.Inst.If          => inst.copy()
+        case inst: nir.Inst.Switch      => inst.copy()
+        case inst: nir.Inst.Throw       => inst.copy()
+        case inst: nir.Inst.Unreachable => inst.copy()
+        case inst                       => inst
+      },
+      debugInfo = defn.debugInfo.copy(
+        lexicalScopes =
+          defn.debugInfo.lexicalScopes.map(_.copy(srcPosition = pos))
+      )
+    )
+  }
+
+  def `inline`(
+      name: nir.Global.Member,
+      args: Seq[nir.Val],
+      callPosition: nir.SourcePosition
+  )(implicit
       state: State,
       analysis: ReachabilityAnalysis.Result,
       parentScopeId: nir.ScopeId
   ): nir.Val =
     in(s"inlining ${name.show}") {
-      val defn = mode match {
+      val original = mode match {
         case build.Mode.Debug      => getOriginal(name)
         case _: build.Mode.Release => getDone(name)
       }
+      def isThrowable = Sub.is(nir.Type.Ref(name.owner), nir.Rt.Throwable)
+      val defn =
+        if (preserveDebugInfo && name.sig.isCtor && isThrowable)
+          positionedAt(callPosition, original)
+        else original
       val nir.Type.Function(_, origRetTy) = defn.ty
 
       implicit val srcPosition: nir.SourcePosition = defn.pos
@@ -359,18 +395,18 @@ private[interflow] trait Inline { self: Interflow =>
           .foreach(names => endState.virtualNames.addMissing(names))
 
         // Adapt result of inlined call
-        // Replace the calle scopeId with the scopeId of caller function, to represent that result of this call is available in parent
+        // Replace the callee position and scopeId with these of the call, to represent that result of this call is available in parent
         res match {
           case nir.Val.Local(id, _) =>
-            emit.updateLetInst(id)(i => i.copy()(i.pos, parentScopeId))
+            emit.updateLetInst(id)(_.copy()(callPosition, parentScopeId))
           case nir.Val.Virtual(addr) =>
             endState.heap(addr) = endState.deref(addr) match {
               case inst: EscapedInstance =>
-                inst.copy()(inst.srcPosition, parentScopeId)
+                inst.copy()(callPosition, parentScopeId)
               case inst: DelayedInstance =>
-                inst.copy()(inst.srcPosition, parentScopeId)
+                inst.copy()(callPosition, parentScopeId)
               case inst: VirtualInstance =>
-                inst.copy()(inst.srcPosition, parentScopeId)
+                inst.copy()(callPosition, parentScopeId)
             }
           case _ => ()
         }

@@ -10,12 +10,12 @@
 #include "SweepResult.h"
 #include "immix_commix/MemoryPools.h"
 
-// Sweeper implements concurrent sweeping by coordinating lazy sweeper on the
-// mutator thread with one or more concurrent sweepers on GC threads.
+// Sweeper implements concurrent sweeping by coordinating lazy sweepers on the
+// mutator threads with one or more concurrent sweepers on GC threads.
 //
 // After the mark is done the concurrent sweepers are started.
 // Each takes batch of SWEEP_BATCH_SIZE blocks using the `heap->sweep.cursor`.
-// If the mutator thread fails to allocate if will sweep a batch of
+// A mutator thread that fails to allocate will sweep a batch of
 // LAZY_SWEEP_MIN_BATCH blocks. This will speed up sweeping when allocation
 // outpaces sweeping.
 //
@@ -39,8 +39,8 @@
 // for allocation. Instead coalescing is done incrementally - until we reach a
 // batch that has not been swept. Coalescing progress is tracked by
 //`heap->sweep.coalesceDone` - coalescing was done up to this point.
-// Each sweeper has cursorDone (even the lazy sweeper) to track how far have we
-// swept.
+// Each GC thread tracks how far it has swept in cursorDone. Mutators that sweep
+// lazily share `heap->lazySweep.inFlight`: their count and lowest block.
 //
 // Coalescing is done incrementally - `Sweeper_LazyCoalesce` is called on the
 // 0-th  GC thread after each batch is swept.
@@ -280,12 +280,6 @@ uint32_t Sweeper_sweepSuperblock(LargeAllocator *allocator,
 #ifdef GC_ASSERTIONS
         lastBlock->debugFlag = dbg_not_free;
 #endif
-        if (ObjectMeta_IsFree(firstObject)) {
-            // the first object was free
-            // the end of first object becomes a placeholder
-            ObjectMeta_SetPlaceholder(
-                Bytemap_Get(allocator->bytemap, lastBlockStart));
-        }
         if (freeCount > 0) {
             // the last block is its own superblock
             if (lastBlock < batchLimit) {
@@ -351,6 +345,9 @@ void Sweeper_Sweep(Stats *stats, atomic_uint_fast32_t *cursorDone,
     // protect against sweep.cursor overflow
     uint32_t startIdx = sweepLimit;
     if (cursor < sweepLimit) {
+        // Published before the batch is taken: a GC thread may still hold the
+        // value of the previous sweep
+        *cursorDone = cursor;
         startIdx = (uint32_t)atomic_fetch_add(&heap.sweep.cursor, maxCount);
     }
 
@@ -425,8 +422,7 @@ void Sweeper_Sweep(Stats *stats, atomic_uint_fast32_t *cursorDone,
         if (BlockMeta_IsReserved(current) ||
             (reserveFirst != NULL && current >= reserveFirst &&
              current < reserveLimit)) {
-            // skip reserved block
-            assert(reserveFirst != NULL);
+            // skip reserved blocks, the emergency block is one too
             // size = 1, freeCount = 0
             if (BlockMeta_IsReserved(current) && lastFreeBlockStart != NULL) {
                 BlockMeta *freeLimit = current;
@@ -538,18 +534,30 @@ void Sweeper_Sweep(Stats *stats, atomic_uint_fast32_t *cursorDone,
     Stats_RecordEventBatches(stats, event_sweep_batch, start_ns, end_ns);
 }
 
+void Sweeper_LazySweep(Heap *heap) {
+    // Entered before the batch is taken, so it starts at or after the limit
+    BlockRange *inFlight = &heap->lazySweep.inFlight;
+    uint32_t cursor = (uint32_t)heap->sweep.cursor;
+    BlockRangeVal old = *inFlight;
+    BlockRangeVal entered;
+    do {
+        uint32_t count = BlockRange_First(old);
+        entered = BlockRange_Pack(count + 1,
+                                  count == 0 ? cursor : BlockRange_Limit(old));
+    } while (!atomic_compare_exchange_strong(inFlight, &old, entered));
+
+    // Not shared, inFlight holds back coalescing
+    atomic_uint_fast32_t cursorDone = 0;
+    Sweeper_Sweep(heap->stats, &cursorDone, LAZY_SWEEP_MIN_BATCH,
+                  currentMutatorThread);
+    atomic_fetch_sub(inFlight, BlockRange_Pack(1, 0));
+}
+
 uint_fast32_t Sweeper_minSweepCursor(Heap *heap) {
-    BlockRangeVal lastActivity = heap->lazySweep.lastActivity;
-    uint_fast32_t min;
-    if (BlockRange_First(lastActivity) == 1 ||
-        lastActivity != heap->lazySweep.lastActivityObserved) {
-        // the mutator thread is doing some lazy sweeping
-        min = heap->lazySweep.cursorDone;
-    } else {
-        // the mutator thread has not done any lazy sweeping since last time, it
-        // can be ignored
-        min = heap->sweep.limit;
-    }
+    uint_fast32_t min = heap->sweep.limit;
+    BlockRangeVal inFlight = heap->lazySweep.inFlight;
+    if (BlockRange_First(inFlight) > 0 && BlockRange_Limit(inFlight) < min)
+        min = BlockRange_Limit(inFlight);
 
     int gcThreadCount = heap->gcThreads.count;
     GCThread *gcThreads = (GCThread *)heap->gcThreads.all;
@@ -560,7 +568,6 @@ uint_fast32_t Sweeper_minSweepCursor(Heap *heap) {
             min = cursorDone;
         }
     }
-    heap->lazySweep.lastActivityObserved = lastActivity;
     return min;
 }
 
@@ -660,11 +667,9 @@ void Sweeper_ClearIsSwept(Heap *heap) {
     BlockMeta *current = (BlockMeta *)heap->blockMetaStart;
     BlockMeta *limit = (BlockMeta *)heap->blockMetaEnd;
     BlockMeta *reserveFirst = (BlockMeta *)blockAllocator.reservedSuperblock;
-    BlockMeta *reserveLimit = reserveFirst + SWEEP_RESERVE_BLOCKS;
-    if (reserveFirst == NULL)
-        return;
     while (current < limit) {
-        if (current < reserveFirst || current >= reserveLimit) {
+        if (reserveFirst == NULL || current < reserveFirst ||
+            current >= reserveFirst + SWEEP_RESERVE_BLOCKS) {
             current->debugFlag = dbg_must_sweep;
         }
         current++;

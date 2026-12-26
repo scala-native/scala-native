@@ -38,12 +38,11 @@ object ThreadInfo {
    *  @param nativeThread
    *    the thread to create an info from
    */
-  @annotation.nowarn // Thread.getId is deprecated since JDK 19
   private[management] def apply(nativeThread: NativeThread): ThreadInfo = {
     val thread = nativeThread.thread
 
     new Impl(
-      thread.getId(),
+      thread.threadId(),
       thread.getName(),
       thread.getState(),
       thread.isDaemon(),

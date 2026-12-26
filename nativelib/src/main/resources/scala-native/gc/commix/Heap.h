@@ -53,15 +53,11 @@ typedef struct {
         mutex_t growMutex;
     } sweep;
     struct {
-        // making cursorDone atomic so it keeps sequential consistency with the
-        // other atomics
-        atomic_uint_fast32_t cursorDone;
+        // _First = number of mutators sweeping a batch, _Limit = the first
+        // block any of them can be sweeping.
         // NB! This must be sequentially consistent with sweep.cursor.
-        // Otherwise coalescing can miss updates.
-        // _First = 1 if active, _Limit = last cursor observed
-        BlockRange lastActivity;
-        // _First = 1 if active, _Limit = last cursor observed
-        BlockRangeVal lastActivityObserved;
+        // Otherwise coalescing can miss a batch.
+        BlockRange inFlight;
     } lazySweep;
     struct {
         uint64_t lastEnd_ns;

@@ -151,6 +151,9 @@ class FilesJunctionTest {
       assertTrue(Files.exists(link, NOFOLLOW_LINKS))
       assertFalse(Files.notExists(link, NOFOLLOW_LINKS))
       assertThrows(classOf[NoSuchFileException], link.toRealPath())
+      assertEquals(link, link.toRealPath(NOFOLLOW_LINKS))
+      assertTrue(Files.isExecutable(link))
+      assertFalse(Files.isWritable(link))
       assertThrows(classOf[NotLinkException], Files.readSymbolicLink(link))
       assertThrows(
         classOf[FileAlreadyExistsException],

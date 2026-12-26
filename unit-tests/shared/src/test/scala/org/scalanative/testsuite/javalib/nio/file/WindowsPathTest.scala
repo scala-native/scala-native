@@ -81,6 +81,52 @@ class WindowsPathTest {
     assertEquals("file://[::1]/share/x", ipv6.toUri.toString)
   }
 
+  @Test def longPathPrefix(): Unit = {
+    def check(path: String, root: String, names: Int, expected: String) = {
+      val p = Paths.get(path)
+      assertEquals(expected, p.toString)
+      assertEquals(root, p.getRoot.toString)
+      assertEquals(names, p.getNameCount)
+      assertTrue(p.isAbsolute)
+      assertEquals(Paths.get(expected), p)
+      assertTrue(p.startsWith(Paths.get(root)))
+    }
+    val share = "\\\\srv\\share\\"
+    check("\\\\?\\UNC\\srv\\share\\dir", share, 1, share + "dir")
+    check("\\\\?\\UNC\\srv\\share", share, 0, share)
+    check("\\\\?\\C:\\dir", "C:\\", 1, "C:\\dir")
+    check("\\\\?\\c:\\", "c:\\", 0, "c:\\")
+
+    Seq("", "foo", "C:", "C:dir", "UNC", "UNC\\", "UNC\\srv", "unc\\srv\\share")
+      .foreach { rest =>
+        assertThrows(classOf[InvalidPathException], Paths.get("\\\\?\\" + rest))
+      }
+  }
+
+  @Test def toRealPathOfLongPathPrefix(): Unit = {
+    val windows = Paths.get(System.getenv("SystemRoot")).toRealPath()
+    val path = Paths.get("\\\\?\\" + windows)
+    assertEquals(windows.toString, path.toRealPath().toString)
+    assertEquals(
+      windows.toString,
+      path.toRealPath(LinkOption.NOFOLLOW_LINKS).toString
+    )
+  }
+
+  @Test def toRealPathOnShare(): Unit = {
+    val root = "\\\\localhost\\C$\\"
+    val dir = root + "Windows"
+    assumeTrue("administrative share", Files.isDirectory(Paths.get(dir)))
+    for {
+      (path, real) <- Seq(
+        root -> root,
+        dir -> dir,
+        "\\\\?\\UNC\\localhost\\C$\\Windows" -> dir
+      )
+      options <- Seq(Seq.empty, Seq(LinkOption.NOFOLLOW_LINKS))
+    } assertEquals(real, Paths.get(path).toRealPath(options: _*).toString)
+  }
+
   @Test def uriWithInvalidAuthority(): Unit = {
     def check(uri: String) = assertThrows(
       classOf[IllegalArgumentException],

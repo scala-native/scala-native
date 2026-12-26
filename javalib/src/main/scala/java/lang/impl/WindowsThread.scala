@@ -29,6 +29,9 @@ private[java] class WindowsThread(
   import WindowsThread._
 
   override def companion: NativeThread.Companion = WindowsThread
+
+  override protected def threadId: scala.Long = thread.threadId()
+
   override val stackSize: Int =
     NativeThread.calculateStackSize(
       userDefinedStackSize = userDefinedStackSize,
@@ -130,6 +133,18 @@ private[java] class WindowsThread(
       if (terminated) return
       SetThreadPriority(handle, priorityMapping(priority))
     }
+  }
+
+  override protected def setOSThreadName(
+      name: String,
+      isCurrent: Boolean
+  ): Unit = {
+    val chars = new scala.Array[Char](name.length() + 1)
+    name.getChars(0, name.length(), chars, 0)
+    nativeThreadName.set(
+      if (isCurrent) GetCurrentThread() else handle,
+      chars.at(0)
+    )
   }
 
   // java.lang.Thread priority to OS priority mapping
@@ -261,6 +276,11 @@ object WindowsThread extends NativeThread.Companion {
 
   def adoptCurrentThread(thread: Thread): WindowsThread =
     new WindowsThread(thread, 0L, isExternalThread = true)
+
+  @extern private object nativeThreadName {
+    @name("scalanative_setNativeThreadName")
+    def set(thread: Handle, name: Ptr[Char]): Unit = extern
+  }
 
   @alwaysinline
   override def yieldThread(): Unit = SwitchToThread()

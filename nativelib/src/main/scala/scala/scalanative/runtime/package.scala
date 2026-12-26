@@ -56,6 +56,7 @@ package object runtime {
     // A library must not replace the host's alternate signal stack or guards.
     OutOfMemory.preallocateFallback()
     Thread.currentThread()
+    NativeThread.isLibrary = true
     NativeThread.TLS.currentThreadInfo().isInitialized = true
   }
 

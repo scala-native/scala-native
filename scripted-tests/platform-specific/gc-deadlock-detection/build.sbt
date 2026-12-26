@@ -5,6 +5,7 @@ val osName = System
   .getProperty("os.name", "unknown")
   .toLowerCase(Locale.ROOT)
 val isWindows = osName.startsWith("windows")
+val isMac = osName.startsWith("mac")
 
 scalaVersion := {
   val scalaVersion = System.getProperty("scala.version")
@@ -39,6 +40,7 @@ def runScenario(binary: java.io.File, gc: scala.scalanative.build.GC)(
     scenario: String,
     timeoutSeconds: Int,
     expectNonZeroExit: Boolean = false,
+    expectedError: Option[String] = None,
     envVars: Map[String, String] = Map.empty
 ): Unit = {
   println(s"Running scenario: $scenario, GC=${gc}")
@@ -53,12 +55,16 @@ def runScenario(binary: java.io.File, gc: scala.scalanative.build.GC)(
   val allEnv = defaultEnv ++ envVars
   allEnv.foreach { case (k, v) => pb.environment().put(k, v) }
 
-  pb.inheritIO()
+  val errors = java.io.File.createTempFile("gc-deadlock", ".err")
+  pb.inheritIO().redirectError(errors)
   val proc = pb.start()
 
   val finished = proc.waitFor(timeoutSeconds, TimeUnit.SECONDS)
+  if (!finished) proc.destroyForcibly().waitFor()
+  val stderr = IO.read(errors)
+  errors.delete()
+  System.err.print(stderr)
   if (!finished) {
-    proc.destroyForcibly()
     throw new RuntimeException(
       s"FAIL: $scenario did not complete within $timeoutSeconds seconds"
     )
@@ -73,6 +79,10 @@ def runScenario(binary: java.io.File, gc: scala.scalanative.build.GC)(
     if (exitCode != 0) {
       throw new RuntimeException(s"FAIL: $scenario exited with code $exitCode")
     }
+  }
+
+  expectedError.filterNot(stderr.contains(_)).foreach { message =>
+    throw new RuntimeException(s"FAIL: $scenario did not report: $message")
   }
 
   println(s"$scenario PASSED")
@@ -102,39 +112,36 @@ testDeadlock := runScenario(
   gc = (Compile / nativeConfig).value.gc
 )("deadlock", timeoutSeconds = 20, expectNonZeroExit = true)
 
-/** Test: GC timeout detection with pause() syscall - POSIX only */
-lazy val testPause = taskKey[Unit]("Test pause() deadlock detection")
-testPause := {
-  if (isWindows)
-    System.err.println("Skipping pause test on Windows - pause() is POSIX-only")
-  else
-    runScenario(
-      binary = {
-        implicit val conv: xsbti.FileConverter = Keys.fileConverter.value
-        nativeExecutable((Compile / nativeLink).value)
-      },
-      gc = (Compile / nativeConfig).value.gc
-    )("pause", timeoutSeconds = 20, expectNonZeroExit = true)
-}
+/** Test: GC timeout detection when a thread waits forever in native code */
+lazy val testPause = taskKey[Unit]("Test infinite wait deadlock detection")
+testPause := runScenario(
+  binary = {
+    implicit val conv: xsbti.FileConverter = Keys.fileConverter.value
+    nativeExecutable((Compile / nativeLink).value)
+  },
+  gc = (Compile / nativeConfig).value.gc
+)(
+  "pause",
+  timeoutSeconds = 20,
+  expectNonZeroExit = true,
+  expectedError = Some("FATAL: Timeout after")
+)
 
-/** Test: GC detects zombie threads (threads that exited without cleanup) -
- *  POSIX only
- */
+/** Test: GC detects zombie threads (threads that exited without cleanup) */
 lazy val testZombie = taskKey[Unit]("Test zombie thread detection")
-testZombie := {
-  if (isWindows)
-    System.err.println(
-      "Skipping zombie test on Windows - uses POSIX pthread APIs"
-    )
-  else
-    runScenario(
-      binary = {
-        implicit val conv: xsbti.FileConverter = Keys.fileConverter.value
-        nativeExecutable((Compile / nativeLink).value)
-      },
-      gc = (Compile / nativeConfig).value.gc
-    )("zombie", timeoutSeconds = 20)
-}
+testZombie := runScenario(
+  binary = {
+    implicit val conv: xsbti.FileConverter = Keys.fileConverter.value
+    nativeExecutable((Compile / nativeLink).value)
+  },
+  gc = (Compile / nativeConfig).value.gc
+)(
+  "zombie",
+  timeoutSeconds = 20,
+  // pthread_exit runs the GC cleanup on macOS
+  expectedError =
+    if (isMac) None else Some("Reaping mutator of terminated thread")
+)
 
 /** Test: a forked child can still collect - POSIX only */
 lazy val testFork = taskKey[Unit]("Test GC in a child of fork()")

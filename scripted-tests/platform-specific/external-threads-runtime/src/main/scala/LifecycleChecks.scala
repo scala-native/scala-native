@@ -1,3 +1,4 @@
+import scala.scalanative.meta.LinktimeInfo
 import scala.scalanative.runtime.{Intrinsics, fromRawPtr, toRawPtr}
 import scala.scalanative.unsafe._
 
@@ -12,6 +13,23 @@ object ExternalLifecycleChecks {
     val value = new Array[Byte](65536)
     local.set(value)
     payload = new java.lang.ref.WeakReference(value)
+  }
+
+  /** A Scala thread, which never disposes exited host threads, sets the
+   *  priority of the calling one between the two callbacks.
+   */
+  @exported("external_test_set_priority_later")
+  def setPriorityLater(
+      await: CFuncPtr0[Long],
+      done: CFuncPtr0[Long]
+  ): Unit = if (LinktimeInfo.isMultithreadingEnabled) {
+    val target = Thread.currentThread()
+    new Thread(() => {
+      NativeBridge.blockingCall(await)
+      target.setPriority(Thread.MAX_PRIORITY)
+      done()
+      ()
+    }).start()
   }
 
   @exported("external_test_check_reclaimed")
