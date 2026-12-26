@@ -102,15 +102,22 @@ __lh_boundary_entry: /* rdi: arg 1, rsi : arg 2, (rdx: arg 3) */
   popq  %rbp
   ret
 
+/* Returns through its own frame, found by the frame pointer: a fragment resumed
+   on the heap leaves the stack pointer at its end. */
 _lh_resume_entry: /* rdi = cont_size, rsi = cont, rdx = arg */
 __lh_resume_entry:
-  movq  0 (%rsp), %rcx /* store lr */
-  movq  %rbp, %r8 /* and fp */
-  movq  %rsp, %rax /* store sp */
+  pushq %rbp
+  movq  %rsp, %rbp
+  leaq  1f (%rip), %rcx /* return address of the fragment */
+  movq  %rbp, %r8  /* and fp */
+  movq  %rsp, %rax
   subq  %rdi, %rsp /* move sp */
   movq  %rax, %rdi /* pass old sp as arg 1 */
-  addq  $8, %rdi   /* forget about lr in stack tail */
-  jmp   __continuation_resume_impl /* it will just return from here */
+  call  __continuation_resume_impl /* never returns */
+1:
+  movq  %rbp, %rsp
+  popq  %rbp
+  ret
 
 
 _lh_get_sp:
@@ -499,11 +506,19 @@ _lh_resume_returned:
     ret
 .seh_endproc
 #else
+    /* Returns through its own frame, found by the frame pointer: a fragment
+       resumed on the heap leaves the stack pointer at its end. */
+    stp   x29, x30, [sp, #-16]!
+    mov   x29, sp
     sub   sp, sp, x0
     add   x0, sp, x0
-    mov   x3, x30 /* copy lr */
+    adr   x3, 1f  /* return address of the fragment */
     mov   x4, x29 /* and fp */
-    bl    __continuation_resume_impl /* it will just return from here */
+    bl    __continuation_resume_impl /* never returns */
+1:
+    mov   sp, x29
+    ldp   x29, x30, [sp], #16
+    ret
 #endif
 
 .balign 4

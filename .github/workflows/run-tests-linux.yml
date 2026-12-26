@@ -115,6 +115,34 @@ jobs:
           SCALANATIVE_OPTIMIZE: true
         run: sbt "test-runtime-native ${{ matrix.scala }}"
 
+  # Scala code instrumented by ASan, GCs scan its fake stacks
+  runtime-asan:
+    name: Runtime AddressSanitizer
+    if: inputs.extended
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        gc: [immix, commix]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/linux-setup-env
+        with:
+          scala-version: "3"
+      - uses: ./.github/actions/restore-build-outputs
+        with:
+          scala-version: "3"
+      - name: Run tests
+        timeout-minutes: 90
+        env:
+          SCALANATIVE_MODE: debug
+          SCALANATIVE_GC: ${{ matrix.gc }}
+          ASAN_OPTIONS: detect_stack_use_after_return=1:detect_leaks=0:halt_on_error=1
+        # The sandbox links no multi-shot continuations: with them, methods whose
+        # stack memory escapes are not instrumented, startup code included
+        run: >-
+          sbt 'set Seq("sandbox3", "tests3").map(id => LocalProject(id) / nativeConfig ~= (_.withSanitizer(scala.scalanative.build.Sanitizer.AddressSanitizer))); sandbox3/run; tests3/test'
+
   llvm-versions:
     name: LLVM ${{ matrix.llvm }}
     if: inputs.extended

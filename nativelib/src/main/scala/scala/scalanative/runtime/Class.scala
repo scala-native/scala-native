@@ -523,7 +523,11 @@ private[runtime] object LinkedClasses {
   }
 
   // The class list section holds a pointer to the RTTI of every class and
-  // trait, the RTTI of a type is its java.lang.Class instance
+  // trait, the RTTI of a type is its java.lang.Class instance.
+  // Not instrumented by ASan, it reads the redzones between the globals of the
+  // section (see nir.Rt.LinkedClassesFind); neither inlined into instrumented
+  // callers nor copied under another name
+  @noinline @nospecialize
   private def find(className: String): Class[_] = {
     val ptrSize = _Class.PtrSize
     val section = StaticRoots.classListSection()

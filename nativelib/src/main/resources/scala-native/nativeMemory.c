@@ -10,6 +10,18 @@
 #include <dlfcn.h>
 #endif
 
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define SN_ASAN_ALLOCATOR
+#endif
+#elif defined(__SANITIZE_ADDRESS__)
+#define SN_ASAN_ALLOCATOR
+#endif
+
+#if defined(SN_ASAN_ALLOCATOR)
+#include <sanitizer/allocator_interface.h>
+#endif
+
 #if defined(__APPLE__)
 #include <malloc/malloc.h>
 #elif defined(__FreeBSD__)
@@ -72,6 +84,12 @@ static sn_mallctl_fn resolveJemallocMallctl(void) {
 #endif
 
 bool scalanative_native_heap_usage(int64_t *used, int64_t *committed) {
+#if defined(SN_ASAN_ALLOCATOR)
+    // ASan replaces malloc, and its mallinfo interceptors only return zeros
+    *used = (int64_t)__sanitizer_get_current_allocated_bytes();
+    *committed = (int64_t)__sanitizer_get_heap_size();
+    return true;
+#endif
 #if defined(__linux__) && defined(__GLIBC__)
     sn_mallctl_fn jemalloc_mallctl = resolveJemallocMallctl();
     if (jemalloc_mallctl != NULL) {

@@ -362,7 +362,8 @@ private[codegen] abstract class AbstractCodeGen(
   private def functionAttrs(
       attrs: nir.Attrs,
       retty: nir.Type,
-      isDecl: Boolean
+      isDecl: Boolean,
+      noAddressSanitize: Boolean = false
   ): ir.AttributeListId = {
     val fn = mutable.ArrayBuffer.empty[ir.Attribute]
     def add(kind: ir.AttributeKind): Unit = fn += ir.Attribute.Enum(kind)
@@ -381,6 +382,8 @@ private[codegen] abstract class AbstractCodeGen(
     // See Metadata.keepFramePointers
     if (meta.keepFramePointers && !isDecl)
       fn += ir.Attribute.Str("frame-pointer", "non-leaf")
+    if (meta.sanitizesAddress && !isDecl && !noAddressSanitize)
+      add(ir.AttributeKind.SanitizeAddress)
     moduleBuilder.attributes.list(
       fn = moduleBuilder.attributes.set(fn.toSeq: _*),
       ret = returnAttrs(retty)
@@ -971,7 +974,15 @@ private[codegen] abstract class AbstractCodeGen(
         mn,
         functionType(sig),
         ir.CallingConv.C,
-        functionAttrs(attrs, retty, isDecl),
+        functionAttrs(
+          attrs,
+          retty,
+          isDecl,
+          noAddressSanitize =
+            // Reads the class list section as raw words, its redzones included
+            name == nir.Rt.LinkedClassesFind ||
+              (meta.sanitizesRelocatedFrames && StackMemoryEscapes(insts))
+        ),
         // Only with landing pads, or the unwinder calls it in every frame
         defn match {
           case defn: nir.Defn.Define if defn.hasUnwind => os.personality

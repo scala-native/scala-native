@@ -34,6 +34,8 @@ typedef struct {
     // Unmanaged external thread in host code, its stack is not scanned
     atomic_bool inHost;
     RegistersBuffer registersBuffer;
+    // Captured at the safepoint. See shared/AsanFakeStack.h.
+    void *asanFakeStack;
     // immutable fields
     word_t **stackBottom;
     Allocator allocator;
