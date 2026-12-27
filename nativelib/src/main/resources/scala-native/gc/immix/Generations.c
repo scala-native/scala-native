@@ -8,6 +8,7 @@
 #include "Marker.h"
 #include "State.h"
 #include "shared/Log.h"
+#include "shared/Time.h"
 #include "immix_commix/Settings.h"
 
 // A minor collection that leaves less of the heap free than this makes the
@@ -34,6 +35,15 @@ static RememberedSet orphanRemembered = {};
 static double oldGrowth = 0.0;
 static uint64_t usedLinesAfterFull = 0;
 
+// Old garbage counts as used, so while the heap has room for young objects
+// nothing else would free it, and its memory would not go back to the OS. A
+// full collection is due once this much time passed since the last one, and
+// at least this many times what that one took, to cost about 1% at most.
+#define GENERATIONS_FULL_INTERVAL_NS 1000000000ULL
+#define GENERATIONS_FULL_INTERVAL_RATIO 100
+static uint64_t lastFullEndNs = 0;
+static uint64_t fullIntervalNs = GENERATIONS_FULL_INTERVAL_NS;
+
 static bool nextCollectionFull = false;
 // Set by GC_STICKY_ALWAYS_FULL, for testing the full collection path.
 static bool alwaysFull = false;
@@ -44,10 +54,18 @@ void Generations_Init(void) {
     if (!(oldGrowth > 1.0) || !isfinite(oldGrowth))
         oldGrowth = SCALANATIVE_GC_CONFIG_OLD_GENERATION_GROWTH;
     alwaysFull = getenv("GC_STICKY_ALWAYS_FULL") != NULL;
+    lastFullEndNs = Time_current_nanos();
+}
+
+// A heap no larger than this is not shrunk without System.gc().
+static bool Generations_fullIsDue(void) {
+    return heap.heapSize > EARLY_GROWTH_THRESHOLD &&
+           Time_current_nanos() - lastFullEndNs >= fullIntervalNs;
 }
 
 bool Generations_ShouldCollectFull(bool explicitCollection) {
-    return explicitCollection || nextCollectionFull || alwaysFull;
+    return explicitCollection || nextCollectionFull || alwaysFull ||
+           Generations_fullIsDue();
 }
 
 static void Generations_makeYoung(ObjectMeta *meta) {
@@ -172,8 +190,14 @@ void Generations_EndCollection(Heap *heap, bool full) {
     uint64_t freeLines = Heap_freeLines();
     uint64_t totalLines = (uint64_t)heap->blockCount * LINE_COUNT;
     uint64_t usedLines = totalLines - freeLines;
-    if (full)
+    if (full) {
         usedLinesAfterFull = usedLines;
+        lastFullEndNs = Time_current_nanos();
+        fullIntervalNs = (lastFullEndNs - heap->collectionRequestNs) *
+                         GENERATIONS_FULL_INTERVAL_RATIO;
+        if (fullIntervalNs < GENERATIONS_FULL_INTERVAL_NS)
+            fullIntervalNs = GENERATIONS_FULL_INTERVAL_NS;
+    }
     // Compared as doubles: the product can exceed any integer type.
     double oldLimit = (double)usedLinesAfterFull * oldGrowth;
     if (oldLimit < GENERATIONS_MIN_FULL_LINES)

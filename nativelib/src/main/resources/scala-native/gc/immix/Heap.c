@@ -311,6 +311,11 @@ static bool Heap_collect(Heap *heap, Stack *stack, size_t allocationSize,
     MutatorThread_switchState(currentMutatorThread,
                               GC_MutatorThreadState_Unmanaged);
 #endif
+    // The callers' values are in this frame and the registers buffer. Scan
+    // from here, not from the deeper frame that stopped the threads: that part
+    // of the stack is reused by the collector, and block addresses left there
+    // by Generations_PrepareFull would keep dead objects alive.
+    MutatorThread_enterUnmanaged(currentMutatorThread);
     uint64_t start_ns, mark_ns = 0, nullify_ns = 0, end_ns;
     Stats *stats = heap->stats;
     bool full = true;
@@ -648,8 +653,8 @@ void Heap_Recycle(Heap *heap, bool full) {
         }
     }
     BlockAllocator_SweepDone(&blockAllocator);
-    // After a minor collection old garbage counts as used, which only delays
-    // the release.
+    // After a minor collection old garbage counts as used: that delays the
+    // release until a full one, see Generations_ShouldCollectFull.
     uint32_t releasable =
         Heap_ReleasableBlocks(heap, (uint32_t)blockAllocator.freeBlockCount,
                               heap->explicitCollection);
