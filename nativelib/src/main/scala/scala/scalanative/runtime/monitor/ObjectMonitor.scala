@@ -865,6 +865,7 @@ private[monitor] class ObjectMonitor(obj: Object)
     @tailrec def iterate(toNotify: Int): Unit = dequeueWaiter() match {
       case null => ()
       case node =>
+        waiting -= 1
         val isVT = node.thread.isInstanceOf[VirtualThread]
         var forceTimedRecheck = false
         if (isVT) {
