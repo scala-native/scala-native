@@ -14,7 +14,19 @@ class AllocationFastPathTest extends CodeGenSpec {
   private def source(extra: String = "") = Map(
     "Main.scala" ->
       s"""|final class P(val x: Int, val y: Int)
+          |object OnceInit {
+          |  @noinline def use(p: P): P = p
+          |  var once = use(new P(1, 2))
+          |}
+          |object LoopInit {
+          |  var last: P = null
+          |  var i = 0
+          |  while (i < 9) { last = OnceInit.use(new P(i, i)); i += 1 }
+          |}
           |object Main {
+          |  @noinline def fail(i: Int): P =
+          |    if (i > 1) throw new IllegalArgumentException("i" + i)
+          |    else new P(i, i)
           |  @noinline def obj(i: Int): AnyRef = new P(i, i)
           |  @noinline def ints(n: Int): Array[Int] = new Array[Int](n)
           |  @noinline def refs(): Array[AnyRef] = new Array[AnyRef](4)
@@ -22,6 +34,7 @@ class AllocationFastPathTest extends CodeGenSpec {
           |  def main(args: Array[String]): Unit = {
           |    println(obj(1)); println(ints(args.length).length); println(refs().length)
           |    println(strs(args.length).length)
+          |    println(fail(args.length)); println(OnceInit.once); println(LoopInit.last)
           |    $extra
           |  }
           |}""".stripMargin
@@ -52,6 +65,19 @@ class AllocationFastPathTest extends CodeGenSpec {
           .map(p => new String(Files.readAllBytes(p), UTF_8))
           .mkString("\n")
     }
+
+  @Test def coldAllocationsCallTheGC(): Unit = {
+    val module = ir(_.withMultithreading(false))
+    def fastPaths(name: String) = {
+      val body = function(module, name)
+      assertTrue(s"$name: $body", body.contains("scalanative_GC_alloc_small"))
+      "@\"llvm.prefetch.p0\"".r.findAllIn(body).size
+    }
+    // Only the result, not the exception nor its message
+    assertEquals(1, fastPaths("Main$D4fail"))
+    assertEquals(0, fastPaths("OnceInit$RE"))
+    assertEquals(1, fastPaths("LoopInit$RE"))
+  }
 
   // Of the last `ir`, the layout the C runtime checks
   private var compileOptions: Seq[String] = Nil
@@ -155,7 +181,7 @@ class AllocationFastPathTest extends CodeGenSpec {
     _.withMode(Mode.debug)
   )
 
-  // The fast path grows binaries by 13-20%
+  // The fast path grows binaries
   @Test def releaseSizeCallsTheGC(): Unit =
     singleThreadedCallsOnly(_.withMode(Mode.releaseSize))
 

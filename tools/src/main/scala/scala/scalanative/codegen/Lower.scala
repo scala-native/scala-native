@@ -69,6 +69,7 @@ private[scalanative] object Lower {
     private val unwindHandler = new util.ScopedVar[Option[nir.Local]]
     private val currentDefnGraph = new util.ScopedVar[Graph]
     private val staticStackallocs = new util.ScopedVar[StaticStackallocs]
+    private val coldBlocks = new util.ScopedVar[AllocationFastPath.ColdBlocks]
     private implicit val currentDefn: util.ScopedVar[nir.Defn.Define] = new util.ScopedVar()
     private implicit val intrinsicMethods: util.ScopedVar[mutable.Map[nir.Local, IntrinsicCall]] = new util.ScopedVar()
     private val generateLocalVariables =
@@ -167,6 +168,9 @@ private[scalanative] object Lower {
       checkedIn(currentBlock) || (nullGuardedInMethod.contains(v) && guarded())
     }
 
+    private def inlinesAllocation: Boolean =
+      meta.inlinesAllocation && !coldBlocks.get.contains(currentBlock)
+
     private def currentDefnRetType = {
       val nir.Type.Function(_, ret) = currentDefn.get.ty
       ret
@@ -230,6 +234,7 @@ private[scalanative] object Lower {
           },
           currentDefnGraph := graph,
           staticStackallocs := StaticStackallocs(graph),
+          coldBlocks := new AllocationFastPath.ColdBlocks(defn, graph),
           intrinsicMethods := mutable.Map.empty
         ) {
           try super.onDefn(defn)
@@ -1869,7 +1874,7 @@ private[scalanative] object Lower {
             allocMethod,
             Seq(rtti(cls).const, nir.Val.Size(size.toInt))
           )
-          if (!meta.inlinesAllocation) buf.let(n, call, unwind)
+          if (!inlinesAllocation) buf.let(n, call, unwind)
           else
             AllocationFastPath.genAlloc(buf, fresh, n, cls.ty, nir.Val.Size(size), call, unwind)(
               genStoreHeader(buf, _, cls)
@@ -2419,7 +2424,7 @@ private[scalanative] object Lower {
       def heapAlloc(len: nir.Val) =
         nir.Op.Call(typedArrayHeapAllocSig, nir.Val.Global(typedArrayHeapAlloc, nir.Type.Ptr), Seq(module, len, arrayClass))
       init match {
-        case len if len.ty == nir.Type.Int && zone.isEmpty && meta.inlinesAllocation =>
+        case len if len.ty == nir.Type.Int && zone.isEmpty && inlinesAllocation =>
           val stride = MemoryLayout.sizeOf(nir.Type.Ptr)
           genInlineArrayalloc(buf, n, cls, nir.Rt.ObjectArray, stride, len)(buf.let(heapAlloc(len), unwind))
         case len if len.ty == nir.Type.Int =>
@@ -2459,7 +2464,7 @@ private[scalanative] object Lower {
         zone: Option[nir.Val]
     )(implicit srcPosition: nir.SourcePosition, scopeId: nir.ScopeId): Unit = {
       init match {
-        case len if len.ty == nir.Type.Int && zone.isEmpty && meta.inlinesAllocation =>
+        case len if len.ty == nir.Type.Int && zone.isEmpty && inlinesAllocation =>
           val arrayName = nir.Type.toArrayClass(ty)
           val ClassRef(cls) = arrayName: @unchecked
           genInlineArrayalloc(buf, n, cls, nir.Type.Ref(arrayName), MemoryLayout.sizeOf(ty), len) {

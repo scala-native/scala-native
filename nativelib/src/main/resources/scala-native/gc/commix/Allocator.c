@@ -21,6 +21,7 @@ void Allocator_Init(Allocator *allocator, BlockAllocator *blockAllocator,
     allocator->blockMetaStart = blockMetaStart;
     allocator->blockAllocator = blockAllocator;
     allocator->bytemap = bytemap;
+    allocator->objectMetaBase = Bytemap_addressBase(bytemap);
     allocator->heapStart = heapStart;
 
     LocalBlockList_Clear(&allocator->parkedBlocks);

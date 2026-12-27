@@ -1,11 +1,15 @@
+// scalafmt: { maxColumn = 120 }
 package scala.scalanative
 package codegen
 
-import scala.scalanative.build.{Discover, GC, Mode, NativeConfig}
-import scala.scalanative.linker.ReachabilityAnalysis
+import scala.collection.mutable
 
-/** Bump allocation of Immix and Commix generated inline. The mutator thread starts with its allocator, the bytemap has
- *  a byte for each 16 bytes of the heap. The build passes the layout to the GC, which checks it, see
+import scala.scalanative.build.{Discover, GC, Mode, NativeConfig}
+import scala.scalanative.linker.{ClassRef, ReachabilityAnalysis}
+import scala.scalanative.nir.ControlFlow.{Block, Graph}
+
+/** Bump allocation of Immix and Commix generated inline. The mutator thread starts with its allocator, the metadata of
+ *  an object is a byte at its address / 16 from a base. The build passes the layout to the GC, which checks it, see
  *  gc/immix_commix/AllocationFastPath.h.
  */
 private[scalanative] object AllocationFastPath {
@@ -29,11 +33,9 @@ private[scalanative] object AllocationFastPath {
   private val ExpectSig = nir.Type.Function(Seq(nir.Type.Bool, nir.Type.Bool), nir.Type.Bool)
 
   private final val AllocatorOffset = 0
-  private final val BytemapOffset = 0
+  private final val ObjectMetaBaseOffset = 0
   private final val CursorOffset = 8
   private final val LimitOffset = 16
-  private final val HeapStartOffset = 0
-  private final val BytemapDataOffset = 24
   private final val AlignmentShift = 4
   private final val Alignment = 1 << AlignmentShift
   private final val Allocated = 2
@@ -45,20 +47,18 @@ private[scalanative] object AllocationFastPath {
   /** What the generated code relies on, the GC checks each value */
   private val layout = Seq(
     "MUTATOR_THREAD_ALLOCATOR" -> AllocatorOffset,
-    "ALLOCATOR_BYTEMAP" -> BytemapOffset,
+    "ALLOCATOR_OBJECT_META_BASE" -> ObjectMetaBaseOffset,
     "ALLOCATOR_CURSOR" -> CursorOffset,
     "ALLOCATOR_LIMIT" -> LimitOffset,
-    "BYTEMAP_FIRST_ADDRESS" -> HeapStartOffset,
-    "BYTEMAP_DATA" -> BytemapDataOffset,
     "ALIGNMENT" -> Alignment,
     "OBJECT_ALLOCATED" -> Allocated,
     "MAX_SIZE" -> MaxSize
   )
 
   /** release-fast and release-full builds with Immix or Commix on 64-bit targets, unless the GC checks its allocations
-   *  (release-size keeps the call: the fast path grows binaries by 13-20%). Programs that suspend continuations with
-   *  multithreading keep the call: a resumed frame can run on another thread than the one it read the thread-local
-   *  from.
+   *  (release-size keeps the call: the fast path adds about 100 bytes to each allocation). Programs that suspend
+   *  continuations with multithreading keep the call: a resumed frame can run on another thread than the one it read
+   *  the thread-local from.
    */
   def isUsed(config: NativeConfig, analysis: ReachabilityAnalysis.Result): Boolean = {
     def threadLocalIsSafe =
@@ -99,6 +99,56 @@ private[scalanative] object AllocationFastPath {
 
   private val none = nir.Next.None
 
+  /** Blocks of a method where an allocation keeps the call, as speed does not pay for the size of the fast path:
+   *    - all paths from the block end with a throw, most allocate the exception and its message
+   *    - the block runs once: initialization of a module or a class, outside of loops
+   */
+  final class ColdBlocks(defn: nir.Defn.Define, graph: Graph)(implicit analysis: ReachabilityAnalysis.Result) {
+    def contains(block: Block): Boolean = neverReturns.contains(block) || (isInitializer && !isInLoop(block))
+
+    private def isUnwind(edge: nir.ControlFlow.Edge) = edge.next.isInstanceOf[nir.Next.Unwind]
+
+    // Computed for methods that allocate only
+    private lazy val neverReturns: collection.Set[Block] = {
+      val found = mutable.HashSet.empty[Block]
+      var todo = graph.all
+        .filter(_.insts.last match {
+          case _: nir.Inst.Throw | _: nir.Inst.Unreachable => true
+          case _                                           => false
+        })
+        .toList
+      found ++= todo
+      while (todo.nonEmpty) {
+        val block = todo.head
+        todo = todo.tail
+        block.inEdges.foreach { edge =>
+          val pred = edge.from
+          if (!isUnwind(edge) && !found(pred) && pred.outEdges.forall(e => isUnwind(e) || found(e.to))) {
+            found += pred
+            todo ::= pred
+          }
+        }
+      }
+      found
+    }
+
+    private lazy val isInitializer = defn.name match {
+      case nir.Global.Member(ClassRef(cls), sig) => sig.isClinit || (cls.isModule && sig.isCtor)
+      case _                                     => false
+    }
+
+    private def isInLoop(block: Block): Boolean = {
+      val visited = mutable.HashSet.empty[Block]
+      var todo = block.succ.toList
+      while (todo.nonEmpty && !visited(block)) {
+        val next = todo.head
+        todo = todo.tail
+        if (visited.add(next)) next.succ.foreach(todo ::= _)
+      }
+      visited(block)
+    }
+  }
+
   /** Binds `n` to `bytes` of zeroed memory from the allocator of the current mutator thread, as Allocator_Alloc, `init`
    *  writes the header. A size that does not fit or is large calls `slowPath`.
    */
@@ -115,11 +165,7 @@ private[scalanative] object AllocationFastPath {
       if (offset == 0) base else buf.elem(nir.Type.Byte, base, Seq(nir.Val.Long(offset)), none)
 
     def bump(size: nir.Val, small: nir.Val): Unit = {
-      val limitL, fastL, slowL, joinL = fresh()
-      def branchIfLikely(cond: nir.Val, thenL: nir.Local) = {
-        val likely = buf.call(ExpectSig, Expect, Seq(cond, nir.Val.True), none)
-        buf.branch(likely, nir.Next(thenL), nir.Next(slowL))
-      }
+      val fastL, slowL, joinL = fresh()
       val mutatorThread =
         if (meta.platform.isMultithreadingEnabled)
           buf.call(ThreadLocalAddressSig, ThreadLocalAddress, Seq(CurrentMutatorThread), none)
@@ -127,30 +173,24 @@ private[scalanative] object AllocationFastPath {
       val allocator = buf.load(nir.Type.Ptr, field(mutatorThread, AllocatorOffset), none)
       val cursorField = field(allocator, CursorOffset)
       /* The collector clears the allocator of a thread stopped at a safepoint poll, which LLVM sees as touching no
-       * memory: atomic loads keep it from reusing a cursor or limit read before the poll.
+       * memory: atomic loads keep it from reusing a cursor or limit read before the poll. They also keep it from
+       * loading both as a pair, which would overlap the store of the previous allocation and wait for it.
        */
       val start = buf.load(nir.Type.Ptr, cursorField, none, Some(nir.MemoryOrder.Monotonic))
-      val hasBlock = buf.comp(nir.Comp.Ine, nir.Type.Ptr, start, nir.Val.Null, none)
-      val fits = if (small == nir.Val.True) hasBlock else buf.bin(nir.Bin.And, nir.Type.Bool, small, hasBlock, none)
-      branchIfLikely(fits, limitL)
-
-      /* The limit is loaded after the branch, as in C: one load pair with the cursor would overlap the store of the
-       * previous allocation and wait for it instead of forwarding it.
-       */
-      buf.label(limitL)
-      val end = buf.elem(nir.Type.Byte, start, Seq(size), none)
       val limit = buf.load(nir.Type.Ptr, field(allocator, LimitOffset), none, Some(nir.MemoryOrder.Monotonic))
-      branchIfLikely(buf.comp(nir.Comp.Ule, nir.Type.Ptr, end, limit, none), fastL)
+      // Without a block both are null, no size fits
+      val end = buf.elem(nir.Type.Byte, start, Seq(size), none)
+      val inLimit = buf.comp(nir.Comp.Ule, nir.Type.Ptr, end, limit, none)
+      val fits = if (small == nir.Val.True) inLimit else buf.bin(nir.Bin.And, nir.Type.Bool, small, inLimit, none)
+      val likely = buf.call(ExpectSig, Expect, Seq(fits, nir.Val.True), none)
+      buf.branch(likely, nir.Next(fastL), nir.Next(slowL))
 
       buf.label(fastL)
       buf.store(nir.Type.Ptr, cursorField, end, none)
-      val bytemap = buf.load(nir.Type.Ptr, field(allocator, BytemapOffset), none)
-      val heapStart = buf.load(nir.Type.Ptr, field(bytemap, HeapStartOffset), none)
-      val startAddress = buf.conv(nir.Conv.Ptrtoint, nir.Type.Long, start, none)
-      val heapStartAddress = buf.conv(nir.Conv.Ptrtoint, nir.Type.Long, heapStart, none)
-      val offset = buf.bin(nir.Bin.Isub, nir.Type.Long, startAddress, heapStartAddress, none)
-      val index = buf.bin(nir.Bin.Lshr, nir.Type.Long, offset, nir.Val.Long(AlignmentShift), none)
-      val objectMeta = buf.elem(nir.Type.Byte, field(bytemap, BytemapDataOffset), Seq(index), none)
+      val objectMetaBase = buf.load(nir.Type.Ptr, field(allocator, ObjectMetaBaseOffset), none)
+      val address = buf.conv(nir.Conv.Ptrtoint, nir.Type.Long, start, none)
+      val index = buf.bin(nir.Bin.Lshr, nir.Type.Long, address, nir.Val.Long(AlignmentShift), none)
+      val objectMeta = buf.elem(nir.Type.Byte, objectMetaBase, Seq(index), none)
       buf.store(nir.Type.Byte, objectMeta, nir.Val.Byte(Allocated.toByte), none)
       // Prefetch for reading, high locality, data
       val ahead = field(start, PrefetchDistance)
