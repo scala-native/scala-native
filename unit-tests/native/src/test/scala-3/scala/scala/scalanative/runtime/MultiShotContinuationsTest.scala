@@ -91,7 +91,9 @@ class MultiShotContinuationsTest extends ContinuationsApiTest:
         isMultithreadingEnabled
     then
       val depth = 20000
-      assertEquals(-1, boundary[Int](resumeNested(depth)))
+      // Default thread stacks are smaller on some platforms, e.g. Android
+      val capture = 8L * 1024 * 1024
+      assertEquals(-1, onThread(capture)(boundary[Int](resumeNested(depth))))
       // Above the smallest stack pthreads accept. First on several threads at
       // once, then again on released blocks
       val stack = 256L * 1024
@@ -120,7 +122,11 @@ class MultiShotContinuationsTest extends ContinuationsApiTest:
     if !isWindows && isMultiShotContinuationsSupported &&
         isMultithreadingEnabled
     then
-      assertEquals(-1, boundary[Int](suspendToResumer(20000)))
+      val capture = 8L * 1024 * 1024
+      assertEquals(
+        -1,
+        onThread(capture)(boundary[Int](suspendToResumer(20000)))
+      )
       for _ <- 1 to 2 do
         val result = onThread(256L * 1024) {
           boundary[Int] { label ?=> escaping(label) }
