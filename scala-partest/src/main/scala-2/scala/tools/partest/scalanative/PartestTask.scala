@@ -173,12 +173,7 @@ case class PartestTask(taskDef: TaskDef, args: Array[String]) extends Task {
     val config = Defaults.config
       .withBaseDir(Defaults.workDir())
       .withClassPath(options.nativeClasspath ++ forkedClasspath)
-      .withCompilerConfig {
-        _.withLTO(options.lto)
-          .withMode(options.buildMode)
-          .withGC(options.gc)
-          .withOptimize(options.optimize)
-      }
+      .withCompilerConfig(options.compilerConfig)
 
     import scala.collection.mutable
     val analysis = new ReachabilityAnalysis.Result(

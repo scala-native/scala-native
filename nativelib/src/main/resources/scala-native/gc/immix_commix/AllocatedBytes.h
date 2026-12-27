@@ -33,14 +33,20 @@ static inline void Allocator_setCursor(Allocator *allocator, word_t *cursor) {
     allocator->spanStart = cursor;
 }
 
+// Starts the run [cursor, limit) of memory that is zero.
+static inline void Allocator_setZeroedRun(Allocator *allocator, word_t *cursor,
+                                          word_t *limit) {
+    Allocator_setCursor(allocator, cursor);
+    allocator->limit = limit;
+}
+
 // Starts the run [cursor, limit) and zeroes it, so the fast path does not have
 // to zero each object. Call after reading the hole's free-line header. A taken
 // run is unlinked from the free-line list and the next collection clears the
 // allocator, so nothing else writes to it.
 static inline void Allocator_setRun(Allocator *allocator, word_t *cursor,
                                     word_t *limit) {
-    Allocator_setCursor(allocator, cursor);
-    allocator->limit = limit;
+    Allocator_setZeroedRun(allocator, cursor, limit);
     memset(cursor, 0, (size_t)((uint8_t *)limit - (uint8_t *)cursor));
 }
 

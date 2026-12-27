@@ -65,7 +65,9 @@ void MemoryPools_endCollection(void) {
 static void committedBytes(PoolUsage *usage) {
     uint64_t smallBlocks = 0, largeBlocks = 0, freeBlocks = 0;
     BlockMeta *blocks = (BlockMeta *)heap.blockMetaStart;
-    uint32_t count = __atomic_load_n(&heap.blockCount, __ATOMIC_ACQUIRE);
+    uint32_t count = (uint32_t)((BlockMeta *)__atomic_load_n(&heap.blockMetaEnd,
+                                                             __ATOMIC_ACQUIRE) -
+                                blocks);
     for (uint32_t i = 0; i < count;) {
         BlockMeta *block = &blocks[i];
         uint8_t flags =
@@ -90,7 +92,7 @@ static void committedBytes(PoolUsage *usage) {
         case block_coalesce_me:
             freeBlocks++;
             break;
-        default: // reserved for the collector
+        default: // reserved for the collector, or released
             break;
         }
         i += size;

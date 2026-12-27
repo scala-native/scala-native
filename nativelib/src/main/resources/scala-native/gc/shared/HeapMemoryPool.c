@@ -14,10 +14,9 @@ const char *MemoryPools_name(int pool) {
 // The whole heap, as the GC reports it
 void MemoryPools_measure(PoolUsage *usage, bool lock) {
     (void)lock;
-    // Separate reads: the heap may grow in between
-    size_t total = scalanative_GC_get_total_heapsize();
-    size_t free = scalanative_GC_get_free_heapsize();
-    usage[0].used = free < total ? total - free : 0;
+    size_t total, free;
+    scalanative_GC_get_heap_usage(&total, &free);
+    usage[0].used = total - free;
     usage[0].committed = total;
 }
 
