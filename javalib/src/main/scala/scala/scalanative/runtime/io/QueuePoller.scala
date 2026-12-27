@@ -375,7 +375,7 @@ private[scalanative] class QueuePoller(openQueue: () => EventQueue)
       else {
         if (timed) LockSupport.parkNanos(this, remaining)
         else LockSupport.park(this)
-        loop((!interruptible && Thread.interrupted()) || interrupted)
+        loop((!interruptible && consumeInterrupt()) || interrupted)
       }
     }
 

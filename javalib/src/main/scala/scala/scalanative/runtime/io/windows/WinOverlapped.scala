@@ -172,7 +172,7 @@ object WinOverlapped {
     var interrupted = false
     while (!w.done) {
       LockSupport.park(this)
-      if (Thread.interrupted()) interrupted = true
+      if (consumeInterrupt()) interrupted = true
     }
 
     if (interrupted) w.thread.interrupt()

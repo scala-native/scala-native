@@ -1,5 +1,7 @@
 package scala.scalanative.runtime
 
+import java.nio.channels.ClosedByInterruptException
+import java.nio.channels.spi.AbstractInterruptibleChannel
 import java.util.concurrent._
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger, AtomicLong}
 
@@ -1047,5 +1049,54 @@ class IOPollerTest {
       assertFalse(result.get(Bound, TimeUnit.MILLISECONDS))
       assertTrue("interrupt status lost", interrupted.get())
     } finally release(r, w)
+  }
+
+  /** The interrupter wakes the thread before it closes the channel; the thread
+   *  must not clear its interrupt in between, or the channel stays open.
+   */
+  @Test def interruptAlwaysClosesTheChannelOfAParkedThread(): Unit = {
+    assumeTrue("only Windows parks platform threads", isWindows)
+    val poller = io.BuiltinIOPoller
+    val (a, b) = socketPair() // non-blocking on Windows
+
+    final class Channel extends AbstractInterruptibleChannel {
+      object closed extends IOPoller.Cancellation {
+        @volatile var isCancelled = false
+      }
+
+      protected def implCloseChannel(): Unit = {
+        closed.isCancelled = true
+        poller.wakeup(a)
+      }
+
+      def awaitRead(): Unit = {
+        begin()
+        try
+          while (!closed.isCancelled)
+            poller.parkOwned(a, Interest.Read, IOPoller.NoDeadline, closed)
+        finally end(false)
+      }
+    }
+
+    try
+      for (round <- 0 until 3000) {
+        val channel = new Channel
+        val thread = started(
+          new Thread(() =>
+            try channel.awaitRead()
+            catch { case _: ClosedByInterruptException => () }
+          )
+        )
+        while (!poller.hasWaiter(a, Interest.Read)) Thread.onSpinWait()
+        thread.interrupt()
+        thread.join(Bound)
+        val stuck = thread.isAlive()
+        channel.close()
+        assertFalse(s"round $round: still parked", stuck)
+      }
+    finally {
+      poller.release(a)
+      release(a, b)
+    }
   }
 }
