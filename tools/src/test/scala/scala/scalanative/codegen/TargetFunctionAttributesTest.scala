@@ -25,11 +25,14 @@ class TargetFunctionAttributesTest extends CodeGenSpec {
 
   @Test def parsesClangAttributes(): Unit = {
     val ll =
-      """|define void @f() #0 {
+      """|define internal void @included() #0 {
          |  ret void
          |}
-         |attributes #0 = { noinline "frame-pointer"="non-leaf" "target-cpu"="apple-m1" "target-features"="+aes,+neon" "tune-cpu"="apple-m5" }
-         |attributes #1 = { "target-cpu"="other" }""".stripMargin
+         |define void @scalanative_target_probe() local_unnamed_addr #1 {
+         |  ret void
+         |}
+         |attributes #0 = { "target-cpu"="other" }
+         |attributes #1 = { noinline "frame-pointer"="non-leaf" "target-cpu"="apple-m1" "target-features"="+aes,+neon" "tune-cpu"="apple-m5" }""".stripMargin
     assertEquals(
       Seq(
         "target-cpu" -> "apple-m1",
@@ -45,8 +48,10 @@ class TargetFunctionAttributesTest extends CodeGenSpec {
     val (attrs, ir) = emitted(LTO.thin)
     // clang sets at least target-cpu on every supported target
     assertTrue(attrs.exists(_._1 == "target-cpu"))
-    for ((k, v) <- attrs)
-      assertTrue(s"$k=$v", ir.contains(s""""$k"="$v""""))
+    val definitions = ir.linesIterator.filter(_.startsWith("define ")).toSeq
+    assertTrue(definitions.nonEmpty)
+    for (definition <- definitions; (k, v) <- attrs)
+      assertTrue(definition, definition.contains(s""""$k"="$v""""))
   }
 
   @Test def notEmittedWithoutLTO(): Unit = {
