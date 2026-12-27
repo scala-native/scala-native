@@ -44,7 +44,7 @@ abstract class EventQueue private[io] () extends AutoCloseable {
     finally lock.unlock()
   }
 
-  @volatile protected final var handles = new HandleTable(64)
+  protected final val handles = new HandleTable
 
   @volatile private var closed = false
   private var released = false // guarded by `lock`
@@ -231,7 +231,7 @@ abstract class EventQueue private[io] () extends AutoCloseable {
     checkArgs(interest, mode)
     locked {
       ensureOpen()
-      if (register) handles = handles.ensureCapacity(fd)
+      if (register) handles.add(fd)
       val table = handles
       val current = table.state(fd)
       if (register && current.isRegistered)

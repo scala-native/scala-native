@@ -64,16 +64,7 @@ private[io] class IocpQueue extends EventQueue {
     !p
   }
 
-  // Per handle, guarded by `lock`: the request in flight (0 if none) and the
-  // base socket it polls (`Waitable` for other objects).
-  private var requests = new Array[Long](64)
-  private var bases = new Array[Long](64)
-
-  // Per waitable object: its wait packet (0 if none yet), the context of the
-  // association in flight (0 if none) and the generation it was made for.
-  private var packets = new Array[Long](0)
-  private var waits = new Array[Long](0)
-  private var waitGenerations = new Array[Int](0)
+  private val targets = new FdTable[Target] // guarded by `lock`
   private var associations = 0 // made so far, makes contexts unique
 
   private var inFlight = 0 // requests whose completion has not been dequeued
@@ -91,23 +82,19 @@ private[io] class IocpQueue extends EventQueue {
       current: HandleState,
       next: HandleState
   ): Boolean = {
-    if (fd >= requests.length) {
-      val n = grownSize(requests.length, fd)
-      requests = Arrays.copyOf(requests, n)
-      bases = Arrays.copyOf(bases, n)
+    if (targets(fd) == null) targets(fd) = new Target
+    val target = targets(fd)
+    if (!current.isRegistered || target.base == 0L) {
+      cancelRequest(target)
+      cancelWait(target)
+      target.base = baseOf(fd)
     }
 
-    if (!current.isRegistered || bases(fd) == 0L) {
-      cancelRequest(fd)
-      cancelWait(fd)
-      bases(fd) = baseOf(fd)
-    }
-
-    if (bases(fd) == Waitable) {
-      if (next.isArmed) associate(fd, next.generation) else cancelWait(fd)
+    if (target.base == Waitable) {
+      if (next.isArmed) associate(fd, next.generation) else cancelWait(target)
     } else {
-      val pending = requests(fd) != 0L
-      cancelRequest(fd)
+      val pending = target.request != 0L
+      cancelRequest(target)
       if (next.isArmed)
         try submit(fd, next.generation, next.interest)
         catch {
@@ -189,10 +176,10 @@ private[io] class IocpQueue extends EventQueue {
   }
 
   private def closeWaitPackets(): Unit = locked {
-    for (fd <- 0 until packets.length) {
-      if (packets(fd) != 0L) {
-        WinIocp.cancelWaitPacket(packets(fd))
-        WinIocp.closeHandle(packets(fd))
+    targets.foreach { (_, target) =>
+      if (target.packet != 0L) {
+        WinIocp.cancelWaitPacket(target.packet)
+        WinIocp.closeHandle(target.packet)
       }
     }
   }
@@ -218,25 +205,24 @@ private[io] class IocpQueue extends EventQueue {
   }
 
   /** Under `lock`. */
-  private def cancelRequest(fd: Int): Unit = {
-    val op = requests(fd)
-    if (op != 0L) {
-      WinIocp.cancel(afd, ptr(op))
-      requests(fd) = 0L
+  private def cancelRequest(target: Target): Unit =
+    if (target.request != 0L) {
+      WinIocp.cancel(afd, ptr(target.request))
+      target.request = 0L
     }
-  }
 
   /** Under `lock`, with no request in flight for `fd`. */
   private def submit(fd: Int, generation: Int, interest: Interest): Unit = {
+    val target = targets(fd)
     val op = WinIocp.newOp(fd, generation)
     if (op == null) throw new OutOfMemoryError("AFD poll request")
-    val err = startPoll(op, bases(fd), afdEvents(interest))
+    val err = startPoll(op, target.base, afdEvents(interest))
     if (err != 0) {
       WinIocp.freeOp(op)
       throw winException("AFD poll", err)
     }
 
-    requests(fd) = addr(op)
+    target.request = addr(op)
     inFlight += 1
   }
 
@@ -248,7 +234,7 @@ private[io] class IocpQueue extends EventQueue {
 
   /** Handles a dequeued poll request: emits its event at `idx` if its arm is
    *  current, then disarms or re-polls. Frees the request, after dropping it
-   *  from `requests`: freed first, its address could be reused by a request
+   *  from its target: freed first, its address could be reused by a request
    *  made meanwhile, which the check would then clear.
    */
   private def completed(events: Events, idx: Int, op: CVoidPtr): Boolean = {
@@ -257,7 +243,8 @@ private[io] class IocpQueue extends EventQueue {
     val result = WinIocp.opEvents(op)
     locked {
       inFlight -= 1
-      if (fd < requests.length && requests(fd) == addr(op)) requests(fd) = 0L
+      val target = targets(fd)
+      if (target.request == addr(op)) target.request = 0L
       WinIocp.freeOp(op)
       val table = handles
       val state = table.state(fd)
@@ -278,12 +265,12 @@ private[io] class IocpQueue extends EventQueue {
   }
 
   /** Under `lock`. */
-  private def cancelWait(fd: Int): Unit =
-    if (fd < waits.length && waits(fd) != 0L) {
-      waits(fd) = 0L
-      if (WinIocp.cancelWaitPacket(packets(fd)) == 2) {
-        WinIocp.closeHandle(packets(fd))
-        packets(fd) = 0L
+  private def cancelWait(target: Target): Unit =
+    if (target.association != 0L) {
+      target.association = 0L
+      if (WinIocp.cancelWaitPacket(target.packet) == 2) {
+        WinIocp.closeHandle(target.packet)
+        target.packet = 0L
       }
     }
 
@@ -291,16 +278,10 @@ private[io] class IocpQueue extends EventQueue {
    *  association in flight, if any, which stays if this throws. Under `lock`.
    */
   private def associate(fd: Int, generation: Int): Unit = {
-    if (fd >= packets.length) {
-      val n = grownSize(Math.max(packets.length, 16), fd)
-      packets = Arrays.copyOf(packets, n)
-      waits = Arrays.copyOf(waits, n)
-      waitGenerations = Arrays.copyOf(waitGenerations, n)
-    }
-
     // A packet holds one association: replacing a live one takes a new packet.
-    val current = packets(fd)
-    val live = waits(fd) != 0L
+    val target = targets(fd)
+    val current = target.packet
+    val live = target.association != 0L
     val packet =
       if (current != 0L && !live) current
       else {
@@ -330,9 +311,9 @@ private[io] class IocpQueue extends EventQueue {
       WinIocp.closeHandle(current)
     }
 
-    packets(fd) = packet
-    waits(fd) = context
-    waitGenerations(fd) = generation
+    target.packet = packet
+    target.association = context
+    target.associationGeneration = generation
   }
 
   /** Handles a dequeued wait packet: emits a read event at `idx` if its
@@ -341,9 +322,10 @@ private[io] class IocpQueue extends EventQueue {
   private def signaled(events: Events, idx: Int, context: Long): Boolean =
     locked {
       val fd = (context >>> 32).toInt
-      fd < waits.length && waits(fd) == context && {
-        waits(fd) = 0L
-        val generation = waitGenerations(fd)
+      val target = targets(fd)
+      target.association == context && {
+        target.association = 0L
+        val generation = target.associationGeneration
         val table = handles
         val state = table.state(fd)
         state.isRegistered && state.inKernel &&
@@ -373,10 +355,11 @@ private[io] class IocpQueue extends EventQueue {
     var i = 0
     while (i < repollCount && written < events.capacity) {
       val fd = repolls(i)
+      val target = targets(fd)
       val state = handles.state(fd)
       val idle =
-        if (bases(fd) == Waitable) fd >= waits.length || waits(fd) == 0L
-        else requests(fd) == 0L
+        if (target.base == Waitable) target.association == 0L
+        else target.request == 0L
       val due = state.isRegistered && state.inKernel && state.isArmed && idle
       if (due && !repoll(fd, state) && fail(events, written, fd, state))
         written += 1
@@ -391,7 +374,7 @@ private[io] class IocpQueue extends EventQueue {
   /** Polls again under the same arm; false if that failed. Under `lock`. */
   private def repoll(fd: Int, state: HandleState): Boolean =
     try {
-      if (bases(fd) == Waitable) associate(fd, state.generation)
+      if (targets(fd).base == Waitable) associate(fd, state.generation)
       else submit(fd, state.generation, state.interest)
       true
     } catch { case _: IOException => false }
@@ -448,6 +431,17 @@ private[io] object IocpQueue {
   private final val WaitKey = 3L
   private final val Waitable = -1L
   private final val DrainNanos = 1000000000L
+
+  /** What a queue keeps per handle. */
+  private final class Target {
+    var base = 0L // the base socket to poll, or `Waitable` for other objects
+    var request = 0L // the poll request in flight, 0 if none
+
+    // Only for waitable objects.
+    var packet = 0L // the wait packet, 0 if none yet
+    var association = 0L // context of the association in flight, 0 if none
+    var associationGeneration = 0 // the arm it was made for
+  }
 
   private val waitables =
     ConcurrentHashMap.newKeySet[Integer]

@@ -1,7 +1,6 @@
 package scala.scalanative.runtime.io
 
 import java.io.IOException
-import java.util.Arrays
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.locks.{LockSupport, ReentrantLock}
 
@@ -45,7 +44,7 @@ private[scalanative] class QueuePoller(openQueue: () => EventQueue)
 
   // Written under `lock`; read without it by the lock-free paths, which fall
   // back to the lock when they miss an entry.
-  @volatile private var entries = new Array[Entry](256)
+  private val entries = new FdTable[Entry]
 
   private var nextArm = 0 // guarded by `lock`
   @volatile private var queue: EventQueue = _ // written under `lock`
@@ -422,9 +421,8 @@ private[scalanative] class QueuePoller(openQueue: () => EventQueue)
    */
   private def retire(q: EventQueue): Unit = {
     if (queue eq q) queue = null
-    for (fd <- 0 until entries.length) {
-      val e = entries(fd)
-      if (e != null && (e.q eq q)) {
+    entries.foreach { (fd, e) =>
+      if (e.q eq q) {
         entries(fd) = null
         retireWaiters(e)
       }
@@ -622,12 +620,9 @@ private[scalanative] class QueuePoller(openQueue: () => EventQueue)
       if (entry(fd) eq e) entries(fd) = null
     }
 
-  private def entry(fd: Int): Entry =
-    if (fd < entries.length) entries(fd) else null
+  private def entry(fd: Int): Entry = entries(fd)
 
   private def entryFor(q: EventQueue, fd: Int): Entry = {
-    if (fd >= entries.length)
-      entries = Arrays.copyOf(entries, grownSize(entries.length, fd))
     val existing = entries(fd)
     if (existing != null) existing
     else {

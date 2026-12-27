@@ -1,7 +1,5 @@
 package scala.scalanative.runtime.io
 
-import java.util.Arrays
-
 import scala.scalanative.runtime.IOPoller.Interest
 
 /** State of one handle packed in an `Int`: registered, in the kernel (or poll
@@ -54,49 +52,44 @@ private[io] object HandleState {
   val Unknown: HandleState = new HandleState(0)
 }
 
-/** Token and state per fd, guarded by the queue lock; grows by replacement. */
-private[io] final class HandleTable private (
-    tokens: Array[Long],
-    states: Array[Int],
-    generations: Array[Int] // last one handed out per fd
-) {
-  def this(capacity: Int) =
-    this(
-      new Array[Long](capacity),
-      new Array[Int](capacity),
-      new Array[Int](capacity)
-    )
+/** Token and state per fd, guarded by the queue lock. */
+private[io] final class HandleTable {
+  import HandleTable.Slot
 
-  def state(fd: Int): HandleState =
-    if (fd >= 0 && fd < states.length) new HandleState(states(fd))
-    else HandleState.Unknown
+  private val slots = new FdTable[Slot]
 
-  def token(fd: Int): Long = tokens(fd)
+  /** Makes room for `fd`; the methods below, except [[state]], need it. */
+  def add(fd: Int): Unit =
+    if (slots(fd) == null) slots(fd) = new Slot
 
-  def set(fd: Int, state: HandleState, token: Long): Unit = {
-    tokens(fd) = token
-    states(fd) = state.bits
+  def state(fd: Int): HandleState = {
+    val slot = slots(fd)
+    if (slot == null) HandleState.Unknown else new HandleState(slot.state)
   }
 
-  def update(fd: Int, state: HandleState): Unit = states(fd) = state.bits
+  def token(fd: Int): Long = slots(fd).token
+
+  def set(fd: Int, state: HandleState, token: Long): Unit = {
+    val slot = slots(fd)
+    slot.token = token
+    slot.state = state.bits
+  }
+
+  def update(fd: Int, state: HandleState): Unit = slots(fd).state = state.bits
 
   /** A generation `fd` has not used yet; a failed arm does not give it back.
    */
   def nextGeneration(fd: Int): Int = {
-    val g = generations(fd) + HandleState.GenerationStep
-    generations(fd) = g
-    g
+    val slot = slots(fd)
+    slot.generation += HandleState.GenerationStep
+    slot.generation
   }
+}
 
-  /** This table, or a copy large enough to hold `fd`. */
-  def ensureCapacity(fd: Int): HandleTable =
-    if (fd < states.length) this
-    else {
-      val n = grownSize(states.length, fd)
-      new HandleTable(
-        Arrays.copyOf(tokens, n),
-        Arrays.copyOf(states, n),
-        Arrays.copyOf(generations, n)
-      )
-    }
+private[io] object HandleTable {
+  private final class Slot {
+    var token = 0L
+    var state = 0 // the bits of a `HandleState`
+    var generation = 0 // last one handed out
+  }
 }
