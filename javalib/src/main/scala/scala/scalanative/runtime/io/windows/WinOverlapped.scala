@@ -1,11 +1,11 @@
-package scala.scalanative.runtime.io.windows
+package scala.scalanative.runtime.io
+package windows
 
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.LockSupport
 
-import scala.scalanative.runtime.io.{IOWait, ScratchBuffer}
 import scala.scalanative.unsafe._
 import scala.scalanative.windows.ErrorCodes._
 import scala.scalanative.windows.ProcessThreadsApi.GetCurrentProcessId

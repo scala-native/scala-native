@@ -1,9 +1,9 @@
-package scala.scalanative.runtime.io.windows
+package scala.scalanative.runtime.io
+package windows
 
 import java.util.concurrent.ConcurrentHashMap
 
 import scala.scalanative.runtime.IOPoller
-import scala.scalanative.runtime.io.{BuiltinIOPoller, ReadyCallback}
 
 /** Waits for a Windows waitable object (such as a process) on the built-in
  *  poller, so a virtual thread can park instead of blocking its carrier.

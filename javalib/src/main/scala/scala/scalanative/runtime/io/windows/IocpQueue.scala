@@ -1,11 +1,11 @@
-package scala.scalanative.runtime.io.windows
+package scala.scalanative.runtime.io
+package windows
 
 import java.io.IOException
 import java.util.Arrays
 import java.util.concurrent.ConcurrentHashMap
 
 import scala.scalanative.runtime.IOPoller.Interest
-import scala.scalanative.runtime.io.{EventQueue, HandleState, IOHelpers}
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 import scala.scalanative.windows.{ErrorHandlingApiOps, WinSocketApiExt}
@@ -31,7 +31,6 @@ import scala.scalanative.windows.{ErrorHandlingApiOps, WinSocketApiExt}
 private[io] final class IocpQueue extends EventQueue {
   import EventQueue._
   import IocpQueue._
-  import IOHelpers._
 
   def backend: Backend = Backend.Iocp
 
@@ -406,7 +405,6 @@ private[io] final class IocpQueue extends EventQueue {
 
 private[io] object IocpQueue {
   import EventQueue._
-  import IOHelpers._
 
   private final val AfdKey = 1L
   private final val WakeKey = 2L

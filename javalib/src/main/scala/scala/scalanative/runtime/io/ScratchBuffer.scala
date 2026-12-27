@@ -13,7 +13,7 @@ private[io] final class ScratchBuffer {
   def ensure(count: Int, elementSize: Int): Ptr[Byte] = {
     val needed = ScratchBuffer.wordsFor(count, elementSize)
     if (needed > words.length)
-      words = new Array[Long](IOHelpers.grownSize(words.length, needed))
+      words = new Array[Long](grownSize(words.length, needed))
     words.at(0).asInstanceOf[Ptr[Byte]]
   }
 }

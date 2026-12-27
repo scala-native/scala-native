@@ -1,4 +1,5 @@
-package scala.scalanative.runtime.io.unix
+package scala.scalanative.runtime.io
+package unix
 
 import scala.scalanative.posix.poll._
 import scala.scalanative.posix.time.timespec

@@ -1,4 +1,5 @@
-package scala.scalanative.runtime.io.unix
+package scala.scalanative.runtime.io
+package unix
 
 import java.util.Arrays
 
@@ -7,7 +8,6 @@ import scala.annotation.tailrec
 import scala.scalanative.posix.poll._
 import scala.scalanative.posix.pollOps._
 import scala.scalanative.runtime.IOPoller.Interest
-import scala.scalanative.runtime.io.{EventQueue, HandleState, IOHelpers}
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 
@@ -21,7 +21,6 @@ import scala.scalanative.unsigned._
 private[io] final class PollQueue extends EventQueue {
   import EventQueue._
   import FdOps._
-  import IOHelpers._
 
   def backend: Backend = Backend.Poll
 
@@ -173,7 +172,7 @@ private final class FdSet {
 
   def add(fd: Int): Unit = {
     if (fd >= positions.length) {
-      val grown = Array.fill(IOHelpers.grownSize(positions.length, fd))(-1)
+      val grown = Array.fill(grownSize(positions.length, fd))(-1)
       System.arraycopy(positions, 0, grown, 0, positions.length)
       positions = grown
     }

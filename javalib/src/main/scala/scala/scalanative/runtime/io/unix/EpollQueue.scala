@@ -1,4 +1,5 @@
-package scala.scalanative.runtime.io.unix
+package scala.scalanative.runtime.io
+package unix
 
 import scala.annotation.tailrec
 
@@ -6,7 +7,6 @@ import scala.scalanative.libc.errno.errno
 import scala.scalanative.linux.epoll._
 import scala.scalanative.posix.errno.{EEXIST, ENOENT}
 import scala.scalanative.runtime.IOPoller.Interest
-import scala.scalanative.runtime.io.{EventQueue, HandleState, IOHelpers}
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 
@@ -15,7 +15,6 @@ private[io] final class EpollQueue extends EventQueue {
   import EpollQueue._
   import EventQueue._
   import FdOps._
-  import IOHelpers._
 
   def backend: Backend = Backend.Epoll
 
@@ -111,7 +110,6 @@ private[io] final class EpollQueue extends EventQueue {
 
 private object EpollQueue {
   import EventQueue._
-  import IOHelpers._
 
   /** Out-parameters of `scalanative_epoll_event_get`: events and data (arm
    *  generation in the high half, fd in the low half).

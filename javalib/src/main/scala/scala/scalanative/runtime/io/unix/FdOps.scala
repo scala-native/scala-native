@@ -1,16 +1,15 @@
-package scala.scalanative.runtime.io.unix
+package scala.scalanative.runtime.io
+package unix
 
 import scala.scalanative.posix.poll._
 import scala.scalanative.posix.pollOps._
 import scala.scalanative.posix.{fcntl, unistd}
 import scala.scalanative.runtime.IOPoller.Interest
-import scala.scalanative.runtime.io.{EventQueue, IOHelpers}
 import scala.scalanative.unsafe._
 
 /** File descriptor and `poll(2)` helpers. */
 private[io] object FdOps {
   import EventQueue.{Error, HangUp, Readable, Writable}
-  import IOHelpers._
 
   def closeQuietly(fd: Int): Unit = if (fd >= 0) unistd.close(fd)
 

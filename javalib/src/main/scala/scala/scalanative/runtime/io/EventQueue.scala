@@ -29,7 +29,6 @@ import scala.scalanative.runtime.io.windows.IocpQueue
  */
 abstract class EventQueue private[io] () extends AutoCloseable {
   import EventQueue._
-  import IOHelpers._
 
   def backend: Backend
 

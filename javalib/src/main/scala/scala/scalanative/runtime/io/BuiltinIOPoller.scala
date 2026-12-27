@@ -37,7 +37,6 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
   import EventQueue.{EdgeTriggered, Error, HangUp, OneShot, Readable, Writable}
   import IOPoller.Interest
   import IOPoller.Interest.{Read, ReadWrite, Write}
-  import IOHelpers._
 
   /** A parked thread, or (with `callback`) an [[awaitAsync]] registration of
    *  `fd`, which no thread waits for. On Windows platform threads park here

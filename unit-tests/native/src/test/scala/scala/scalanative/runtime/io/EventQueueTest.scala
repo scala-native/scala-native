@@ -521,7 +521,6 @@ abstract class EventQueueSuite {
   }
 
   @Test def timeoutsRoundUpWithoutOverflow(): Unit = {
-    import IOHelpers.timeoutMillis
     assertEquals(-1, timeoutMillis(-1L))
     assertEquals(0, timeoutMillis(0L))
     assertEquals(1, timeoutMillis(1L))

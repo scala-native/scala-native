@@ -92,7 +92,7 @@ private[io] final class HandleTable private (
   def ensureCapacity(fd: Int): HandleTable =
     if (fd < states.length) this
     else {
-      val n = IOHelpers.grownSize(states.length, fd)
+      val n = grownSize(states.length, fd)
       new HandleTable(
         Arrays.copyOf(tokens, n),
         Arrays.copyOf(states, n),

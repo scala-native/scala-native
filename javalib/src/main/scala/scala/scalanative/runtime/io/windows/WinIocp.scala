@@ -1,4 +1,5 @@
-package scala.scalanative.runtime.io.windows
+package scala.scalanative.runtime.io
+package windows
 
 import scala.scalanative.unsafe._
 

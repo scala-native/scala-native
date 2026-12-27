@@ -1,4 +1,5 @@
-package scala.scalanative.runtime.io.unix
+package scala.scalanative.runtime.io
+package unix
 
 import java.lang.process.ProcessStartLock
 
@@ -6,7 +7,6 @@ import scala.scalanative.libc.errno.errno
 import scala.scalanative.meta.LinktimeInfo._
 import scala.scalanative.posix.errno.EINTR
 import scala.scalanative.posix.{fcntl, unistd}
-import scala.scalanative.runtime.io.IOHelpers
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 
@@ -15,7 +15,6 @@ import scala.scalanative.unsigned._
  */
 private[scalanative] final class Wakeup {
   import FdOps._
-  import IOHelpers._
 
   val (readFd, writeFd) =
     if (isLinux) {
