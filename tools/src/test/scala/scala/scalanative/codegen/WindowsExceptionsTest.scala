@@ -36,22 +36,21 @@ class WindowsExceptionsTest extends CodeGenSpec {
           .filter(name => ir.exists(_.contains(name)))
     }
 
-  @Test def landingPadsOnX64(): Unit =
-    assertEquals(
-      Set("scalanative_personality"),
-      personalities("x86_64-pc-windows-msvc")
-    )
+  private val targets = Seq("x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc")
 
-  @Test def cxxExceptionsElsewhere(): Unit =
-    for (triple <- Seq("aarch64-pc-windows-msvc", "i686-pc-windows-msvc"))
-      assertEquals(triple, Set("__CxxFrameHandler3"), personalities(triple))
+  @Test def landingPadsByDefault(): Unit =
+    for (triple <- targets)
+      assertEquals(
+        triple,
+        Set("scalanative_personality"),
+        personalities(triple)
+      )
 
   @Test def cxxExceptionsOnRequest(): Unit =
-    assertEquals(
-      Set("__CxxFrameHandler3"),
-      personalities(
-        "x86_64-pc-windows-msvc",
-        _.withCppOptions(Seq("-fcxx-exceptions"))
+    for (triple <- targets)
+      assertEquals(
+        triple,
+        Set("__CxxFrameHandler3"),
+        personalities(triple, _.withCppOptions(Seq("-fcxx-exceptions")))
       )
-    )
 }

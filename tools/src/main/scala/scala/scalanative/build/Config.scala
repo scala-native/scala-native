@@ -275,16 +275,21 @@ sealed trait Config {
     !disabled && enabled
   }
 
-  private[scalanative] lazy val usingCppExceptions: Boolean =
-    targetsWindows || requestsCppExceptions
-
-  /** Scala code on x86-64 MSVC targets uses landing pads and the personality of
-   *  the runtime. C++ exceptions are thrown only into host code, unless
-   *  `-fcxx-exceptions` selects them everywhere.
+  /** Whether the runtime handles exceptions on this target without C++. On
+   *  Windows only for 64-bit MSVC targets.
    */
+  private lazy val hasOwnExceptionHandling: Boolean =
+    !targetsWindows || {
+      (targetsX86_64 || targetsAarch64) &&
+      !targetsWindowsGnu && !targetsMsys && !targetsCygwin
+    }
+
+  private[scalanative] lazy val usingCppExceptions: Boolean =
+    requestsCppExceptions || !hasOwnExceptionHandling
+
+  /** Scala code uses landing pads and the personality of the runtime. */
   private[scalanative] lazy val usingWindowsLandingPads: Boolean =
-    targetsWindows && targetsX86_64 && !targetsWindowsGnu && !targetsMsys &&
-      !targetsCygwin && !requestsCppExceptions
+    targetsWindows && !usingCppExceptions
 }
 
 /** Factory to create [[#empty]] [[Config]] objects */

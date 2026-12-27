@@ -109,7 +109,7 @@ private[codegen] abstract class AbstractCodeGen(
       else if (meta.buildConfig.usingWindowsLandingPads)
         new WindowsLandingPadsCompat(this)
       else
-        new WindowsCompat(this)
+        new WindowsCxxCompat(this)
     else new UnixCompat(this)
   }
 

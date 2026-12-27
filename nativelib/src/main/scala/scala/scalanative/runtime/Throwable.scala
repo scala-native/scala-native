@@ -2,7 +2,6 @@ package scala.scalanative.runtime
 
 import java.nio.charset.{Charset, StandardCharsets}
 
-import scala.scalanative.meta.LinktimeInfo
 import scala.scalanative.unsafe._
 
 abstract class Throwable @noinline protected (
@@ -154,9 +153,6 @@ abstract class Throwable @noinline protected (
 }
 
 private object Throwable {
-  @resolvedAtLinktime
-  private def usingCxxExceptions: Boolean = LinktimeInfo.isWindows
-
   @extern private object exceptionWrapperFfi {
     @name("scalanative_Throwable_sizeOfExceptionWrapper")
     def sizeOfExceptionWrapper: Int = extern
