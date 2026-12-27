@@ -98,13 +98,18 @@ object IOPollerTest {
     catch { case e: ExecutionException => throw e.getCause() }
 
   /** Waits up to `Bound` until `t`'s waiter for `events` on `fd` is registered
-   *  with the built-in poller and `t` is parked, so a wakeup or event that
-   *  follows reaches it. (Registered first: before that, a waiting state may
-   *  just be contention on the poller's lock.)
+   *  with `poller` and `t` is parked, so a wakeup or event that follows reaches
+   *  it. (Registered first: before that, a waiting state may just be contention
+   *  on the poller's lock.)
    */
-  def awaitParked(t: Thread, fd: Int, events: Interest): Unit = {
+  def awaitParked(
+      t: Thread,
+      fd: Int,
+      events: Interest,
+      poller: io.QueuePoller = io.BuiltinIOPoller
+  ): Unit = {
     val deadline = deadlineIn(Bound)
-    def parked = io.BuiltinIOPoller.hasWaiter(fd, events) &&
+    def parked = poller.hasWaiter(fd, events) &&
       (t.getState() match {
         case Thread.State.WAITING | Thread.State.TIMED_WAITING => true
         case _                                                 => false
@@ -577,22 +582,25 @@ class IOPollerTest {
 
   @Test def closedQueueReleasesWaitersAndIsReplaced(): Unit = {
     val (r, w) = pipe()
+    val poller = new io.QueuePoller(() => io.EventQueue.open())
     try {
       setNonBlocking(r)
-      val poller = builtinPoller()
       val result = new CompletableFuture[java.lang.Boolean]()
       val vt = startVirtual {
         result.complete(poller.park(r, Interest.Read, IOPoller.NoDeadline))
       }
-      awaitParked(vt, r, Interest.Read)
-      val old = io.BuiltinIOPoller.currentQueue
-      old.close()
+      awaitParked(vt, r, Interest.Read, poller)
+      val old = poller.currentQueue
+      poller.close()
       // Released as a spurious wakeup: the caller retries.
       assertTrue(result.get(Bound, TimeUnit.MILLISECONDS))
       writeByte(w)
       assertTrue(inVirtual(poller.park(r, Interest.Read, deadlineIn(Bound))))
-      assertNotSame(old, io.BuiltinIOPoller.currentQueue)
-    } finally release(r, w)
+      assertNotSame(old, poller.currentQueue)
+    } finally {
+      poller.close()
+      release(r, w)
+    }
   }
 
   @Test def sameDirectionTwiceIsRejected(): Unit = {

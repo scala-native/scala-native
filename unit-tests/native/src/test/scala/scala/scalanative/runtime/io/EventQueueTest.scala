@@ -12,6 +12,7 @@ import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 import scala.scalanative.meta.LinktimeInfo
 import scala.scalanative.runtime.IOPoller.Interest.{Read, ReadWrite, Write}
 import scala.scalanative.runtime.io.windows.IocpQueue
+import scala.scalanative.unsafe.CVoidPtr
 
 import EventQueue._
 import IOTestUtils._
@@ -455,12 +456,25 @@ abstract class EventQueueSuite {
 
   private def failModify(): Unit = {
     assumeTrue(backend == Backend.Iocp)
-    val iocp = queue.asInstanceOf[IocpQueue]
+    @volatile var failing = 0 // the next requests to fail
+    queue.close()
+    queue = new IocpQueue {
+      override private[io] def startPoll(
+          op: CVoidPtr,
+          socket: Long,
+          events: Int
+      ): Int =
+        if (failing == 0) super.startPoll(op, socket, events)
+        else {
+          failing -= 1
+          31 // ERROR_GEN_FAILURE
+        }
+    }
     def modifyFailing(fd: Int, failures: Int): List[(Long, Int)] = {
       val got = worker(pollAll(-1L))
       assertTrue("worker never polled", eventually(Bound)(queue.isPolling))
       Thread.sleep(50)
-      iocp.failNextSubmits(failures)
+      failing = failures
       assertThrows(
         "modify",
         classOf[java.io.IOException],

@@ -4,69 +4,83 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 import org.junit.Assert._
 import org.junit.Assume._
-import org.junit.{BeforeClass, Test}
+import org.junit.{After, Before, Test}
 
 import scala.scalanative.runtime.IOPoller.Interest
+import scala.scalanative.runtime.io.EventQueue.Backend
 import scala.scalanative.runtime.io.IOTestUtils._
-import scala.scalanative.runtime.io.{BuiltinIOPoller, EventQueue}
+import scala.scalanative.runtime.io.{EventQueue, QueuePoller}
 
-/** Persistent, edge-triggered entries of the built-in poller: what
- *  [[IOPoller.parkOwned]] and [[IOPoller.release]] add over one-shot parks.
+/** What [[IOPoller.parkOwned]] and [[IOPoller.release]] do on one backend. With
+ *  an edge-triggered mode, an owned fd keeps a persistent registration;
+ *  otherwise every park registers it anew.
  */
-object IOPollerEdgeTest {
-  @BeforeClass def checkRuntime(): Unit = {
+abstract class IOPollerOwnedParkSuite {
+  import IOPollerTest._
+
+  def backend: Backend
+
+  /** Whether owned fds stay registered between parks. */
+  private def persistent: Boolean = backend.supportsEdgeTriggered
+
+  private var poller: QueuePoller = _
+
+  @Before def openPoller(): Unit = {
     IOPollerTest.checkRuntime()
     assumeTrue(
-      "no edge-triggered backend here",
-      EventQueue.availableBackends.headOption.exists(_.supportsEdgeTriggered)
+      s"$backend is not available here",
+      EventQueue.availableBackends.contains(backend)
     )
+    poller = new QueuePoller(() => EventQueue.open(backend))
   }
 
-  val NotCancelled: IOPoller.Cancellation = new IOPoller.Cancellation {
+  @After def closePoller(): Unit = if (poller != null) poller.close()
+
+  private val NotCancelled: IOPoller.Cancellation = new IOPoller.Cancellation {
     def isCancelled: Boolean = false
   }
 
-  def parkOwned(fd: Int, events: Interest, deadline: Long): Boolean =
-    BuiltinIOPoller.parkOwned(fd, events, deadline, NotCancelled)
+  private def parkOwned(fd: Int, events: Interest, deadline: Long): Boolean =
+    poller.parkOwned(fd, events, deadline, NotCancelled)
+
+  private def assertPersistent(fd: Int): Unit =
+    assertEquals("persistent", persistent, poller.isPersistent(fd))
 
   /** A non-blocking socket pair; `(owned, peer)`. */
-  def nonBlockingPair(): (Int, Int) = {
+  private def nonBlockingPair(): (Int, Int) = {
     val (a, b) = socketPair()
     setNonBlocking(a)
     setNonBlocking(b)
     (a, b)
   }
 
-  /** Makes `fd`'s entry persistent for both directions with nothing pending:
-   *  the write registration reports the fd writable, which the first owned
-   *  Write park consumes; the first Read park, with nothing to read, registers
-   *  that direction and times out.
+  /** Parks once for each direction, with nothing pending afterwards: a Write
+   *  park, which returns at once, and a Read park that times out. The fd is now
+   *  registered for both, if the backend keeps registrations.
    */
-  def makePersistent(fd: Int): Unit = {
-    assertTrue(parkOwned(fd, Interest.Write, IOPollerTest.deadlineIn(1000)))
-    assertFalse(parkOwned(fd, Interest.Read, IOPollerTest.deadlineIn(20)))
-    assertTrue(BuiltinIOPoller.isPersistent(fd))
+  private def parkBothDirections(fd: Int): Unit = {
+    assertTrue(parkOwned(fd, Interest.Write, deadlineIn(1000)))
+    assertFalse(parkOwned(fd, Interest.Read, deadlineIn(20)))
+    assertPersistent(fd)
   }
 
-  def awaitReadyFlag(fd: Int, events: Interest): Unit =
-    assertTrue(
-      s"ready flag $events on fd $fd",
-      eventually(IOPollerTest.Bound)(
-        (BuiltinIOPoller.readyFlags(fd) & events) == events
+  /** Waits until the poller recorded `events` for `fd`, which has no waiter;
+   *  only persistent registrations record any.
+   */
+  private def awaitReadyFlag(fd: Int, events: Interest): Unit =
+    if (persistent)
+      assertTrue(
+        s"ready flag $events on fd $fd",
+        eventually(Bound)((poller.readyFlags(fd) & events) == events)
       )
-    )
-}
-
-class IOPollerEdgeTest {
-  import IOPollerEdgeTest._
-  import IOPollerTest._
 
   @Test def ownedParksRegisterOnce(): Unit = {
+    assumeTrue("one-shot backend", persistent)
     val (a, b) = nonBlockingPair()
     try
       inVirtual {
-        makePersistent(a)
-        val arms = BuiltinIOPoller.armCount
+        parkBothDirections(a)
+        val arms = poller.armCount
         for (_ <- 0 until 50) {
           // Ready before the park (flag) or after it (wakeup): either way, no
           // register or modify call.
@@ -74,11 +88,11 @@ class IOPollerEdgeTest {
           assertTrue(parkOwned(a, Interest.Read, deadlineIn(Bound)))
           drain(a)
         }
-        assertEquals("arms per wait", arms, BuiltinIOPoller.armCount)
-        assertTrue(BuiltinIOPoller.isPersistent(a))
+        assertEquals("arms per wait", arms, poller.armCount)
+        assertPersistent(a)
       }
     finally {
-      BuiltinIOPoller.release(a)
+      poller.release(a)
       release(a, b)
     }
   }
@@ -92,20 +106,20 @@ class IOPollerEdgeTest {
       inVirtual {
         writeByte(b)
         assertTrue(parkOwned(a, Interest.Read, deadlineIn(Bound)))
-        assertTrue(BuiltinIOPoller.isPersistent(a))
+        assertPersistent(a)
         drain(a)
         writeByte(a) // the peer acknowledges: no write edge to record
         Thread.sleep(20)
         assertEquals(
           "write edges before a write park",
           0,
-          BuiltinIOPoller.readyFlags(a) & Interest.Write
+          poller.readyFlags(a) & Interest.Write
         )
         // Joining reports the readiness the fd has now.
         assertTrue(parkOwned(a, Interest.Write, deadlineIn(Bound)))
       }
     finally {
-      BuiltinIOPoller.release(a)
+      poller.release(a)
       release(a, b)
     }
   }
@@ -120,28 +134,29 @@ class IOPollerEdgeTest {
         assertEquals(1, readByte(a))
       }
     finally {
-      BuiltinIOPoller.release(a)
+      poller.release(a)
       release(a, b)
     }
   }
 
   @Test def edgeWithoutWaiterIsKeptForTheNextPark(): Unit = {
+    assumeTrue("one-shot backend", persistent)
     val (a, b) = nonBlockingPair()
     try
       inVirtual {
-        makePersistent(a)
+        parkBothDirections(a)
         writeByte(b)
         awaitReadyFlag(a, Interest.Read)
-        val arms = BuiltinIOPoller.armCount
+        val arms = poller.armCount
         assertTrue(parkOwned(a, Interest.Read, deadlineIn(Bound)))
-        assertEquals("flag consumed", 0, BuiltinIOPoller.readyFlags(a) & 1)
-        assertEquals(arms, BuiltinIOPoller.armCount)
+        assertEquals("flag consumed", 0, poller.readyFlags(a) & 1)
+        assertEquals(arms, poller.armCount)
         drain(a)
         // Nothing new: the next park waits for its deadline.
         assertFalse(parkOwned(a, Interest.Read, deadlineIn(50)))
       }
     finally {
-      BuiltinIOPoller.release(a)
+      poller.release(a)
       release(a, b)
     }
   }
@@ -165,13 +180,13 @@ class IOPollerEdgeTest {
         while (System.nanoTime() - end < 0) {
           drain(a)
           parkOwned(a, Interest.ReadWrite, deadlineIn(Bound))
-          if (BuiltinIOPoller.hasWaiter(a, Interest.Write))
+          if (poller.hasWaiter(a, Interest.Write))
             fail("stale writer")
         }
       }
     finally {
       stop.set(true)
-      BuiltinIOPoller.release(a)
+      poller.release(a)
       release(a, b)
     }
   }
@@ -180,47 +195,48 @@ class IOPollerEdgeTest {
     val (a, b) = nonBlockingPair()
     try
       inVirtual {
-        makePersistent(a)
-        shutdownBoth(b)
+        parkBothDirections(a)
+        // Not just shut down: macOS poll(2) then reports nothing for writing.
+        close(b)
         assertTrue(parkOwned(a, Interest.Read, deadlineIn(Bound)))
         assertTrue(parkOwned(a, Interest.Write, deadlineIn(Bound)))
       }
     finally {
-      BuiltinIOPoller.release(a)
-      release(a, b)
+      poller.release(a)
+      release(a)
     }
   }
 
   @Test def releaseWakesParkedOwnerAndDropsTheEntry(): Unit = {
     val (a, b) = nonBlockingPair()
     try {
-      inVirtual(makePersistent(a))
+      inVirtual(parkBothDirections(a))
       @volatile var result: Option[Boolean] = None
       val t = startVirtual {
         result = Some(parkOwned(a, Interest.Read, IOPoller.NoDeadline))
       }
-      IOPollerTest.awaitParked(t, a, Interest.Read)
-      BuiltinIOPoller.release(a)
+      awaitParked(t, a, Interest.Read, poller)
+      poller.release(a)
       t.join(Bound)
       assertEquals(Some(false), result)
-      assertFalse(BuiltinIOPoller.isPersistent(a))
+      assertFalse(poller.isPersistent(a))
     } finally release(a, b)
   }
 
   @Test def reusedFdDoesNotInheritReadiness(): Unit = {
     val (a, b) = nonBlockingPair()
     inVirtual {
-      makePersistent(a)
+      parkBothDirections(a)
       writeByte(b)
       awaitReadyFlag(a, Interest.Read)
     }
-    BuiltinIOPoller.release(a)
+    poller.release(a)
     close(a)
     close(b)
     val (c, d) = nonBlockingPair()
     try {
-      assertEquals("entry dropped", 0, BuiltinIOPoller.readyFlags(a))
-      assertFalse(BuiltinIOPoller.isPersistent(a))
+      assertEquals("entry dropped", 0, poller.readyFlags(a))
+      assertFalse(poller.isPersistent(a))
       // The lowest free numbers come back; check whichever end got `a`.
       val reused = if (c == a) c else d
       assumeTrue("fd number not reused", reused == a)
@@ -231,8 +247,8 @@ class IOPollerEdgeTest {
         )
       }
     } finally {
-      BuiltinIOPoller.release(c)
-      BuiltinIOPoller.release(d)
+      poller.release(c)
+      poller.release(d)
       release(c, d)
     }
   }
@@ -247,10 +263,10 @@ class IOPollerEdgeTest {
     val keep = dup(a) // the old file stays open: epoll keeps its registration
     val (c, d) = nonBlockingPair()
     try {
-      inVirtual(makePersistent(a))
+      inVirtual(parkBothDirections(a))
       replaceWithDevNull(a)
-      BuiltinIOPoller.release(a)
-      assertFalse(BuiltinIOPoller.isPersistent(a))
+      poller.release(a)
+      assertFalse(poller.isPersistent(a))
       dup2(c, a) // a new file behind the same number
       inVirtual {
         writeByte(b) // the old file becomes readable
@@ -262,8 +278,8 @@ class IOPollerEdgeTest {
         assertTrue(parkOwned(a, Interest.Read, deadlineIn(Bound)))
       }
     } finally {
-      BuiltinIOPoller.release(a)
-      BuiltinIOPoller.release(c)
+      poller.release(a)
+      poller.release(c)
       release(a, b)
       release(keep, c)
       close(d)
@@ -274,15 +290,15 @@ class IOPollerEdgeTest {
     val (a, b) = nonBlockingPair()
     try
       inVirtual {
-        makePersistent(a)
+        parkBothDirections(a)
         writeByte(b)
         // Consumes the edge but leaves the byte unread.
         assertTrue(parkOwned(a, Interest.Read, deadlineIn(Bound)))
         // A raw caller has not seen EAGAIN: it must not wait for a new edge.
-        assertTrue(BuiltinIOPoller.park(a, Interest.Read, deadlineIn(Bound)))
+        assertTrue(poller.park(a, Interest.Read, deadlineIn(Bound)))
       }
     finally {
-      BuiltinIOPoller.release(a)
+      poller.release(a)
       release(a, b)
     }
   }
@@ -290,49 +306,57 @@ class IOPollerEdgeTest {
   @Test def closedQueueDropsPersistentEntries(): Unit = {
     val (a, b) = nonBlockingPair()
     try {
-      inVirtual(makePersistent(a))
-      val old = BuiltinIOPoller.currentQueue
-      old.close()
+      inVirtual(parkBothDirections(a))
+      val old = poller.currentQueue
+      poller.close()
       assertTrue(
         "entry retired",
-        eventually(Bound)(!BuiltinIOPoller.isPersistent(a))
+        eventually(Bound)(!poller.isPersistent(a))
       )
       inVirtual {
         writeByte(b)
         assertTrue(parkOwned(a, Interest.Read, deadlineIn(Bound)))
-        assertTrue(BuiltinIOPoller.isPersistent(a))
+        assertPersistent(a)
       }
-      assertNotSame(old, BuiltinIOPoller.currentQueue)
+      assertNotSame(old, poller.currentQueue)
     } finally {
-      BuiltinIOPoller.release(a)
+      poller.release(a)
       release(a, b)
     }
   }
 
-  @Test def pollBackendKeepsOneShotEntries(): Unit = {
+  @Test def oneShotBackendRegistersPerPark(): Unit = {
+    assumeFalse("edge-triggered backend", persistent)
     val (a, b) = nonBlockingPair()
-    BuiltinIOPoller.backendForTests = EventQueue.Backend.Poll
-    try {
-      val q = BuiltinIOPoller.currentQueue
-      if (q != null) q.close()
+    try
       inVirtual {
-        val arms = BuiltinIOPoller.armCount
+        val arms = poller.armCount
         writeByte(b)
         assertTrue(parkOwned(a, Interest.Read, deadlineIn(Bound)))
-        assertFalse(BuiltinIOPoller.isPersistent(a))
-        assertEquals(arms + 1, BuiltinIOPoller.armCount)
+        assertEquals(arms + 1, poller.armCount)
         drain(a)
         assertFalse(parkOwned(a, Interest.Read, deadlineIn(50)))
+        assertEquals(arms + 2, poller.armCount)
       }
-      assertEquals(
-        EventQueue.Backend.Poll,
-        BuiltinIOPoller.currentQueue.backend
-      )
-    } finally {
-      BuiltinIOPoller.backendForTests = null
-      BuiltinIOPoller.currentQueue.close()
-      BuiltinIOPoller.release(a)
+    finally {
+      poller.release(a)
       release(a, b)
     }
   }
+}
+
+class IOPollerOwnedParkEpollTest extends IOPollerOwnedParkSuite {
+  def backend: Backend = Backend.Epoll
+}
+
+class IOPollerOwnedParkKqueueTest extends IOPollerOwnedParkSuite {
+  def backend: Backend = Backend.Kqueue
+}
+
+class IOPollerOwnedParkPollTest extends IOPollerOwnedParkSuite {
+  def backend: Backend = Backend.Poll
+}
+
+class IOPollerOwnedParkIocpTest extends IOPollerOwnedParkSuite {
+  def backend: Backend = Backend.Iocp
 }

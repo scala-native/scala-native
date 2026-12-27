@@ -28,7 +28,7 @@ import scala.scalanative.windows.{ErrorHandlingApiOps, WinSocketApiExt}
  *  and each wait clears before taking packets, so it is set while this queue
  *  may have something to report; waits on other objects do not set it.
  */
-private[io] final class IocpQueue extends EventQueue {
+private[io] class IocpQueue extends EventQueue {
   import EventQueue._
   import IocpQueue._
 
@@ -81,10 +81,6 @@ private[io] final class IocpQueue extends EventQueue {
   // Level-triggered handles to poll again when the next wait starts.
   private var repolls = new Array[Int](16)
   private var repollCount = 0
-
-  /** How many of the next poll requests fail; for tests, set under `lock`. */
-  private var failingSubmits = 0
-  private[io] def failNextSubmits(n: Int): Unit = locked { failingSubmits = n }
 
   private[io] def internalHandles: List[Int] = Nil
 
@@ -232,14 +228,9 @@ private[io] final class IocpQueue extends EventQueue {
 
   /** Under `lock`, with no request in flight for `fd`. */
   private def submit(fd: Int, generation: Int, interest: Interest): Unit = {
-    if (failingSubmits > 0) {
-      failingSubmits -= 1
-      throw new IOException("AFD poll failed for a test")
-    }
-
     val op = WinIocp.newOp(fd, generation)
     if (op == null) throw new OutOfMemoryError("AFD poll request")
-    val err = WinIocp.poll(afd, op, bases(fd), afdEvents(interest), ready)
+    val err = startPoll(op, bases(fd), afdEvents(interest))
     if (err != 0) {
       WinIocp.freeOp(op)
       throw winException("AFD poll", err)
@@ -248,6 +239,12 @@ private[io] final class IocpQueue extends EventQueue {
     requests(fd) = addr(op)
     inFlight += 1
   }
+
+  /** Hands poll request `op` to the kernel; returns 0 or a Win32 error code.
+   *  Under `lock`.
+   */
+  private[io] def startPoll(op: CVoidPtr, socket: Long, events: Int): Int =
+    WinIocp.poll(afd, op, socket, events, ready)
 
   /** Handles a dequeued poll request: emits its event at `idx` if its arm is
    *  current, then disarms or re-polls. Frees the request, after dropping it
