@@ -1,3 +1,5 @@
+import java.lang.management.ManagementFactory
+
 object Main {
   private final val KiB = 1024
 
@@ -22,6 +24,14 @@ object Main {
     thread.join()
   }
 
+  private def collections(): Long = {
+    var count = 0L
+    ManagementFactory
+      .getGarbageCollectorMXBeans()
+      .forEach(bean => count += bean.getCollectionCount())
+    count
+  }
+
   def main(args: Array[String]): Unit = {
     val kept = new Array[Array[Byte]](100)
     onNewThread {
@@ -33,22 +43,25 @@ object Main {
         i += 1
       }
     }
-    // Commix sweeps after System.gc() returns, the second one waits for it
+    // A collection is counted when its concurrent sweep ends. During a sweep an
+    // array could also get a gap that is just being put together.
+    val swept = collections() + 1
     System.gc()
-    System.gc()
+    while (collections() < swept) Thread.sleep(1)
 
     val gaps = kept.count(_ != null) - 1
+    assert(gaps >= 50, s"heap not filled, $gaps gaps")
+    // Not all, some gaps may be shorter where the heap grew
+    val count = gaps * 3 / 4
+    val before = collections()
     @volatile var allocated = 0
     onNewThread {
       // 79 blocks: more than the 64 a gap was split into
-      allocated = fill(2500 * KiB, 200).count(_ != null)
+      allocated = fill(2500 * KiB, count).count(_ != null)
     }
-    println(s"$allocated large arrays, $gaps gaps")
-    assert(gaps >= 50, s"heap not filled, $gaps gaps")
-    // Some gaps may not form where the heap grew
-    assert(
-      allocated >= gaps * 9 / 10,
-      s"only $allocated large arrays in $gaps gaps"
-    )
+    val collected = collections() - before
+    println(s"$allocated of $count large arrays, $collected collections")
+    assert(allocated == count, "gaps not used")
+    assert(collected == 0, "gaps found only while sweeping")
   }
 }
