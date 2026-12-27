@@ -229,7 +229,9 @@ private[java] final class VirtualThread(
     task match
       case null => ()
       case task =>
-        if (!task.isDone()) task.cancel()
+        // A scheduler that fails here must not fail `notify`. The timer has no effect any more.
+        try if (!task.isDone()) task.cancel()
+        catch { case _: Throwable => () }
 
   private def deferTimeout(delay: scala.Long, unit: TimeUnit, resumeGeneration: Long)(onTimeout: => Unit): Unit =
     timeoutLock.synchronized {

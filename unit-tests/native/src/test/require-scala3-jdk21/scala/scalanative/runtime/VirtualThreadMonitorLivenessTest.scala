@@ -657,6 +657,44 @@ class VirtualThreadMonitorLivenessTest {
     } finally scheduler.shutdown()
   }
 
+  /** `notifyAll` cancels the timers of the threads it moves. A scheduler which
+   *  fails there must not keep it from the remaining threads.
+   */
+  @Test def failedCancelDoesNotStopNotifyAll(): Unit = {
+    AssumesHelper.assumeSupportsVirtualThreads()
+
+    val lock = new Object
+    val failures = new AtomicInteger(0)
+    val scheduler = new SingleCarrierScheduler {
+      override def schedule(
+          task: Runnable,
+          delay: Long,
+          unit: TimeUnit
+      ): VirtualThreadScheduler.Cancellable =
+        new VirtualThreadScheduler.Cancellable {
+          def isDone(): Boolean = false
+          def cancel(): Boolean = {
+            failures.incrementAndGet()
+            throw new IllegalStateException("injected")
+          }
+        }
+    }
+
+    try {
+      val waiters = List.fill(3) {
+        scheduler.newThread(() => lock.synchronized { lock.wait(LongMillis) })
+      }
+      waiters.foreach { waiter =>
+        waiter.start()
+        awaitState(waiter, Thread.State.TIMED_WAITING)
+      }
+      scheduler.awaitUnmounted()
+      lock.synchronized { lock.notifyAll() }
+      waiters.foreach(join)
+      assertEquals(waiters.size, failures.get())
+    } finally scheduler.shutdown()
+  }
+
   @Test def failedCaptureRestoresRunningState(): Unit = {
     AssumesHelper.assumeSupportsVirtualThreads()
     Assume.assumeTrue(isMultiShotContinuationsSupported)
