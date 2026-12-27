@@ -177,7 +177,7 @@ class VirtualThreadMonitorLivenessTest {
         try {
           target.set(NativeThread.currentNativeThread.thread)
           lock.synchronized {
-            try lock.wait(500)
+            try lock.wait(3000)
             catch {
               case ex: IllegalStateException if ex.getMessage() == "injected" =>
                 armed = false
@@ -222,10 +222,13 @@ class VirtualThreadMonitorLivenessTest {
     val third = newest.newThread(() => lock.synchronized {})
 
     // The wake of `first` was rejected and `second` is nominated. Now `first`
-    // runs, enters and leaves the monitor, before `second` is rejected too.
+    // runs, enters and leaves the monitor, before `second` is rejected too. The
+    // monitor swallows what is thrown here.
+    val firstLeft = new AtomicBoolean(false)
     middle.onFirstRejection = () => {
       oldest.reject = false
       join(first)
+      firstLeft.set(true)
     }
 
     try {
@@ -241,6 +244,7 @@ class VirtualThreadMonitorLivenessTest {
         middle.reject = true
       }
       join(third)
+      assertTrue(firstLeft.get())
       middle.reject = false
       join(second)
     } finally {
@@ -616,6 +620,7 @@ class VirtualThreadMonitorLivenessTest {
 
     val lock = new Object
     val parks = new AtomicInteger(0)
+    val leave = new AtomicBoolean(false)
     val scheduler = new SingleCarrierScheduler {
       override def execute(task: Runnable): Unit = {
         // As a contended java.util.concurrent lock does
@@ -627,7 +632,6 @@ class VirtualThreadMonitorLivenessTest {
 
     def check(newOwner: Runnable => Thread): Unit = {
       val owned = new CountDownLatch(1)
-      val leave = new AtomicBoolean(false)
       val owner = newOwner { () =>
         lock.synchronized {
           inflate(lock)
@@ -649,12 +653,16 @@ class VirtualThreadMonitorLivenessTest {
       join(entrant)
       assertEquals(1, parks.get())
       join(owner)
+      leave.set(false)
     }
 
     try {
       check(platformThread(_))
       check(Thread.ofVirtual().unstarted(_))
-    } finally scheduler.shutdown()
+    } finally {
+      leave.set(true) // the owner spins on a carrier other tests need
+      scheduler.shutdown()
+    }
   }
 
   /** A pinned thread keeps its carrier while it waits. Notified, it has to look

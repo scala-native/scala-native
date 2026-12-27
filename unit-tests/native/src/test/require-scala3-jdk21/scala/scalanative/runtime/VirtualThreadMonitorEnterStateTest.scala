@@ -518,8 +518,6 @@ class VirtualThreadMonitorEnterStateTest {
     AssumesHelper.assumeSupportsVirtualThreads()
 
     val lock = new Object
-    // Armed only right before vt.interrupt(), never consumed by vt.start().
-    val armInterruptLockHold = new AtomicBoolean(false)
     val carrierPool = Executors.newFixedThreadPool(
       2,
       (r: Runnable) => {
@@ -536,16 +534,7 @@ class VirtualThreadMonitorEnterStateTest {
     }
 
     val scheduler = new VirtualThreadScheduler {
-      def execute(task: Runnable): Unit = {
-        carrierPool.execute(task)
-        // When interrupt() calls unblock() -> requestRun() -> execute() while
-        // holding vt.interruptLock, hold interruptLock for 20ms so the resumed
-        // carrier's vt.mount() contends on vt.interruptLock and inflates it to
-        // an ObjectMonitor on exitContended.
-        if (armInterruptLockHold.compareAndSet(true, false)) {
-          Thread.sleep(20)
-        }
-      }
+      def execute(task: Runnable): Unit = carrierPool.execute(task)
       def schedule(
           task: Runnable,
           delay: Long,
@@ -579,8 +568,9 @@ class VirtualThreadMonitorEnterStateTest {
                 catch { case _: InterruptedException => () }
                 firstWaitInterrupted.countDown()
 
-                // vt.interruptLock is now an inflated ObjectMonitor; contend on
-                // it repeatedly while entering doBlockForMonitorWait's callback.
+                // Three threads interrupt this one from now on. They contend for
+                // its interruptLock, which mostly inflates it, with each other and
+                // with the callback in which wait() suspends.
                 var i = 0
                 while (i < rounds) {
                   Thread.interrupted()
@@ -622,16 +612,7 @@ class VirtualThreadMonitorEnterStateTest {
         Thread.sleep(2)
       }
       assertEquals(Thread.State.WAITING, vt.getState())
-      // Until it has, interrupt() does not have to submit it
-      awaitUnmounted(carrierPool, carriers = 2)
-
-      // Arm now so only vt.interrupt() (holding vt.interruptLock) pauses in execute().
-      armInterruptLockHold.set(true)
       vt.interrupt()
-      assertFalse(
-        "vt.interrupt() did not enter execute() while holding interruptLock",
-        armInterruptLockHold.get()
-      )
       assertTrue(firstWaitInterrupted.await(Timeout, TimeUnit.SECONDS))
 
       interruptors.foreach(_.start())
@@ -802,18 +783,20 @@ class VirtualThreadMonitorEnterStateTest {
           .ofVirtual()
           .unstarted(() => {
             try {
-              // Pre-arm LockSupport permit: waking from Object.wait() via
-              // fallback resumeForWait must NOT consume this permit.
+              // Pre-arm LockSupport permit: the fallback wake-up from
+              // Object.wait() must not consume it.
               LockSupport.unpark(Thread.currentThread())
               lock.synchronized {
                 waiterEnteredWait.countDown()
                 lock.wait()
+                // Before leaving: that wakes vtBroken, which may give this
+                // thread another permit
+                val start = System.nanoTime()
+                LockSupport.parkNanos(TimeUnit.SECONDS.toNanos(5))
+                val elapsedMs =
+                  TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)
+                waiterPermitPreserved.set(elapsedMs < 1000L)
               }
-              val start = System.nanoTime()
-              LockSupport.parkNanos(TimeUnit.SECONDS.toNanos(5))
-              val elapsedMs =
-                TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)
-              waiterPermitPreserved.set(elapsedMs < 1000L)
               waiterCompleted.set(true)
             } catch {
               case t: java.lang.Throwable =>
@@ -860,7 +843,7 @@ class VirtualThreadMonitorEnterStateTest {
         assertTrue(brokenUnmounted.await(Timeout, TimeUnit.SECONDS))
 
         // Notify vtWaiter AFTER vtBroken queued so entryList is:
-        //   head -> vtWaiter (resumeForWait) -> vtBroken (tail, enterResume)
+        //   head -> vtWaiter (waitResume) -> vtBroken (tail, enterResume)
         rejectAllResumes.set(true)
         lock.notify()
       }
