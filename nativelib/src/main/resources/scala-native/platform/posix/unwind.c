@@ -48,6 +48,20 @@ int scalanative_unwind_get_reg(void *cursor, int regnum, size_t *valp) {
     return unw_get_reg((unw_cursor_t *)cursor, regnum, (unw_word_t *)valp);
 }
 
+#if defined(__NetBSD__)
+// __start in crt0 leaves the return address of ___start, the caller of main,
+// unset. It holds what the dynamic linker left on the stack, often an address
+// in its own image, where a stack walk would continue and crash. ___start
+// never returns: clear the slot to end the stack there.
+void scalanative_unwind_end_main_stack(char **argv) {
+#if defined(__x86_64__)
+    // The kernel puts argc below argv, __start aligns the stack below it
+    uintptr_t entryStack = (uintptr_t)(argv - 1) & ~(uintptr_t)15;
+    ((volatile uintptr_t *)entryStack)[-1] = 0;
+#endif
+}
+#endif
+
 int scalanative_unw_reg_ip() { return UNW_REG_IP; }
 
 size_t scalanative_unwind_sizeof_context() { return sizeof(unw_context_t); }
