@@ -1,7 +1,6 @@
 // Ported from Scala.js commit: 060c3397 dated: 2021-02-09
 
 package scala.tools.partest.scalanative
-import java.io.File.pathSeparator
 import java.nio.file.{Path, Paths}
 
 import scalanative.build
@@ -18,13 +17,12 @@ case class ScalaNativePartestOptions(
     gc: build.GC,
     lto: build.LTO
 ) {
-  def javaOptions: Seq[String] = Seq(
-    s"-Dscalanative.partest.optimize=$optimize",
-    s"-Dscalanative.partest.mode=${buildMode.name}",
-    s"-Dscalanative.partest.gc=${gc.name}",
-    s"-Dscalanative.partest.lto=${lto.name}",
-    s"-Dscalanative.partest.nativeCp=${nativeClasspath.mkString(pathSeparator)}"
-  )
+  def compilerConfig: build.NativeConfig =
+    Defaults.config.compilerConfig
+      .withOptimize(optimize)
+      .withMode(buildMode)
+      .withGC(gc)
+      .withLTO(lto)
 
   def show: String =
     s"""|Scala Native options are:

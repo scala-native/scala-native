@@ -312,8 +312,8 @@ class LoweringTest extends CodeGenSpec {
       case _                                                         => false
     }
     val load = insts.indexWhere {
-      case nir.Inst.Let(_, nir.Op.Load(nir.Type.Ptr, _, _), _) => true
-      case _                                                   => false
+      case nir.Inst.Let(_, nir.Op.Load(nir.Type.Ptr, _, _, _), _) => true
+      case _                                                      => false
     }
     assertTrue(
       "missing acquire fence before pointer load",

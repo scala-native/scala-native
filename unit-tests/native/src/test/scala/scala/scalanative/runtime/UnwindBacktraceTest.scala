@@ -52,7 +52,7 @@ class UnwindBacktraceTest {
       while (i < 128) {
         val frames = new Exception().getStackTrace()
         assertTrue("stack capture must return frames", frames.nonEmpty)
-        // Windows LTO builds can unwind even when caller names are unavailable.
+        // Release-size builds unwind, but their frames have no method names.
         if (checkCaller)
           assertTrue(
             "stack capture must reach the calling test frame",

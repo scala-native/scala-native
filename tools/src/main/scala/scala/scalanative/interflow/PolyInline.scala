@@ -175,7 +175,7 @@ private[interflow] trait PolyInline { self: Interflow =>
       callState.emit = new nir.InstructionBuilder()(fresh)
       val value =
         if (shallInline(target, cargs)(callState, analysis))
-          `inline`(target, cargs)(callState, analysis, scopeIdId)
+          `inline`(target, cargs, srcPosition)(callState, analysis, scopeIdId)
         else
           callState.emit(
             nir.Op.Call(targetType, nir.Val.Global(target, nir.Type.Ptr), cargs)

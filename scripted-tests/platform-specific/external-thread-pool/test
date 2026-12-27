@@ -1,5 +1,5 @@
-# Scala callbacks run on the threads of a native pthread pool, which the
-# runtime did not create. Tasks are skipped on Windows.
+# Scala callbacks run on the threads of a native thread pool, which the
+# runtime did not create.
 
 > set nativeConfig ~= {_.withGC(scala.scalanative.build.GC.immix) }
 > testAll

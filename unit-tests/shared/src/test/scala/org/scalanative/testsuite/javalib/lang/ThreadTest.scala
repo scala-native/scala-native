@@ -9,7 +9,9 @@
 package org.scalanative.testsuite.javalib.lang
 
 import java.lang._
-import java.util.concurrent.{Executors, FutureTask}
+import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.locks.LockSupport
+import java.util.concurrent.{CountDownLatch, Executors, FutureTask, TimeUnit}
 
 import org.junit.Assert._
 import org.junit.Test
@@ -32,11 +34,120 @@ class ThreadTest {
     assertEquals(originalName, t.getName())
   }
 
-  @Test def currentThreadGetStackTrace(): Unit = {
+  private def assertStartsInThreadTest(
+      trace: Array[StackTraceElement]
+  ): Unit = {
+    val text = trace.mkString("\n")
+    assertTrue(text, trace.length > 1)
+    assertEquals("java.lang.Thread", trace(0).getClassName())
+    assertEquals("getStackTrace", trace(0).getMethodName())
+    assertTrue(
+      text,
+      trace(1).getClassName().startsWith(classOf[ThreadTest].getName())
+    )
+  }
+
+  @noinline @Test def currentThreadGetStackTrace(): Unit = {
+    assumeSupportsStackTraces()
     val trace = Thread.currentThread().getStackTrace()
-    if (executingInScalaNative) {
-      assertEquals(trace.length, 0)
+    assertStartsInThreadTest(trace)
+    assertEquals("currentThreadGetStackTrace", trace(1).getMethodName())
+  }
+
+  @noinline private def captureStackTrace(
+      trace: AtomicReference[Array[StackTraceElement]]
+  ): Unit = trace.set(Thread.currentThread().getStackTrace())
+
+  @Test def getStackTraceOfUnstartedAndTerminatedThread(): Unit = {
+    assumeMultithreadingIsEnabled()
+    val own = new AtomicReference[Array[StackTraceElement]]()
+    val thread = new Thread(() => captureStackTrace(own))
+    assertEquals(0, thread.getStackTrace().length)
+    thread.start()
+    thread.join()
+    assertEquals(0, thread.getStackTrace().length)
+
+    assumeSupportsStackTraces()
+    assertStartsInThreadTest(own.get())
+  }
+
+  @Test def getStackTraceOfOtherLiveThread(): Unit = {
+    assumeNotJVMCompliant()
+    assumeMultithreadingIsEnabled()
+
+    val running, release = new CountDownLatch(1)
+    val thread = new Thread(() => {
+      running.countDown()
+      release.await()
+    })
+    thread.setDaemon(true)
+    thread.start()
+    try {
+      assertTrue(running.await(10, TimeUnit.SECONDS))
+      assertEquals(0, thread.getStackTrace().length)
+      assertTrue(thread.isAlive())
+    } finally release.countDown()
+    thread.join(10000)
+    assertFalse(thread.isAlive())
+  }
+
+  private def awaitState(thread: Thread, expected: Thread.State): Unit = {
+    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+    while (thread.getState() != expected && System.nanoTime() < deadline)
+      Thread.sleep(1)
+    assertEquals(expected, thread.getState())
+  }
+
+  @Test def notifiedThreadSharingItsGetIdIsBlocked(): Unit = {
+    assumeMultithreadingIsEnabled()
+
+    class SameIdThread(task: Runnable) extends Thread(task) {
+      setDaemon(true)
+      override def getId(): scala.Long = scala.Long.MaxValue
     }
+    val lock = new Object
+    val running, release = new CountDownLatch(1)
+    val waiter = new SameIdThread(() => lock.synchronized(lock.wait()))
+    val other = new SameIdThread(() => {
+      running.countDown()
+      release.await()
+    })
+    waiter.start()
+    other.start()
+    try {
+      assertTrue(running.await(10, TimeUnit.SECONDS))
+      awaitState(waiter, Thread.State.WAITING)
+      lock.synchronized {
+        lock.notify()
+        awaitState(waiter, Thread.State.BLOCKED)
+      }
+    } finally release.countDown()
+    waiter.join(10000)
+    other.join(10000)
+    assertFalse(waiter.isAlive())
+    assertFalse(other.isAlive())
+  }
+
+  @Test def startWhileHoldingMonitorTakenByGetId(): Unit = {
+    assumeMultithreadingIsEnabled()
+
+    val started = new CountDownLatch(1)
+    val thread = new Thread(() => started.countDown()) {
+      override def getId(): scala.Long = this.synchronized(super.getId())
+    }
+    thread.setDaemon(true)
+    val start = new FutureTask[Unit](() =>
+      thread.synchronized {
+        thread.start()
+        assertTrue(started.await(10, TimeUnit.SECONDS))
+      }
+    )
+    val starter = new Thread(start)
+    starter.setDaemon(true)
+    starter.start()
+    start.get(20, TimeUnit.SECONDS)
+    thread.join(10000)
+    assertFalse(thread.isAlive())
   }
 
   @deprecated
@@ -95,6 +206,31 @@ class ThreadTest {
     assertEquals(3, thread.getPriority())
     thread.setPriority(2)
     assertEquals(2, thread.getPriority())
+  }
+
+  @Test def setPriorityOfCurrentThread(): Unit = {
+    val thread = Thread.currentThread()
+    val previous = thread.getPriority()
+    try {
+      thread.setPriority(Thread.MIN_PRIORITY)
+      assertEquals(Thread.MIN_PRIORITY, thread.getPriority())
+    } finally thread.setPriority(previous)
+    assertEquals(previous, thread.getPriority())
+  }
+
+  @Test def setPriorityDoesNotTakeMonitorOfThread(): Unit = {
+    assumeMultithreadingIsEnabled()
+
+    val target = new Thread(() => LockSupport.park(), "priority-target")
+    target.setDaemon(true)
+    target.start()
+    val setter = new Thread(() => target.setPriority(Thread.MIN_PRIORITY))
+    target.synchronized {
+      setter.start()
+      setter.join(10000)
+      assertFalse(setter.isAlive())
+    }
+    LockSupport.unpark(target)
   }
 
   @Test def defaultThreadFactoryRespectsThreadGroupMaximum(): Unit = {

@@ -836,4 +836,7 @@ object ErrorCodes {
 
   /** The file or directory is not a reparse point. */
   final val ERROR_NOT_A_REPARSE_POINT = 0x1126.toUInt
+
+  /** The file cannot be accessed by the system. */
+  final val ERROR_CANT_ACCESS_FILE = 0x780.toUInt
 }

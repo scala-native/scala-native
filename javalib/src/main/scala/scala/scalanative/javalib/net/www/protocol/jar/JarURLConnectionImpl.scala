@@ -162,9 +162,10 @@ private object JarURLConnectionImpl {
       val cached = cache.get(key)
       if (cached != null) return cached
     }
+    val file =
+      if (url.getProtocol() == "file") FileURLConnection.toFile(url) else null
     val jar =
-      if (url.getProtocol() == "file" && FileURLConnection.isLocal(url)) {
-        val file = FileURLConnection.toFile(url)
+      if (file != null) {
         if (file.getPath().indexOf('\u0000') >= 0)
           throw new FileNotFoundException("Invalid file path")
         new CachedJarFile(file, ZipFile.OPEN_READ, key)

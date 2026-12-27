@@ -105,7 +105,8 @@ private[windows] object WindowsFileStore {
       path: Path,
       provider: WindowsFileSystemProvider
   ): WindowsFileStore = Zone.acquire { implicit z =>
-    val realPath = path.toRealPath(Array.empty).toString()
+    val realPath =
+      WindowsLinks.followSymbolicLink(path.toAbsolutePath()).toString()
     val bufferSize = (realPath.length + 16).toUInt
     val volume = alloc[WChar](bufferSize)
     if (!GetVolumePathNameW(toWindowsPath(realPath), volume, bufferSize))

@@ -287,4 +287,77 @@ class LexicalScopesTest extends OptimizerSpec {
       }
   }
 
+  private def positionsOfCalls(defn: nir.Defn.Define): Seq[(String, Int)] =
+    defn.insts.collect {
+      case let @ nir.Inst.Let(_, _: nir.Op.Call, _) =>
+        val scope = defn.debugInfo.lexicalScopeOf(let.scopeId)
+        assertEquals(
+          s"file of the scope of ${let.show}",
+          let.pos.source.filename,
+          scope.srcPosition.source.filename
+        )
+        (let.pos.source.filename.getOrElse(""), let.pos.sourceLine)
+    }
+
+  @Test def inlinedThrowableConstructor(): Unit =
+    for (mode <- Seq(build.Mode.debug, build.Mode.releaseFast))
+      optimize(
+        entry = "Test",
+        sources = Map(
+          "Failure.scala" ->
+            """|class Failure(message: String)
+               |    extends RuntimeException(message)
+               |""".stripMargin,
+          "Test.scala" ->
+            """|object Test {
+               |  def main(args: Array[String]): Unit = {
+               |    val message = args(0)
+               |    throw new Failure(message)
+               |  }
+               |}
+               |""".stripMargin
+        ),
+        setupConfig = _.withMode(mode)
+      ) {
+        case (_, result) =>
+          findEntry(result.defns).foreach { defn =>
+            assertEquals(
+              mode.toString,
+              Set("Test.scala" -> 4),
+              positionsOfCalls(defn).toSet
+            )
+          }
+      }
+
+  @Test def positionOfInlinedResult(): Unit = optimize(
+    entry = "Test",
+    sources = Map(
+      "Calc.scala" ->
+        """|object Calc {
+           |
+           |  @noinline def calc(x: Int): Int = x * x + x.toString.length
+           |
+           |  @inline def twice(x: Int): Int = {
+           |    println(x)
+           |    calc(x)
+           |  }
+           |}
+           |""".stripMargin,
+      "Test.scala" ->
+        """|object Test {
+           |  def main(args: Array[String]): Unit = {
+           |    val result = Calc.twice(args.length)
+           |    println(result)
+           |  }
+           |}
+           |""".stripMargin
+    ),
+    setupConfig = _.withMode(build.Mode.releaseFast)
+  ) {
+    case (_, result) =>
+      findEntry(result.defns).foreach { defn =>
+        val positions = positionsOfCalls(defn)
+        assertTrue(s"$positions", positions.contains("Test.scala" -> 3))
+      }
+  }
 }

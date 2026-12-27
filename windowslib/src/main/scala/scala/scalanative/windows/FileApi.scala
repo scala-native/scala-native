@@ -67,6 +67,15 @@ object FileApi {
     DWord
   ]
 
+  /** Creation, last access, last write and change time, file attributes */
+  type FileBasicInformation = CStruct5[
+    LargeInteger,
+    LargeInteger,
+    LargeInteger,
+    LargeInteger,
+    DWord
+  ]
+
   type Win32FileAttributeData = CStruct6[
     DWord,
     FileTimeStruct,
@@ -255,6 +264,12 @@ object FileApi {
     extern
   def SetFileAttributesW(filename: CWString, fileAttributes: DWord): Boolean =
     extern
+  def SetFileInformationByHandle(
+      file: Handle,
+      informationClass: CInt,
+      fileInformation: CVoidPtr,
+      bufferSize: DWord
+  ): Boolean = extern
   def SetFilePointerEx(
       file: Handle,
       distanceToMove: LargeInteger,
@@ -316,6 +331,7 @@ object FileApiExt {
 
   final val GetFileExInfoStandard = 0
   final val FindStreamInfoStandard = 0
+  final val FileBasicInfo = 0
 
   final val FILE_TYPE_UNKNOWN = 0.toUInt
   final val FILE_TYPE_DISK = 1.toUInt
@@ -366,6 +382,7 @@ object FileApiExt {
   final val FILE_ATTRIBUTE_UNPINNED = 0x00100000.toUInt
   final val FILE_ATTRIBUTE_RECALL_ON_OPEN = 0x00040000.toUInt
 
+  final val IO_REPARSE_TAG_MOUNT_POINT = 0xa0000003.toUInt
   final val IO_REPARSE_TAG_SYMLINK = 0xa000000c.toUInt
   final val FILE_ATTRIBUTE_RECALL_ON_DATA_ACCCESS = 0x00400000.toUInt
 
@@ -480,6 +497,13 @@ object FileApiOps {
       )
   }
 
+  implicit class FileBasicInformationOps(
+      val ref: Ptr[FileBasicInformation]
+  ) extends AnyVal {
+    def fileAttributes: DWord = ref._5
+    def fileAttributes_=(v: DWord): Unit = ref._5 = v
+  }
+
   implicit class Win32FileAttributeDataOps(
       val ref: Ptr[Win32FileAttributeData]
   ) extends AnyVal {
@@ -487,6 +511,10 @@ object FileApiOps {
     def creationTime: FileTime = ref.at2.fileTime
     def lastAccessTime: FileTime = ref.at3.fileTime
     def lastWriteTime: FileTime = ref.at4.fileTime
+    private def fileSizeHigh: DWord = ref._5
+    private def fileSizeLow: DWord = ref._6
+    def fileSize: ULargeInteger =
+      dwordPairToULargeInteger(fileSizeHigh, fileSizeLow)
   }
 
   implicit class ByHandleFileInformationOps(
