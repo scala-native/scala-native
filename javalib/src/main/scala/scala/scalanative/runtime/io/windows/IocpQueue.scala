@@ -1,8 +1,9 @@
-package scala.scalanative.runtime.io
+package scala.scalanative.runtime.io.windows
 
 import java.io.IOException
 
 import scala.scalanative.runtime.IOPoller.Interest
+import scala.scalanative.runtime.io.{EventQueue, HandleState, NativeIO}
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 import scala.scalanative.windows.{ErrorHandlingApiOps, WinSocketApiExt}

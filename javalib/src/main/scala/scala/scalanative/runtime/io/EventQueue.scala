@@ -9,6 +9,8 @@ import scala.scalanative.libc.errno.errno
 import scala.scalanative.meta.LinktimeInfo._
 import scala.scalanative.posix.errno.EINTR
 import scala.scalanative.runtime.IOPoller.Interest
+import scala.scalanative.runtime.io.unix.{EpollQueue, KqueueQueue, PollQueue}
+import scala.scalanative.runtime.io.windows.IocpQueue
 
 /** Readiness queue over epoll (Linux), kqueue (macOS, FreeBSD), `poll(2)` or an
  *  IO completion port (Windows, sockets only).

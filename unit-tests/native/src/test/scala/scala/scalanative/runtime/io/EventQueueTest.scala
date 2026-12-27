@@ -11,6 +11,7 @@ import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 
 import scala.scalanative.meta.LinktimeInfo
 import scala.scalanative.runtime.IOPoller.Interest.{Read, ReadWrite, Write}
+import scala.scalanative.runtime.io.windows.IocpQueue
 
 import EventQueue._
 import IOTestUtils._

@@ -1,4 +1,4 @@
-package scala.scalanative.runtime.io
+package scala.scalanative.runtime.io.unix
 
 import scala.annotation.tailrec
 
@@ -8,12 +8,14 @@ import scala.scalanative.posix.errno.{EBADF, ENOENT}
 import scala.scalanative.posix.time.timespec
 import scala.scalanative.posix.timeOps._
 import scala.scalanative.runtime.IOPoller.Interest
+import scala.scalanative.runtime.io.{EventQueue, HandleState, NativeIO}
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 
 /** [[EventQueue]] over BSD kqueue; wakeups use an `EVFILT_USER` event. */
 private[io] final class KqueueQueue extends EventQueue {
   import EventQueue._
+  import FdOps._
   import KqueueQueue._
   import NativeIO._
 

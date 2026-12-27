@@ -1,9 +1,10 @@
-package scala.scalanative.runtime.io
+package scala.scalanative.runtime.io.windows
 
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.locks.LockSupport
 
+import scala.scalanative.runtime.io.{IOWait, NativeBuffer}
 import scala.scalanative.unsafe._
 import scala.scalanative.windows.ErrorCodes._
 

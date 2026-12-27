@@ -7,6 +7,7 @@ import scala.scalanative.meta.LinktimeInfo.isWindows
 import scala.scalanative.posix.errno.EINTR
 import scala.scalanative.posix.poll.{poll, struct_pollfd}
 import scala.scalanative.posix.pollOps._
+import scala.scalanative.runtime.io.unix.FdOps.setPollfd
 import scala.scalanative.runtime.{IOPoller, VirtualThread}
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._

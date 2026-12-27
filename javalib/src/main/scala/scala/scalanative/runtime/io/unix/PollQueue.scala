@@ -1,10 +1,11 @@
-package scala.scalanative.runtime.io
+package scala.scalanative.runtime.io.unix
 
 import scala.annotation.tailrec
 
 import scala.scalanative.posix.poll._
 import scala.scalanative.posix.pollOps._
 import scala.scalanative.runtime.IOPoller.Interest
+import scala.scalanative.runtime.io.{EventQueue, HandleState, NativeIO}
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 
@@ -17,6 +18,7 @@ import scala.scalanative.unsigned._
  */
 private[io] final class PollQueue extends EventQueue {
   import EventQueue._
+  import FdOps._
   import NativeIO._
 
   def backend: Backend = Backend.Poll
