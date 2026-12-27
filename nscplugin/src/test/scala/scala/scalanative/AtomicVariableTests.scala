@@ -7,7 +7,8 @@ import scala.scalanative.api.CompilationFailedException
 
 class AtomicVariableTests {
   private val Imports =
-    """|import scala.scalanative.concurrent.atomic._
+    """|import scala.scalanative.concurrent.{AtomicInt, AtomicRef}
+       |import scala.scalanative.concurrent.atomic._
        |import scala.scalanative.unsafe._
        |import scala.scalanative.unsigned._
        |import scala.scalanative.runtime.{RawPtr, RawSize}
@@ -116,14 +117,56 @@ class AtomicVariableTests {
     )
   }
 
-  @Test def notFollowedByOperation(): Unit = {
-    val message = "must be directly followed by an operation"
+  @Test def stored(): Unit = compile(
+    """|object Test {
+       |  class Foo { var value = 0; var ref = "" }
+       |  def local(foo: Foo) = { val a = foo.value.atomic; a.load() + a.fetchAdd(1) }
+       |  def reassigned(a: Array[Int]) = { var x = a(0).atomic; x.load(); x = a(1).atomic; x.load() }
+       |  def location(a: Array[String], i: Int) = a(i).atomic
+       |  def helper(a: AtomicRef[String], v: String) = while (!a.weakCompareAndSet(a.load(), v)) ()
+       |  def use(foo: Foo, a: Array[String]) = { helper(foo.ref.atomic, "a"); location(a, 1).load() }
+       |  def pointer(p: Ptr[Int]) = { val a: AtomicInt = (!p).atomic; if (a.load() == 0) a else (!(p + 1)).atomic }
+       |  def matched(foo: Foo) = foo.value.atomic match { case a => a.load() }
+       |  def inClosure(foo: Foo) = () => { val a = foo.value.atomic; a.load() }
+       |  def named(foo: Foo) = foo.value.atomic.compareAndSet(value = 2, expected = 1)
+       |  val initializer = { val a = new Foo().value.atomic; a.load() }
+       |}"""
+  )
+
+  @Test def captured(): Unit = Seq(
+    "def f = { val a = value.atomic; () => a.load() }",
+    "def f = { val a = value.atomic; def g = a.load(); g }",
+    "def f = { val a = value.atomic; new Runnable { def run() = a.store(1) } }",
+    "def f = { val a = value.atomic; Option(1).getOrElse(a.load()) }",
+    "def f = { val a = value.atomic; Seq(1).map(_ + a.load()) }",
+    "def f = { val a = value.atomic; lazy val b = () => a.load(); b() }",
+    "def f = value.atomic match { case a => () => a.load() }",
+    "def f(a: AtomicInt) = () => a.load()"
+  ).foreach { body =>
+    assertError("cannot be captured")(s"class Foo { var value = 0; $body }")
+  }
+
+  @Test def storedInHeap(): Unit = {
     Seq(
-      "def f = { val a = value.atomic; a.load() }",
-      "def f = value.atomic",
-      "def f = println(value.atomic)"
+      "class Foo { var value = 0; val a = value.atomic }",
+      "class Foo { var value = 0; lazy val a = value.atomic }",
+      "class Foo(a: AtomicInt) { def f = a.load() }",
+      "case class Foo(a: AtomicInt)",
+      "trait Foo { val a: AtomicInt }",
+      "object Foo { var a: AtomicInt = _ }",
+      "class Foo { var value = 0; def f = { lazy val a = value.atomic; a.load() } }"
+    ).foreach(assertError("cannot be stored in")(_))
+    Seq(
+      "List(value.atomic)",
+      "(value.atomic, 1)",
+      "println(value.atomic)",
+      "() => value.atomic",
+      "{ val a = value.atomic; Array(a) }",
+      "{ val a: Any = value.atomic; a }"
     ).foreach { body =>
-      assertError(message)(s"class Foo { var value = 0; $body }")
+      assertError("cannot be boxed")(
+        s"class Foo { var value = 0; def f = $body }"
+      )
     }
   }
 
@@ -150,5 +193,9 @@ class AtomicVariableTests {
        |  var value = "a"
        |  def f = RefLocation[Object](value).atomic.store(new Object)
        |}"""
+  )
+
+  @Test def notConverted(): Unit = assertError("need a variable")(
+    "class Foo { var value = 0; def f = { val l = IntLocation(value); l.atomic.load() } }"
   )
 }

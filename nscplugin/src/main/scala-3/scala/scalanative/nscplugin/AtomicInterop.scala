@@ -10,52 +10,86 @@ import dotty.tools.dotc.report
 
 import scala.scalanative.nscplugin.CompilerCompat.SymUtils._
 
+// scalafmt: { maxColumn = 120 }
 object AtomicInterop {
-  val NotFollowedByOperation =
-    "`.atomic` must be directly followed by an operation on a variable, e.g. `x.atomic.load()`: " +
-      "it cannot be stored or passed. Named arguments have to be in order"
+  val NotVariable =
+    "Atomic operations need a variable: a `var` of a class or an object, an element of an array or `!ptr`"
+  val Captured =
+    "An atomic cannot be captured by a closure, a local method or a class: use the variable there, or a parameter"
+  val Boxed = "An atomic cannot be boxed, e.g. to store it in a collection"
+  def stored(where: String) = s"An atomic cannot be stored in $where, only in a local val: use the variable there"
 }
 
-// scalafmt: { maxColumn = 120 }
-/** Replaces the variable of `variable.atomic.operation(...)` by its address.
+/** Replaces `variable.atomic` by operations on its address.
  *
  *  {{{
- *  obj.field.atomic.load()  // new AtomicInt(Intrinsics.internal.fieldRawPtr(obj.field)).load()
- *  array(i).atomic.load()   // new AtomicInt(array.asInstanceOf[IntArray].atRaw(i)).load()
- *  (!ptr).atomic.load()     // new AtomicInt(toRawPtr(ptr)).load()
+ *  obj.field.atomic  // new AtomicInt(Intrinsics.internal.fieldRawPtr(obj.field))
+ *  array(i).atomic   // new AtomicInt(array.asInstanceOf[IntArray].atRaw(i))
+ *  (!ptr).atomic     // new AtomicInt(toRawPtr(ptr))
  *  }}}
- *  `AtomicInt` is a value class, so there are only calls on the address.
+ *  `AtomicInt` is a value class, so there is only the address at runtime.
  */
 trait AtomicInterop { self: NativeInteropUtil =>
+  import AtomicInterop.NotVariable
 
-  /** Whether it is an operation on `variable.atomic` */
-  protected def isAtomicOperation(fun: Tree)(using Context): Boolean = fun match {
-    case Select(receiver, _) =>
-      val sym = strip(receiver).symbol
-      sym.name.toString == "atomic" && defnNir.AtomicVariables.contains(sym)
-    case _ => false
+  protected def isAtomicVariable(tree: Select)(using Context): Boolean =
+    tree.name.toString == "atomic" && defnNir.AtomicVariables.contains(tree.symbol)
+
+  /** `atomic` is the tree of `variable.atomic` */
+  protected def rewriteAtomicVariable(atomic: Select)(using Context): Tree = {
+    val rewritten = strip(atomic.qualifier) match {
+      case Apply(convert, List(variable)) if convert.symbol.owner == defnNir.AtomicModule.moduleClass =>
+        address(stripCasts(variable), convert.tpe.widen.paramInfoss.head.head)
+      case _ => Left(NotVariable)
+    }
+    val rawPtr = rewritten match {
+      case Right(address) => address
+      case Left(message)  =>
+        report.error(message, atomic.qualifier.srcPos)
+        nullLiteral
+    }
+    New(atomic.tpe.widenDealias, List(rawPtr)).withSpan(atomic.span)
   }
 
-  protected def rewriteAtomicOperation(app: Apply)(using Context): Tree = {
-    val Apply(fun @ Select(atomic, _), args) = app: @unchecked
-    val atomicTree = strip(atomic)
-    val Select(conversion, _) = atomicTree: @unchecked
-    strip(conversion) match {
-      case Apply(convert, List(variable)) if convert.symbol.owner == defnNir.AtomicModule.moduleClass =>
-        val expectedType = convert.tpe.widen.paramInfoss.head.head
-        address(stripCasts(variable), expectedType) match {
-          case Right(address) =>
-            New(atomicTree.tpe.widenDealias, List(address))
-              .withSpan(atomic.span)
-              .select(fun.symbol)
-              .appliedToArgs(args)
-              .withSpan(app.span)
-          case Left(message) =>
-            report.error(message, variable.srcPos)
-            // Not reported again
-            ref(defn.Predef_undefined).withSpan(app.span)
+  /** Atomics are addresses the GC does not see in the heap, and outlive the memory of a pointer there: keeps them in
+   *  the method that takes them. Boxed ones are found in NirGenExpr.
+   */
+  protected class AtomicEscapeCheck extends TreeTraverser {
+    private val definedIn = scala.collection.mutable.Map.empty[Symbol, Tree]
+    private var scope: Tree = EmptyTree
+
+    private def inScope(tree: Tree)(body: => Unit): Unit = {
+      val saved = scope
+      scope = tree
+      try body
+      finally scope = saved
+    }
+
+    def traverse(tree: Tree)(using Context): Unit = tree match {
+      case tree: ValOrDefDef if tree.symbol.is(Inline) && tree.symbol.is(Method) => ()
+      case tree: ValDef                                                          =>
+        val sym = tree.symbol
+        if defnNir.isAtomic(tree.tpt.tpe) then
+          if sym.owner.isClass then report.error(AtomicInterop.stored("a field"), tree.srcPos)
+          else if sym.is(Lazy) then report.error(AtomicInterop.stored("a lazy val"), tree.srcPos)
+          else definedIn(sym) = scope
+        traverseChildren(tree)
+      case tree: Bind =>
+        if tree.symbol.isTerm && defnNir.isAtomic(tree.symbol.info) then definedIn(tree.symbol) = scope
+        traverseChildren(tree)
+      case _: DefDef | TypeDef(_, _: Template) => inScope(tree)(traverseChildren(tree))
+      case tree: Ident                         =>
+        if definedIn.get(tree.symbol).exists(_ ne scope) then report.error(AtomicInterop.Captured, tree.srcPos)
+      case Apply(fun, args) if definedIn.nonEmpty =>
+        traverse(fun)
+        val params = fun.tpe.widen match {
+          case tpe: MethodType => tpe.paramInfos
+          case _               => Nil
         }
-      case _ => app
+        args.zipAll(params, EmptyTree, NoType).foreach { (arg, param) =>
+          if param.isInstanceOf[ExprType] then inScope(arg)(traverse(arg)) else traverse(arg)
+        }
+      case _ => traverseChildren(tree)
     }
   }
 
@@ -125,7 +159,7 @@ trait AtomicInterop { self: NativeInteropUtil =>
         Left(s"Atomic operations are not supported on the local variable $name, use a field or a pointer")
 
       case _ =>
-        Left("Atomic operations need a variable: a `var` of a class or an object, an element of an array or `!ptr`")
+        Left(NotVariable)
     }
   }
 

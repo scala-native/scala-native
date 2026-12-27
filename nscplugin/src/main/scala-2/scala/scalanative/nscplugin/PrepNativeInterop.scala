@@ -246,6 +246,11 @@ abstract class PrepNativeInterop[G <: Global with Singleton](
         result
       }
 
+    override def transformUnit(unit: CompilationUnit): Unit = {
+      new AtomicEscapeCheck().traverse(unit.body)
+      super.transformUnit(unit)
+    }
+
     override def transform(tree: Tree): Tree = {
       val saved = interopContext
       tree match {
@@ -363,24 +368,11 @@ abstract class PrepNativeInterop[G <: Global with Singleton](
             None
           )
 
-        case app @ Apply(
-              fun @ Select(atomic @ AtomicVariable(variable), _),
-              args
-            ) =>
-          rewriteAtomicVariable(atomic, variable) match {
-            case Some(rewritten) =>
-              super.transform(
-                treeCopy.Apply(
-                  app,
-                  treeCopy.Select(fun, rewritten, fun.name),
-                  args
-                )
-              )
-            case None => app
+        case atomic: Select if isAtomicVariable(atomic) =>
+          rewriteAtomicVariable(atomic) match {
+            case `atomic`  => atomic
+            case rewritten => super.transform(rewritten)
           }
-        case AtomicVariable(_) =>
-          atomicNotFollowedByOperation(tree)
-          tree
 
         // Catch calls to Predef.classOf[T]. These should NEVER reach this phase
         // but unfortunately do. In normal cases, the typer phase replaces these

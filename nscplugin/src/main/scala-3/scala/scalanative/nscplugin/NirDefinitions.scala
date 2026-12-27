@@ -186,30 +186,35 @@ final class NirDefinitions()(using ctx: Context) {
 
   // scala.scalanative.concurrent.atomic
   @tu lazy val AtomicModule = requiredModule("scala.scalanative.concurrent.atomic")
+  private val AtomicTypes = Seq(
+    "Boolean",
+    "Byte",
+    "Short",
+    "Char",
+    "Int",
+    "Long",
+    "Size",
+    "UByte",
+    "UShort",
+    "UInt",
+    "ULong",
+    "USize",
+    "RawPtr",
+    "RawSize",
+    "Ptr",
+    "Ref"
+  )
   @tu lazy val AtomicVariables = locally {
     // Not flattened yet
     given Context = ctx.withPhase(ctx.base.typerPhase)
-    Seq(
-      "Boolean",
-      "Byte",
-      "Short",
-      "Char",
-      "Int",
-      "Long",
-      "Size",
-      "UByte",
-      "UShort",
-      "UInt",
-      "ULong",
-      "USize",
-      "RawPtr",
-      "RawSize",
-      "Ptr",
-      "Ref"
-    )
+    AtomicTypes
       .map(name => AtomicModule.requiredClass(name + "Location").requiredMethod("atomic"))
       .toSet[Symbol]
   }
+  @tu lazy val AtomicClasses: Set[Symbol] =
+    AtomicTypes.map(name => requiredClass(s"scala.scalanative.concurrent.Atomic$name")).toSet
+  def isAtomic(tpe: Type)(using Context): Boolean =
+    AtomicClasses.contains(tpe.widenDealias.typeSymbol)
   @tu lazy val Ptr_load = PtrClass.requiredMethod("unary_!")
   @tu lazy val RuntimePackage_toRawPtr = RuntimePackageClass.requiredMethod("toRawPtr")
   @tu lazy val AtomicFieldUpdaterFactoryModule = requiredModule("scala.scalanative.runtime.AtomicFieldUpdater")

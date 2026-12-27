@@ -35,9 +35,8 @@ import scala.scalanative.unsigned._
 }%
 /** Atomic operations on variables.
  *
- *  `location.atomic` is followed by an operation, both compile to a single
- *  atomic instruction. The location is a `var` of a class or an object, an
- *  element of an array or the value of a pointer:
+ *  Each compiles to a single atomic instruction. The variable is a `var` of a
+ *  class or an object, an element of an array or the value of a pointer:
  *  {{{
  *  import scala.scalanative.concurrent.atomic._
  *
@@ -45,6 +44,8 @@ import scala.scalanative.unsigned._
  *  array(index).atomic.store(42, MemoryOrder.Release)
  *  (!ptr).atomic.compareAndSet(0, 1)
  *  }}}
+ *  `variable.atomic` can be stored in a local `val`, passed to a method and
+ *  returned, but not captured by a closure, stored in a field or boxed.
  *  Operations are sequentially consistent unless given a [[MemoryOrder]].
  */
 object atomic {

@@ -129,6 +129,26 @@ class AtomicVariableTest {
     assertNull((!ptr).atomic.load())
   }
 
+  @Test def locations(): Unit = {
+    def location(array: Array[Int], index: Int) = array(index).atomic
+    def update(a: AtomicInt)(f: Int => Int): Unit = {
+      var value = a.load()
+      while (!a.weakCompareAndSet(value, f(value))) value = a.load()
+    }
+    val ints = Array(1, 2)
+    val last = location(ints, 1)
+    update(last)(_ * 10)
+    assertEquals(20, last.fetchAdd(1))
+    assertEquals(21, ints(1))
+    val f = new Fields
+    update(f.int.atomic)(_ + 1)
+    assertEquals(2, f.int)
+    assertThrows(
+      classOf[ArrayIndexOutOfBoundsException],
+      location(ints, 2).load()
+    )
+  }
+
   @Test def variableEvaluatedOnce(): Unit = {
     var count = 0
     val fields = new Fields

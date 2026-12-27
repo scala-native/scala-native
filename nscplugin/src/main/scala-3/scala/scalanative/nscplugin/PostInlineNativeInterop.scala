@@ -115,6 +115,15 @@ class PostInlineNativeInterop
     }
   }
 
+  override def prepareForUnit(tree: Tree)(using Context): Context = {
+    new AtomicEscapeCheck().traverse(tree)
+    ctx
+  }
+
+  override def transformSelect(tree: Select)(using Context): Tree =
+    if (!isAtomicVariable(tree) || CompilerCompat.Inlines.inInlineMethod) tree
+    else rewriteAtomicVariable(tree)
+
   override def transformApply(tree: Apply)(using Context): Tree = {
     // Inline definitions are also visited when compiling their defining library.
     // Resolve their layout only after expansion at a call site.
@@ -127,9 +136,6 @@ class PostInlineNativeInterop
     // Attach exact type information to the AST to preserve the type information
     // during the type erase phase and refer to it in the NIR generation phase.
     tree match
-      case app @ Apply(fun, _) if isAtomicOperation(fun) =>
-        rewriteAtomicOperation(app)
-
       case app @ Apply(fun, args)
           if defnNir.VarHandleAvailable && fun.symbol == defnNir.MethodHandlesLookup_findVarHandle =>
         rewriteVarHandleLookup(app, args, isStatic = false)

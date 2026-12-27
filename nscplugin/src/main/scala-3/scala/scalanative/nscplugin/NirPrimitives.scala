@@ -114,9 +114,8 @@ object NirPrimitives {
   final val ATOMIC_SIGNAL_FENCE = 1 + ATOMIC_THREAD_FENCE
 
   final val FIELD_RAWPTR = 1 + ATOMIC_SIGNAL_FENCE
-  final val ATOMIC_VARIABLE = 1 + FIELD_RAWPTR
 
-  final val LastNirPrimitiveCode = ATOMIC_VARIABLE
+  final val LastNirPrimitiveCode = FIELD_RAWPTR
 
   /** The atomic intrinsics, by name. Loads are by type. */
   val AtomicIntrinsics: Seq[(String, Int)] =
@@ -276,7 +275,6 @@ class NirPrimitives(using ctx: Context)
     defnNir.RuntimeSafeZoneAllocator_allocate.foreach(addPrimitive(_, SAFEZONE_ALLOC))
     defnNir.LinktimeIntrinsics.foreach(addPrimitive(_, USES_LINKTIME_INTRINSIC))
     addPrimitives(defnNir.IntrinsicsInternal_fieldRawPtr, FIELD_RAWPTR)
-    addPrimitives(defnNir.AtomicVariables.toSeq, ATOMIC_VARIABLE)
     for ((name, code) <- AtomicIntrinsics)
       addPrimitives(defnNir.Intrinsics_alternatives(name), code)
     primitives

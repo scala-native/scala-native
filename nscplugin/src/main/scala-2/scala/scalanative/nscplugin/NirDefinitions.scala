@@ -264,6 +264,20 @@ trait NirDefinitions {
       getMember(IntrinsicsModule, TermName("sizeOf"))
     lazy val FieldRawPtrMethods =
       getMember(IntrinsicsInternalModule, TermName("fieldRawPtr")).alternatives
+    // AtomicInt and so on
+    lazy val AtomicClasses: Set[Symbol] = {
+      val variables = rootMirror.getRequiredModule(
+        "scala.scalanative.concurrent.atomic"
+      )
+      enteringTyper {
+        variables.info.decls.iterator
+          .filter(_.isClass)
+          .map(_.info.member(TermName("atomic")))
+          .filter(_ != NoSymbol)
+          .map(_.info.finalResultType.typeSymbol)
+          .toSet
+      }
+    }
     lazy val SizeOfInternalMethod =
       getMember(IntrinsicsInternalModule, TermName("sizeOf"))
     lazy val AlignmentOfMethod =

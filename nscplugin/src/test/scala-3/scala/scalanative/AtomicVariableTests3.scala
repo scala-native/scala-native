@@ -1,6 +1,9 @@
 package scala.scalanative
 
+import org.junit.Assert._
 import org.junit.Test
+
+import scala.scalanative.api.CompilationFailedException
 
 class AtomicVariableTests3 {
   @Test def wildcards(): Unit = NIRCompiler(
@@ -15,4 +18,25 @@ class AtomicVariableTests3 {
         |}""".stripMargin
     )
   )
+
+  // Typed as the expected type, which would allow to store any object
+  @Test def exactType(): Unit = {
+    val error = assertThrows(
+      classOf[CompilationFailedException],
+      () =>
+        NIRCompiler(
+          _.compile(
+            """
+              |import scala.scalanative.concurrent.atomic.*
+              |import scala.scalanative.concurrent.AtomicRef
+              |class Foo { var value = "a"; def f = { val a: AtomicRef[Object] = value.atomic; a.load() } }
+              |""".stripMargin
+          )
+        )
+    )
+    assertTrue(
+      error.getMessage,
+      error.getMessage.contains("on a variable of type")
+    )
+  }
 }

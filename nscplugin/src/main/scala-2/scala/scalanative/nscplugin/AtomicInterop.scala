@@ -4,14 +4,23 @@ package nscplugin
 import scala.tools.nsc.Global
 
 // scalafmt: { maxColumn = 120 }
-/** Replaces the variable of `variable.atomic.operation(...)` by its address.
+private[nscplugin] object AtomicInterop {
+  val NotVariable =
+    "Atomic operations need a variable: a `var` of a class or an object, an element of an array or `!ptr`"
+  val Captured =
+    "An atomic cannot be captured by a closure, a local method or a class: use the variable there, or a parameter"
+  val Boxed = "An atomic cannot be boxed, e.g. to store it in a collection"
+  def stored(where: String) = s"An atomic cannot be stored in $where, only in a local val: use the variable there"
+}
+
+/** Replaces `variable.atomic` by operations on its address.
  *
  *  {{{
- *  obj.field.atomic.load()  // new AtomicInt(Intrinsics.internal.fieldRawPtr(obj.field)).load()
- *  array(i).atomic.load()   // new AtomicInt(array.asInstanceOf[IntArray].atRaw(i)).load()
- *  (!ptr).atomic.load()     // new AtomicInt(toRawPtr(ptr)).load()
+ *  obj.field.atomic  // new AtomicInt(Intrinsics.internal.fieldRawPtr(obj.field))
+ *  array(i).atomic   // new AtomicInt(array.asInstanceOf[IntArray].atRaw(i))
+ *  (!ptr).atomic     // new AtomicInt(toRawPtr(ptr))
  *  }}}
- *  `AtomicInt` is a value class, so there are only calls on the address.
+ *  `AtomicInt` is a value class, so there is only the address at runtime.
  */
 private[nscplugin] trait AtomicInterop[G <: Global with Singleton] {
   self: NirPhase[G] =>
@@ -34,41 +43,74 @@ private[nscplugin] trait AtomicInterop[G <: Global with Singleton] {
 
   private val atomicName = TermName("atomic")
 
-  /** `variable.atomic`, whatever it is */
-  protected object AtomicVariable {
-    def unapply(tree: Tree): Option[Tree] = tree match {
-      case Select(conversion, `atomicName`)
-          if tree.symbol != null && tree.symbol != NoSymbol && tree.symbol.owner.owner == AtomicModuleClass =>
-        strip(conversion) match {
-          case Apply(_, List(variable)) => Some(strip(variable))
-          case _                        => None
-        }
-      case Typed(expr, _) => unapply(expr)
-      case _              => None
-    }
-  }
-
-  protected def atomicNotFollowedByOperation(tree: Tree): Unit = reporter.error(
-    tree.pos,
-    "`.atomic` must be directly followed by an operation on a variable, e.g. `x.atomic.load()`: " +
-      "it cannot be stored or passed. Named arguments have to be in order"
-  )
+  protected def isAtomicVariable(tree: Select): Boolean =
+    tree.name == atomicName && tree.symbol != null && tree.symbol != NoSymbol &&
+      tree.symbol.owner.owner == AtomicModuleClass
 
   /** `atomic` is the tree of `variable.atomic` */
-  protected def rewriteAtomicVariable(atomic: Tree, variable: Tree): Option[Tree] = {
-    val Select(conversion, _) = strip(atomic)
-    val Apply(convert, _) = strip(conversion)
-    val expectedType = convert.tpe.params.head.tpe
-    variableAddress(variable, expectedType) match {
+  protected def rewriteAtomicVariable(atomic: Select): Tree = {
+    val rewritten = strip(atomic.qualifier) match {
+      case Apply(convert, List(variable)) if convert.symbol.owner == AtomicModuleClass =>
+        variableAddress(strip(variable), convert.tpe.params.head.tpe)
+      case _ => Left(AtomicInterop.NotVariable)
+    }
+    rewritten match {
       case Right(address) =>
-        val tpe = atomic.tpe.dealiasWiden
+        val tpe = atomic.tpe.finalResultType.dealiasWiden
         val constructor = tpe.typeSymbol.primaryConstructor
         val select = Select(New(TypeTree(tpe)).setType(tpe), constructor)
           .setType(tpe.memberType(constructor))
-        Some(atPos(atomic.pos)(Apply(select, List(address)).setType(tpe)))
+        atPos(atomic.pos)(Apply(select, List(address)).setType(tpe))
       case Left(message) =>
-        reporter.error(variable.pos, message)
-        None
+        reporter.error(atomic.qualifier.pos, message)
+        atomic
+    }
+  }
+
+  private def isAtomic(tpe: Type): Boolean = tpe != null && AtomicClasses.contains(tpe.dealiasWiden.typeSymbol)
+
+  /** Atomics are addresses the GC does not see in the heap, and outlive the memory of a pointer there: keeps them in
+   *  the method that takes them. Boxed ones are found in NirGenExpr.
+   */
+  protected class AtomicEscapeCheck extends Traverser {
+    private val definedIn = scala.collection.mutable.Map.empty[Symbol, Tree]
+    private var scope: Tree = EmptyTree
+
+    private def inScope(tree: Tree)(body: => Unit): Unit = {
+      val saved = scope
+      scope = tree
+      try body
+      finally scope = saved
+    }
+
+    override def traverse(tree: Tree): Unit = tree match {
+      case ValDef(_, _, tpt, _) =>
+        val sym = tree.symbol
+        if (isAtomic(tpt.tpe)) {
+          if (sym.owner.isClass) reporter.error(tree.pos, AtomicInterop.stored("a field"))
+          else if (sym.isLazy) reporter.error(tree.pos, AtomicInterop.stored("a lazy val"))
+          else definedIn(sym) = scope
+        }
+        super.traverse(tree)
+      case _: Bind =>
+        if (tree.symbol.isTerm && isAtomic(tree.symbol.tpe)) definedIn(tree.symbol) = scope
+        super.traverse(tree)
+      case _: DefDef | _: Function | _: ImplDef =>
+        // Values of traits have only a getter
+        val sym = tree.symbol
+        if (tree.isInstanceOf[DefDef] && sym.isGetter && sym.owner.isTrait && isAtomic(sym.tpe.finalResultType))
+          reporter.error(tree.pos, AtomicInterop.stored("a field"))
+        inScope(tree)(super.traverse(tree))
+      case _: Ident =>
+        if (definedIn.get(tree.symbol).exists(_ ne scope)) reporter.error(tree.pos, AtomicInterop.Captured)
+      case Apply(fun, args) if definedIn.nonEmpty =>
+        traverse(fun)
+        val params = if (fun.tpe == null) Nil else fun.tpe.params
+        args.zipAll(params, EmptyTree, NoSymbol).foreach {
+          case (arg, param) if param.isByNameParam => inScope(arg)(traverse(arg))
+          case (arg, _)                            => traverse(arg)
+        }
+      case _ => super.traverse(tree)
     }
   }
 
@@ -149,7 +191,7 @@ private[nscplugin] trait AtomicInterop[G <: Global with Singleton] {
         Left(s"Atomic operations are not supported on the local variable $name, use a field or a pointer")
 
       case _ =>
-        Left("Atomic operations need a variable: a `var` of a class or an object, an element of an array or `!ptr`")
+        Left(AtomicInterop.NotVariable)
     }
   }
 

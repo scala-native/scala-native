@@ -1360,7 +1360,6 @@ trait NirGenExpr(using Context) {
         case CQUOTE                       => genCQuoteOp(app)
         case CLASS_FIELD_RAWPTR           => genClassFieldRawPtr(app)
         case FIELD_RAWPTR                 => genFieldRawPtr(app)
-        case ATOMIC_VARIABLE              => genAtomicVariable(app)
         case SIZE_OF                      => genSizeOf(app)
         case ALIGNMENT_OF                 => genAlignmentOf(app)
         case REFLECT_SELECTABLE_SELECTDYN =>
@@ -1442,6 +1441,8 @@ trait NirGenExpr(using Context) {
 
       val tpe = tpt.typeOpt
       val sym = tpe.typeSymbol
+      if defnNir.AtomicClasses.contains(sym) then
+        report.error(AtomicInterop.Boxed, app.srcPos)
       if sym.isStruct then genApplyNewStruct(tpe, args)
       else if tpe.typeParams.isEmpty then {
         val ctor = fun.symbol
@@ -2979,12 +2980,6 @@ trait NirGenExpr(using Context) {
           nir.Val.Null
       }
       address(app.args.head)
-    }
-
-    // Only the ones no operation follows are left, see AtomicInterop
-    private def genAtomicVariable(app: Apply): nir.Val = {
-      report.error(AtomicInterop.NotFollowedByOperation, app.srcPos)
-      nir.Val.Null
     }
 
     def genClassFieldRawPtr(app: Apply): nir.Val = {

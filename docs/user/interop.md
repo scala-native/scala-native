@@ -560,8 +560,20 @@ Integers have also `fetchAdd`, `fetchSub`, `fetchAnd`, `fetchOr` and
 consistent, unless given a `MemoryOrder`. `Fence.thread` and `Fence.signal`
 are the fences.
 
-`.atomic` has to be followed by an operation, it cannot be stored or passed to
-a method: pass a pointer instead. It does not compile for local variables and
+The location can be kept in a local `val`, which checks an array index only
+once, passed to a method or returned. It does not compile to capture it in a
+closure, to store it in a field or to box it, e.g. in a collection: use the
+variable or a pointer there.
+
+``` scala
+def update(array: Array[Int], index: Int)(f: Int => Int): Unit = {
+  val element = array(index).atomic
+  var value = element.load()
+  while (!element.weakCompareAndSet(value, f(value))) value = element.load()
+}
+```
+
+`.atomic` does not compile for local variables and
 `var`s of traits, and in fields and arrays for the types that are boxed there,
 e.g. `Ptr` and `UInt`. These work behind pointers.
 

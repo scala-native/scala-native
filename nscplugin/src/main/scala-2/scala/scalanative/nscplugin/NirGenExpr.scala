@@ -1225,6 +1225,11 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
             tpe != sym.tpe.resultType
         }
       }
+      if (shouldBox) resTyEnteringPosterasure match {
+        case tpe: ErasedValueType if AtomicClasses.contains(tpe.valueClazz) =>
+          reporter.error(callTree.pos, AtomicInterop.Boxed)
+        case _ => ()
+      }
       buf.ret(
         if (!shouldBox) res
         else
@@ -3227,6 +3232,8 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
 
       val tpe = tpt.tpe
       val sym = tpe.typeSymbol
+      if (AtomicClasses.contains(sym))
+        reporter.error(app.pos, AtomicInterop.Boxed)
       sym match {
         case ArrayClass =>
           genApplyNewArray(tpe.typeArgs.head, args)
