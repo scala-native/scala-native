@@ -570,6 +570,15 @@ bool scalanative_StackOverflowGuards_isAboveOpenGuard(void *sp) {
         (char *)currentThreadInfo.stackGuardPage + resolvePageSize();
     return isInRange(sp, guardEnd, currentThreadInfo.stackBottom);
 }
+
+bool scalanative_StackOverflowGuards_closeGuardOffStack() {
+    int here;
+    if (isInRange(&here, currentThreadInfo.stackTop,
+                  currentThreadInfo.stackBottom))
+        return false;
+    protectStackGuardPage();
+    return true;
+}
 #endif
 
 void scalanative_StackOverflowGuards_check() {

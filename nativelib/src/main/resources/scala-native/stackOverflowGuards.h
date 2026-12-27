@@ -30,6 +30,10 @@ __attribute__((noreturn)) void scalanative_StackOverflowGuards_throwPending();
 #ifndef _WIN32
 /* Whether `sp` is above the open guard of this thread, which can be closed. */
 bool scalanative_StackOverflowGuards_isAboveOpenGuard(void *sp);
+/* Closes the open guard, which the stack is back above, unless this runs on
+ * the thread's own stack: from a signal handler on the sigaltstack, no frame
+ * of this call is inside the guard. */
+bool scalanative_StackOverflowGuards_closeGuardOffStack();
 #endif
 
 /* The page that recursive methods poll with trap-based yield points, set by
