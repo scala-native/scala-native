@@ -410,11 +410,11 @@ private[codegen] object LambdaEscapeAnalysis {
                 _: nir.Op.Fence | _: nir.Op.AtomicLoad |
                 _: nir.Op.AtomicFence =>
               ()
-            case nir.Op.Fieldstore(_, _, _, value) => escapeIfUses(value)
-            case nir.Op.Arraystore(_, _, _, value) => escapeIfUses(value)
-            case nir.Op.Varstore(_, value)         => escapeIfUses(value)
-            case nir.Op.Store(_, _, value, _, _)   => escapeIfUses(value)
-            case _                                 => escape()
+            case nir.Op.Fieldstore(_, _, _, value)  => escapeIfUses(value)
+            case nir.Op.Arraystore(_, _, _, value)  => escapeIfUses(value)
+            case nir.Op.Varstore(_, value)          => escapeIfUses(value)
+            case nir.Op.Store(_, _, value, _, _, _) => escapeIfUses(value)
+            case _                                  => escape()
           }
         case nir.Inst.Ret(v) =>
           if (isSite || !isTracked(v)) escape()

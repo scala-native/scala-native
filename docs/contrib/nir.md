@@ -210,6 +210,19 @@ types](http://llvm.org/docs/LangRef.html#floating-point-types).
 Corresponds to LLVM's [aggregate array
 type](http://llvm.org/docs/LangRef.html#array-type).
 
+### Vector
+
+``` text
+<N x $type>
+```
+
+A fixed number of values (lanes) of an integer, floating point or boolean type,
+which the CPU keeps in one register and processes at once. Corresponds to LLVM's
+[vector type](http://llvm.org/docs/LangRef.html#vector-type). Vectors hold no
+references, so the garbage collector never looks at them.
+
+Methods with vectors in their signature cannot be called by reflective calls.
+
 ### Function
 
 ``` text
@@ -367,20 +380,22 @@ Corresponds to LLVM's
 ### load
 
 ``` text
-[atomic] load[$type] $ptr [$order] [$access]
+[atomic] load[$type] $ptr [$order] [$access] [align $n]
 ```
 
 Load value of given type from memory. Corresponds to LLVM's
-[load](http://llvm.org/docs/LangRef.html#load-instruction).
+[load](http://llvm.org/docs/LangRef.html#load-instruction). The address has to
+be aligned as the type is, or to `n` bytes when given.
 
 ### store
 
 ``` text
-[atomic] store[$type] $ptr, $value [$order] [$access]
+[atomic] store[$type] $ptr, $value [$order] [$access] [align $n]
 ```
 
 Store value of given type to memory. Corresponds to LLVM's
-[store](http://llvm.org/docs/LangRef.html#store-instruction).
+[store](http://llvm.org/docs/LangRef.html#store-instruction). The address has
+to be aligned as the type is, or to `n` bytes when given.
 
 `$order` is the memory order of an atomic access. `$access` says what the
 access reads or writes: `field` (a field of an object), `arrayelem` (an element
@@ -486,6 +501,29 @@ ordering, any other is switched on. `atomicupdate` yields the previous value,
 [atomicrmw](http://llvm.org/docs/LangRef.html#atomicrmw-instruction),
 [cmpxchg](http://llvm.org/docs/LangRef.html#cmpxchg-instruction) and
 [fence](http://llvm.org/docs/LangRef.html#fence-instruction).
+
+### Operations on vectors
+
+`bin`, `comp` and `conv` accept vectors and work on each lane separately, only
+division and remainder of integers are not defined on them. The
+result of `comp` is a vector of booleans, the number of lanes stays the same in
+all conversions but `bitcast`, which only requires vectors of the same size.
+`fptosi` and `fptoui` of vectors convert values out of range to the closest
+integer, NaN to 0.
+
+``` text
+vectorextract $vector, $index
+vectorinsert $vector, $value, $index
+vectorshuffle $vector1, $vector2, <..$indexes>
+```
+
+Read a lane, copy a vector with one lane replaced, and select lanes of two
+vectors by constant indexes, where lanes of the second vector follow the lanes
+of the first one. The result is undefined when `$index` is not an index of a
+lane. Correspond to LLVM's
+[extractelement](http://llvm.org/docs/LangRef.html#extractelement-instruction),
+[insertelement](http://llvm.org/docs/LangRef.html#insertelement-instruction) and
+[shufflevector](http://llvm.org/docs/LangRef.html#shufflevector-instruction).
 
 ### sizeof
 
@@ -661,6 +699,14 @@ array $ty {..$values}
 ```
 
 Corresponds to LLVM's array value.
+
+### Vector
+
+``` text
+vectorvalue $ty <..$values>
+```
+
+Corresponds to LLVM's vector value, all lanes have to be constants.
 
 ### Local
 

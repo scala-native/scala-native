@@ -340,6 +340,38 @@ class BitcodeWriterTest {
     roundTrip(m.finish())
   }
 
+  @Test def vectorOperations(): Unit = {
+    val m = new ModuleBuilder("x86_64-unknown-linux-gnu")
+    import m.{constants, names, types}
+    val ints = types.vector(4, types.i32)
+    val floats = types.vector(4, types.float)
+    val f = m.function("f", types.function(ints, TypeIds(ints, floats, types.i32), varargs = false))
+    val fb = m.define(f)
+    var n = 0
+    def local(t: TypeId) = { n += 1; fb.newLocal(t, names.name("v", n, "")) }
+    fb.startBlock(fb.newBlock(names.name("entry")))
+    val a = fb.arg(0)
+    val x = fb.arg(1)
+    val mask = types.vector(4, types.i1)
+    val less = local(mask); fb.icmp(IntPredicate.Slt, a, a, less)
+    val equal = local(mask); fb.fcmp(FloatPredicate.Oeq, x, x, equal)
+    val both = local(mask); fb.bin(BinaryOp.And, Value.local(less), Value.local(equal), both)
+    val wide = local(ints); fb.cast(CastOp.SExt, Value.local(both), ints, wide)
+    val asFloat = local(floats); fb.cast(CastOp.SIToFP, Value.local(wide), floats, asFloat)
+    val narrow = local(types.vector(4, types.i8))
+    fb.cast(CastOp.Trunc, Value.local(wide), types.vector(4, types.i8), narrow)
+    val longs = types.vector(2, types.i64)
+    val bits = local(longs); fb.cast(CastOp.BitCast, Value.local(asFloat), longs, bits)
+    val back = local(ints); fb.cast(CastOp.BitCast, Value.local(bits), ints, back)
+    val one = Value.const(m.aggregate(ints, Values((1 to 4).map(i => Value.const(constants.int(types.i32, i))): _*)))
+    val sum = local(ints); fb.bin(BinaryOp.Add, Value.local(back), one, sum)
+    val changed = local(ints); fb.insertElement(Value.local(sum), fb.arg(2), fb.arg(2), changed)
+    fb.ret(Value.local(changed))
+    fb.finish()
+    m.place(f)
+    roundTrip(m.finish())
+  }
+
   @Test def globalsAndAttributes(): Unit = {
     val m = new ModuleBuilder("x86_64-unknown-linux-gnu")
     import m.{attributes, constants, types}

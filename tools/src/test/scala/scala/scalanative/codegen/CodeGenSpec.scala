@@ -77,6 +77,8 @@ abstract class CodeGenSpec extends OptimizerSpec {
             ScalaNative.codegen(config, optimized),
             1.minute
           )
+          // Also when one of them fails: the workdir is deleted afterwards
+          generators.foreach(Await.ready(_, 1.minute))
           val outfiles =
             Await.result(Future.sequence(generators), 1.minute)
 

@@ -539,7 +539,7 @@ private[codegen] abstract class AbstractCodeGen(
     case nir.Type.Size          => types.int(platform.sizeOfPtrBits)
     case nir.Type.Float         => types.float
     case nir.Type.Double        => types.double
-    case _: nir.Type.ArrayValue | _: nir.Type.StructValue |
+    case _: nir.Type.ArrayValue | _: nir.Type.StructValue | _: nir.Type.Vector |
         _: nir.Type.Function =>
       val known = typeCache.get(ty)
       if (known != null) ir.TypeId(known.intValue())
@@ -551,8 +551,9 @@ private[codegen] abstract class AbstractCodeGen(
               new ir.TypeIds(tys.map(llvmType(_).raw).toArray),
               false
             )
-          case f: nir.Type.Function => functionType(f)
-          case _                    => unreachable
+          case nir.Type.Vector(elem, n) => types.vector(n, llvmType(elem))
+          case f: nir.Type.Function     => functionType(f)
+          case _                        => unreachable
         }
         typeCache.put(ty, t.raw)
         t
@@ -749,6 +750,8 @@ private[codegen] abstract class AbstractCodeGen(
     case nir.Val.StructValue(vs) =>
       ir.Value.const(moduleBuilder.aggregate(llvmType(v.ty), values(vs)))
     case nir.Val.ArrayValue(_, vs) =>
+      ir.Value.const(moduleBuilder.aggregate(llvmType(v.ty), values(vs)))
+    case nir.Val.VectorValue(_, vs) =>
       ir.Value.const(moduleBuilder.aggregate(llvmType(v.ty), values(vs)))
     case nir.Val.ByteString(bytes) =>
       val data = java.util.Arrays.copyOf(bytes, bytes.length + 1)
@@ -1427,23 +1430,16 @@ private[codegen] abstract class AbstractCodeGen(
         genCall(result, callDef, unwind, inst.pos, inst.scopeId)
         dbgLocalValue(id, ty)(inst.pos, inst.scopeId)
 
-      case nir.Op.Load(ty, ptr, memoryOrder, access) =>
+      case nir.Op.Load(ty, ptr, memoryOrder, access, alignment) =>
         val atomicOrdering = this.atomicOrdering(memoryOrder)
         val isAtomic = atomicOrdering != ir.AtomicOrdering.NotAtomic
         val t = llvmType(ty)
         val p = value(ptr)
-        val align = ty match {
-          case nir.Type.Long | nir.Type.Double =>
-            ir.Alignment(MemoryLayout.accessAlignmentOf(ty).toInt)
-          case _ if isAtomic =>
-            ir.Alignment(MemoryLayout.accessAlignmentOf(ty).toInt)
-          case _ => ir.Alignment.Unspecified
-        }
         functionBuilder.load(
           t,
           p,
           result(),
-          align = align,
+          align = accessAlignment(ty, alignment),
           ordering = atomicOrdering
         )
         accessNodes(ty, access)
@@ -1455,13 +1451,13 @@ private[codegen] abstract class AbstractCodeGen(
         genDbgLine(inst.pos, inst.scopeId)
         dbgLocalValue(id, ty)(inst.pos, inst.scopeId)
 
-      case nir.Op.Store(ty, ptr, v, memoryOrder, access) =>
+      case nir.Op.Store(ty, ptr, v, memoryOrder, access, alignment) =>
         val sv = value(v)
         val p = value(ptr)
         functionBuilder.store(
           sv,
           p,
-          align = ir.Alignment(MemoryLayout.accessAlignmentOf(ty).toInt),
+          align = accessAlignment(ty, alignment),
           ordering = atomicOrdering(memoryOrder)
         )
         accessNodes(ty, access)
@@ -1629,6 +1625,12 @@ private[codegen] abstract class AbstractCodeGen(
     case nir.Op.Insert(aggr, v, indexes) =>
       val a = value(aggr)
       functionBuilder.insertValue(a, value(v), indexes.toArray, result)
+    case nir.Op.VectorExtract(vec, idx) =>
+      functionBuilder.extractElement(value(vec), value(idx), result)
+    case nir.Op.VectorInsert(vec, v, idx) =>
+      functionBuilder.insertElement(value(vec), value(v), value(idx), result)
+    case nir.Op.VectorShuffle(l, r, mask) =>
+      functionBuilder.shuffleVector(value(l), value(r), mask.toArray, result)
     case nir.Op.Bin(opcode, ty, l, r) =>
       val bin = opcode match {
         case nir.Bin.Iadd => ir.BinaryOp.Add
@@ -1785,6 +1787,14 @@ private[codegen] abstract class AbstractCodeGen(
   private def storageAlignment(ty: nir.Type): ir.Alignment =
     ir.Alignment(
       MemoryLayout.variableAlignmentOf(ty).toInt.max(platform.sizeOfPtr)
+    )
+
+  private def accessAlignment(
+      ty: nir.Type,
+      explicitly: Option[Int]
+  ): ir.Alignment =
+    ir.Alignment(
+      explicitly.getOrElse(MemoryLayout.accessAlignmentOf(ty).toInt)
     )
 
   private def atomicAlignment(ty: nir.Type): ir.Alignment =
