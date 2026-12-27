@@ -297,8 +297,10 @@ bool Heap_AddBlocks(Heap *heap, uint32_t count, bool contiguous, bool reuse) {
                 return true;
         }
 #endif
-        // Each retry has fewer released blocks left, so they end
-        return Heap_reclaim(heap, start, end, released) > 0;
+        Heap_reclaim(heap, start, end, released);
+        // Also when only a part of a run above was returned. Each retry has
+        // fewer released blocks left, so they end.
+        return heap->releasedBlockCount < released;
     }
     uint32_t reclaimed = reuse ? Heap_reclaim(heap, start, end, count) : 0;
     uint32_t extension = count - reclaimed;
