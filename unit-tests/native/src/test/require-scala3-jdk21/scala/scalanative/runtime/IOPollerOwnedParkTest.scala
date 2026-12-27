@@ -6,6 +6,7 @@ import org.junit.Assert._
 import org.junit.Assume._
 import org.junit.{After, Before, Test}
 
+import scala.scalanative.meta.LinktimeInfo.isWindows
 import scala.scalanative.runtime.IOPoller.Interest
 import scala.scalanative.runtime.io.EventQueue.Backend
 import scala.scalanative.runtime.io.IOTestUtils._
@@ -259,6 +260,7 @@ abstract class IOPollerOwnedParkSuite {
    *  the release or reach the next file behind that number.
    */
   @Test def releaseAfterDevNullOverTheFd(): Unit = {
+    assumeFalse("needs dup2", isWindows)
     val (a, b) = nonBlockingPair()
     val keep = dup(a) // the old file stays open: epoll keeps its registration
     val (c, d) = nonBlockingPair()
