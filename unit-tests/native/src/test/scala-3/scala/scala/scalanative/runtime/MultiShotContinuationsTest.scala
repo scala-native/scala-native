@@ -92,9 +92,19 @@ class MultiShotContinuationsTest extends ContinuationsApiTest:
     then
       val depth = 20000
       assertEquals(-1, boundary[Int](resumeNested(depth)))
-      // Above the smallest stack pthreads accept
-      val result = onThread(256L * 1024)(nested(1))
-      assertEquals((2 + depth) + 1 + depth, result)
+      // Above the smallest stack pthreads accept, again on released blocks
+      val expected = (2 + depth) + 1 + depth
+      for _ <- 1 to 3 do
+        assertEquals(expected, onThread(256L * 1024)(nested(1)))
+      // and on several threads at once
+      val results = new scala.Array[Any](4)
+      val threads = scala.Array.tabulate(results.length) { i =>
+        val run: Runnable = () => results(i) = nested(1)
+        new Thread(null, run, s"resume-$i", 256L * 1024)
+      }
+      threads.foreach(_.start())
+      threads.foreach(_.join())
+      results.foreach(assertEquals(expected, _))
 
   @Test def cannotCaptureAcrossOneShotBoundary(): Unit =
     if isMultiShotContinuationsSupported then

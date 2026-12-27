@@ -377,21 +377,18 @@ struct Continuation {
     volatile void **return_slot;
     lh_jmp_buf buf;
 
-    /* When non-NULL, the heap block for this continuation's stack fragment
-     * (carrier stack overflow). Layout: [heap_stack_fragment,
-     * +HEAP_FRAGMENT_SLACK, +size]; the copied fragment is at block+slack so
-     * the resumed code can grow the stack into the slack.
-     * Allocated via continuation_alloc_fn(alloc_arg), whose owner keeps it
-     * until the continuation is collected, so it is kept for every later
-     * resume on the heap. heap_fragment_alloc_size is the allocation size (0
-     * if not allocated yet). While an invocation runs on it, it is busy, and
-     * another resume on the heap gets a block of its own. */
-    void *heap_stack_fragment;
-    size_t heap_fragment_alloc_size;
-    atomic_bool heap_fragment_busy;
+    /* Heap blocks for the stack fragment, used when the carrier stack has no
+     * room for it. Layout: [block, +HEAP_FRAGMENT_SLACK, +size]; the copied
+     * fragment is at block+slack so the resumed code can grow the stack into
+     * the slack. Allocated via continuation_alloc_fn(alloc_arg), whose owner
+     * keeps them until the continuation is collected. A block is taken off
+     * this list, linked through its first word, while an invocation runs on
+     * it, so nested resumes get blocks of their own. */
+    void *idle_fragments;
+    atomic_flag fragments_lock;
 
     /* alloc_arg passed at suspend; used at resume to allocate
-     * heap_stack_fragment via continuation_alloc_fn (non-moving GC). */
+     * heap fragments via continuation_alloc_fn (non-moving GC). */
     void *alloc_arg;
 
     char stack[];
@@ -565,9 +562,8 @@ continuation_capture(ContinuationBoundaryLabel b, void *stack_top,
     continuation->stack_top = stack_top;
     continuation->handlers = head;
     continuation->size = stack_size;
-    continuation->heap_stack_fragment = NULL;
-    continuation->heap_fragment_alloc_size = 0;
-    atomic_init(&continuation->heap_fragment_busy, false);
+    continuation->idle_fragments = NULL;
+    atomic_flag_clear(&continuation->fragments_lock);
     continuation->alloc_arg = alloc_arg;
     // C code in between may have redzones there
     Asan_unpoison(stack_top, (size_t)stack_size);
@@ -782,8 +778,36 @@ static SN_ThreadLocal bool resume_fragment_unreserved = false;
 typedef struct {
     void *block;
     size_t size;
-    bool cached;
 } FragmentClaim;
+
+static void fragments_lock(Continuation *continuation) {
+    while (atomic_flag_test_and_set_explicit(&continuation->fragments_lock,
+                                             memory_order_acquire))
+        ;
+}
+
+static void fragments_unlock(Continuation *continuation) {
+    atomic_flag_clear_explicit(&continuation->fragments_lock,
+                               memory_order_release);
+}
+
+static void *fragment_take(Continuation *continuation) {
+    fragments_lock(continuation);
+    void **block = continuation->idle_fragments;
+    if (block != NULL) {
+        continuation->idle_fragments = *block;
+        *block = NULL;
+    }
+    fragments_unlock(continuation);
+    return block;
+}
+
+static void fragment_give_back(Continuation *continuation, void *block) {
+    fragments_lock(continuation);
+    *(void **)block = continuation->idle_fragments;
+    continuation->idle_fragments = block;
+    fragments_unlock(continuation);
+}
 
 // Set by the resumer, taken before the fragment is installed.
 static SN_ThreadLocal volatile FragmentClaim *resume_fragment_claim = NULL;
@@ -817,11 +841,10 @@ void __continuation_resume_impl(void *tail, Continuation *continuation,
     diff = continuation_address_diff(target, continuation->stack_top);
 
     /* Use a heap-allocated fragment (reused from
-     * continuation->heap_stack_fragment or newly allocated via
+     * continuation->idle_fragments or newly allocated via
      * continuation_alloc_fn) if the stack has no room: the resumer has then
-     * not reserved any, so this frame overlaps the target. The block stays
-     * cached across resumes on the carrier: its owner keeps every block it
-     * allocated, so a new one per heap resume would only add up. A block
+     * not reserved any, so this frame overlaps the target. Its owner keeps
+     * every block it allocated, so released blocks are reused, but a block
      * still in use by an outer invocation is not shared. */
     {
         volatile FragmentClaim *claim = resume_fragment_claim;
@@ -831,12 +854,8 @@ void __continuation_resume_impl(void *tail, Continuation *continuation,
         resume_fragment_unreserved = false;
         if (use_heap) {
             size_t need = (size_t)continuation->size + HEAP_FRAGMENT_SLACK;
-            void *block = continuation->heap_stack_fragment;
-            bool cached =
-                block != NULL &&
-                continuation->heap_fragment_alloc_size >= need &&
-                !atomic_exchange(&continuation->heap_fragment_busy, true);
-            if (!cached) {
+            void *block = fragment_take(continuation);
+            if (block == NULL) {
                 block = continuation_alloc_fn((unsigned long)need,
                                               continuation->alloc_arg);
                 if (block == NULL) {
@@ -846,17 +865,10 @@ void __continuation_resume_impl(void *tail, Continuation *continuation,
                         "overflow\n",
                         (unsigned long)need);
                 }
-                if (continuation->heap_stack_fragment == NULL) {
-                    atomic_store(&continuation->heap_fragment_busy, true);
-                    continuation->heap_stack_fragment = block;
-                    continuation->heap_fragment_alloc_size = need;
-                    cached = true;
-                }
             }
             if (claim != NULL) {
                 claim->block = block;
                 claim->size = need;
-                claim->cached = cached;
             }
             target = (char *)block + HEAP_FRAGMENT_SLACK;
             diff = continuation_address_diff(target, continuation->stack_top);
@@ -1060,7 +1072,7 @@ void __continuation_resume_impl(void *tail, Continuation *continuation,
 }
 
 // Clears the heap block an invocation has left, so that the stale frames keep
-// nothing reachable, and lets the next resume reuse it.
+// nothing reachable, and gives it back for the next resume.
 static void release_fragment(Continuation *continuation,
                              volatile FragmentClaim *claim) {
     if (claim->block == NULL)
@@ -1068,8 +1080,7 @@ static void release_fragment(Continuation *continuation,
     // Instrumented frames that unwound may have left redzones there
     Asan_unpoison(claim->block, claim->size);
     memset(claim->block, 0, claim->size);
-    if (claim->cached)
-        atomic_store(&continuation->heap_fragment_busy, false);
+    fragment_give_back(continuation, claim->block);
     claim->block = NULL;
 }
 
@@ -1093,7 +1104,7 @@ void *scalanative_continuation_multishot_resume(Continuation *continuation,
      * blindly clearing TLS) on both normal and exceptional paths.
      *
      * An invocation that suspends past this resume never comes back here:
-     * its heap block, if any, stays busy.
+     * its heap block, if any, is not reused.
      */
     volatile Exception caught = NULL;
     volatile FragmentClaim claim = {.block = NULL};
