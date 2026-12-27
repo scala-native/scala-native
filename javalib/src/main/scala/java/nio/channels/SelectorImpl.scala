@@ -95,7 +95,7 @@ private[channels] final class SelectorImpl(selProvider: SelectorProvider)
       att: Object
   ): SelectionKey = ch match {
     case c: SelChImpl if ch.provider() eq provider() =>
-      val k = registration {
+      registration {
         // Checked under regLock: close() deregisters what it finds under it.
         ensureOpen()
         val fd = c.selectorFd
@@ -107,14 +107,13 @@ private[channels] final class SelectorImpl(selProvider: SelectorProvider)
         val key = new SelectionKeyImpl(c, this, fd, nextSeq)
         nextSeq += 1
         key.initInterest(ops)
+        key.attach(att) // before a selection can see the key
         byFd(fd) = key
         key.updatePending = true
         updates.add(key)
         keySet.add(key)
         key
       }
-      k.attach(att)
-      k
     case _ => throw new IllegalSelectorException()
   }
 
