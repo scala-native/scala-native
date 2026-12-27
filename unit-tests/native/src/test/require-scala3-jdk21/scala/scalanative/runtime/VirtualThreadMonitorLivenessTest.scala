@@ -279,6 +279,36 @@ class VirtualThreadMonitorLivenessTest {
     } finally scheduler.shutdown()
   }
 
+  /** The same for a lightweight lock, where the scheduler of one contender must
+   *  not hold up the others either.
+   */
+  @Test def rejectedContenderRunsOnceItsSchedulerAccepts(): Unit = {
+    AssumesHelper.assumeSupportsVirtualThreads()
+
+    val lock = new Object
+    val rejecting = new RejectingScheduler
+    val accepting = new SingleCarrierScheduler
+    val first = rejecting.newThread(() => lock.synchronized {})
+    val second = accepting.newThread(() => lock.synchronized {})
+
+    try {
+      lock.synchronized {
+        first.start()
+        rejecting.awaitUnmounted()
+        second.start()
+        accepting.awaitUnmounted()
+        rejecting.reject = true
+      }
+      join(second)
+      assertEquals(Thread.State.RUNNABLE, first.getState())
+      rejecting.reject = false
+      join(first)
+    } finally {
+      rejecting.shutdown()
+      accepting.shutdown()
+    }
+  }
+
   @Test def rejectedNotifiedWaiterRunsOnceItsSchedulerAccepts(): Unit =
     rejectedWaiterRunsOnceItsSchedulerAccepts { (lock, _, _) =>
       lock.synchronized(lock.notify())
@@ -1034,7 +1064,9 @@ private object VirtualThreadMonitorLivenessTest {
     thread
   }
 
-  /** Contenders of a lightweight lock poll it, those of a monitor queue. */
+  /** Only a monitor has a queue: the contenders of a lightweight lock are all
+   *  woken at once.
+   */
   def inflate(owned: Object): Unit = owned.wait(0, 1)
 
   def await(latch: CountDownLatch): Unit =

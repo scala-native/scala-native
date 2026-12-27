@@ -2,6 +2,7 @@ package scala.scalanative.runtime
 package monitor
 
 import scala.scalanative.annotation.{alwaysinline, nospecialize}
+import scala.scalanative.meta.LinktimeInfo.isVirtualThreadsSupported
 import scala.scalanative.runtime.Intrinsics._
 import scala.scalanative.runtime.ffi.stdatomic._
 import scala.scalanative.runtime.ffi.stdatomic.memory_order._
@@ -11,7 +12,8 @@ import LockWord._
 /** Lightweight lock: the lock word of an object only tells whether it is
  *  locked. The owner is the thread whose [[LockStack]] contains the object.
  *  Contention and `wait` inflate the lock to an [[ObjectMonitor]], found
- *  through the [[MonitorTable]], until the monitor is idle again.
+ *  through the [[MonitorTable]], until the monitor is idle again. Virtual
+ *  threads wait for that in the [[LightweightWaiters]].
  *
  *  Invariants:
  *    - an object is in the lock stack of a thread exactly while that thread
@@ -181,11 +183,40 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
           done = lockInflated(lockStack, thread, spare)
         }
       } else if (lockStack != null && reenter(obj, lockStack)) done = true
-      else {
-        waitingOnMonitorEnter(awaitLightweightLock(obj, lockStack, thread))
-        done = true
-      }
+      else
+        thread match {
+          // Leaves the carrier to other threads: the owner can be one of them
+          case thread: VirtualThread
+              if !thread.isPinned && (!spinWhileLightweight() ||
+              LightweightWaiters.await(obj, thread)) =>
+            ()
+          case _ =>
+            waitingOnMonitorEnter(awaitLightweightLock(obj, lockStack, thread))
+            done = true
+        }
     }
+  }
+
+  // Whether another thread still holds the lightweight lock after a short time
+  private def spinWhileLightweight(): Boolean = {
+    var spins = 0
+    while (spins < MaxSpins && lockWord.isLightweight) {
+      spins += 1
+      NativeThread.onSpinWait()
+    }
+    lockWord.isLightweight
+  }
+
+  /** Flags the lightweight lock of another thread as contended: its owner then
+   *  inflates it to release it. False when the lock is no longer lightweight.
+   */
+  private[monitor] def markContended(): Boolean = {
+    var word = lockWord
+    while (word.isLightweight && !word.isContended) {
+      casState(Tag.Lightweight, Tag.Lightweight | ContendedMask)
+      word = lockWord
+    }
+    word.isLightweight
   }
 
   // Counts another entry of a lightweight lock this thread holds
@@ -219,16 +250,15 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
           spare.keepInflated()
         }
         done = lockInflated(lockStack, thread, spare)
-      } else if (spins <= 8) {
+      } else if (spins < MaxSpins) {
         spins += 1
         NativeThread.onSpinWait()
       } else {
-        if (!word.isContended)
-          casState(Tag.Lightweight, Tag.Lightweight | ContendedMask)
+        markContended()
         thread match {
           case _: VirtualThread =>
-            // Avoid pinning a carrier while contending on a lightweight lock.
-            // VirtualThread.yield() lets the owner run and release the lock.
+            // Pinned: yield() keeps the carrier but lets the owner run on
+            // another one and release the lock.
             Thread.`yield`()
           case _ =>
             val native = NativeThread.currentNativeThread
@@ -357,16 +387,24 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
         if (lockWord.isInflated) monitor = monitorOf(obj, lockStack)
         else {
           lockStack.remove(obj)
+          MonitorTable.lock() // See LightweightWaiters
           storeState(Tag.Unlocked)
+          MonitorTable.unlock()
         }
       }
       // Inflated for its contenders, which are about to queue
-      if (monitor != null) {
-        monitor.keepInflated()
-        monitor.exit(lockStack.thread, mayDeflate = false)
-      }
+      try
+        if (monitor != null) {
+          monitor.keepInflated()
+          monitor.exit(lockStack.thread, mayDeflate = false)
+        }
+      finally wakeWaiters(obj)
     }
   }
+
+  // The lock word of `obj` changed from a lightweight, contended one
+  @alwaysinline private def wakeWaiters(obj: Object): Unit =
+    if (isVirtualThreadsSupported) LightweightWaiters.wakeAll(obj)
 
   /** The monitor of a lock the caller has to own. For a lightweight lock:
    *  inflated when `inflate` (waiting needs a monitor), otherwise null (no
@@ -378,7 +416,12 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
     val monitor = if (lockWord.isInflated) monitorOf(obj, lockStack) else null
     if (monitor != null) monitor
     else if (lockStack != null && lockStack.contains(obj))
-      if (inflate) inflateOwned(obj, lockStack) else null
+      if (inflate) {
+        val inflated = inflateOwned(obj, lockStack)
+        // From now on this lock is released through its monitor
+        wakeWaiters(obj)
+        inflated
+      } else null
     else throwNotOwner()
   }
 
@@ -393,6 +436,13 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
 }
 
 private[runtime] object BasicMonitor {
+  // Before a contender asks the owner of a lightweight lock to inflate it
+  private final val MaxSpins = 9
+
+  /** Loads what waiting for a monitor needs. A virtual thread that waits for
+   *  another one to initialize it would recurse, as that wait uses a monitor.
+   */
+  def ensureLoaded(): Unit = MonitorTable.reserve()
 
   /** The lock stack of the current thread; null while the thread has no
    *  NativeThread (an external thread being adopted), such a thread locks only

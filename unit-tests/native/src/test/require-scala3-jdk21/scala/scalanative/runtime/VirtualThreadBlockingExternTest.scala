@@ -81,6 +81,48 @@ class VirtualThreadBlockingExternTest {
     assertEquals("open", 2, afterOpen)
   }
 
+  /** The thread is about to block this very carrier, so it must not leave it
+   *  when the scheduler makes it wait for a lock.
+   */
+  @Test def compensatingThreadKeepsCarrier(): Unit = if (!isWindows) {
+    val gate = new Object
+    val locked, release = new CountDownLatch(1)
+    val owner = daemon { () =>
+      gate.synchronized {
+        locked.countDown()
+        release.await()
+      }
+    }
+    owner.start()
+    assertTrue(locked.await(10, TimeUnit.SECONDS))
+
+    var carrierBefore, carrierAfter: NativeThread = null
+    val scheduler = new NoDelayScheduler {
+      def execute(task: Runnable): Unit = daemon(task).start()
+      override def beginCarrierCompensatedBlock(carrier: Thread): Boolean = {
+        if (carrierBefore == null) {
+          carrierBefore = NativeThread.currentNativeThread
+          gate.synchronized(())
+          carrierAfter = NativeThread.currentNativeThread
+        }
+        false
+      }
+    }
+    val vt = withScheduler(scheduler) {
+      Thread.ofVirtual().unstarted(() => sleepInSelect(10))
+    }
+    vt.start()
+    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+    while (vt.getState() != Thread.State.BLOCKED &&
+        System.nanoTime() < deadline) Thread.sleep(1)
+    assertEquals(Thread.State.BLOCKED, vt.getState())
+    release.countDown()
+    vt.join(10000)
+    assertFalse("virtual thread did not terminate", vt.isAlive())
+    assertNotNull(carrierBefore)
+    assertSame("moved to another carrier", carrierBefore, carrierAfter)
+  }
+
   /** Makes the calling virtual thread one that parks right after its unparks:
    *  only such a thread leaves the wake-up of a carrier for later.
    */

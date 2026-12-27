@@ -21,9 +21,13 @@ trait VirtualThread extends Any { self: Thread =>
   def scheduler: VirtualThreadScheduler
 
   /** True when this virtual thread must block on its carrier instead of
-   *  unmounting, e.g. inside a native callback.
+   *  unmounting, e.g. inside a native callback, or while it prepares its
+   *  carrier for a blocking call.
    */
-  def isPinned: scala.Boolean = NativeThread.isInsideNativeCallback
+  def isPinned: scala.Boolean = NativeThread.isInsideNativeCallback || {
+    val native = NativeThread.currentNativeThread
+    native != null && native.carrierCompensationSuppressed
+  }
 
   /** Lightweight locks held by this virtual thread. Belongs to the virtual
    *  thread, not to its carrier, so it follows it across yields.

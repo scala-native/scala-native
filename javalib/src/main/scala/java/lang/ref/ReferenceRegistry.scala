@@ -170,7 +170,10 @@ private[java] object ReferenceRegistry {
           LockSupport.unpark(referenceHandlerThread)
         else {
           handlerState.compareAndSet(Idle, Requested)
-          handleCollectedReferences()
+          // A virtual thread cannot unmount inside the allocation
+          val previous = Proxy.setKeepsCarrier(true)
+          try handleCollectedReferences()
+          finally Proxy.setKeepsCarrier(previous)
         }
       } else handleCollectedReferences()
     }

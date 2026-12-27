@@ -12,8 +12,10 @@ import java.util.concurrent.{
 import org.junit.Assert._
 import org.junit.Test
 
+import org.scalanative.testsuite.runtime.NativeCallbackBlocking
+
 import scala.scalanative.junit.utils.AssumesHelper
-import scala.scalanative.unsafe.{CSize, extern, name}
+import scala.scalanative.unsafe.{CSize, extern, name, testlib}
 
 @extern
 private object ManagedScopeTestHelper {
@@ -56,7 +58,6 @@ class VirtualThreadMonitorEnterStateTest {
     AssumesHelper.assumeSupportsVirtualThreads()
 
     val gate = new Object
-    val lock = new Object
     val releaseGate = new AtomicBoolean(false)
     val enteredCompensation = new AtomicInteger(0)
     val compensationFinished = new CountDownLatch(1)
@@ -103,12 +104,15 @@ class VirtualThreadMonitorEnterStateTest {
         Thread
           .ofVirtual()
           .unstarted(() => {
-            lock.synchronized {}
+            // Pinned by the callback: blocks its carrier to enter a monitor
+            testlib.exec0(NativeCallbackBlocking.callback)
+            ()
           })
       } finally VirtualThread.setDefaultScheduler(previous)
 
     try {
-      lock.synchronized {
+      NativeCallbackBlocking.reset(NativeCallbackBlocking.Mode.MonitorEnter)
+      try {
         vt.start()
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(Timeout)
         while (enteredCompensation.get() == 0 && System.nanoTime() < deadline)
@@ -133,7 +137,7 @@ class VirtualThreadMonitorEnterStateTest {
           state = vt.getState()
         }
         assertEquals(Thread.State.BLOCKED, state)
-      }
+      } finally NativeCallbackBlocking.wake(vt)
     } finally {
       releaseGate.set(true)
       vt.join(TimeUnit.SECONDS.toMillis(Timeout))

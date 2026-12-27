@@ -1133,11 +1133,13 @@ private[java] final class VirtualThread(
   }
 
   /** Before this thread stops running without unmounting: makes up for a wake-up its unpark skipped. */
-  private def signalDeferredWork(): scala.Boolean =
+  private def signalDeferredWork(): scala.Boolean = pinned {
+    // Pinned: the signal is for the queue of this carrier
     carrierThread match {
       case carrier: VirtualThreadCarrier => carrier.signalDeferredWork()
       case _                             => false
     }
+  }
 
   /** Enters a state in which this thread parks on its carrier. */
   private def pinForCarrierPark(pinned: State): Unit = {
@@ -1146,7 +1148,7 @@ private[java] final class VirtualThread(
   }
 
   /** The VT keeps its carrier, so compensate at once to let other VTs run. */
-  private def yieldCarrier(): Unit =
+  private def yieldCarrier(): Unit = pinned {
     carrierThread match {
       case carrier: VirtualThreadCarrier =>
         carrier.signalDeferredWork()
@@ -1155,6 +1157,7 @@ private[java] final class VirtualThread(
         finally carrier.compensateImmediately = false
       case _ => Thread.nativeCompanion.yieldThread()
     }
+  }
 
   // ---------------------------------------------------------------------------
   // Termination & join
@@ -1314,9 +1317,11 @@ object VirtualThread {
 
   /** The first `Continuations.boundary` loads its modules. A mounted VT that loses that race to another carrier would
    *  wait for the module as a VT with no boundary to suspend to, so load them on the carrier before the first mount.
+   *  The same goes for the modules that such a wait needs.
    */
   private def ensureContinuationsLoaded(): Unit =
     if (!continuationsLoaded) {
+      Proxy.ensureMonitorsLoaded()
       Continuations.boundary[Unit](())
       continuationsLoaded = true
     }

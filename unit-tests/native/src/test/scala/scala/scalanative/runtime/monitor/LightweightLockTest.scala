@@ -479,7 +479,7 @@ object LightweightLockTest {
   }
 
   // Tag of the lock word, also checks that no other bit is used
-  private def state(obj: AnyRef): Int = {
+  private[monitor] def state(obj: AnyRef): Int = {
     assertOnlyState(obj)
     LockWord.of(obj).value & LockWord.Tag.Mask
   }

@@ -53,4 +53,20 @@ object Proxy {
 
   def defaultVirtualThreadScheduler: VirtualThreadScheduler =
     VirtualThread.defaultScheduler
+
+  /** Whether a virtual thread mounted on the current native thread has to keep
+   *  its carrier, and no other carrier is started when it blocks. Returns the
+   *  previous value.
+   */
+  def setKeepsCarrier(value: Boolean): Boolean = {
+    val native = NativeThread.currentNativeThread
+    if (native == null) false
+    else {
+      val previous = native.carrierCompensationSuppressed
+      native.carrierCompensationSuppressed = value
+      previous
+    }
+  }
+
+  def ensureMonitorsLoaded(): Unit = monitor.BasicMonitor.ensureLoaded()
 }
