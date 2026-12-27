@@ -24,8 +24,8 @@ import scala.scalanative.unsafe.{sizeOf => _, stackalloc => _, _}
  *    - Handoff succession: the exiting thread does not unlink the successor; it
  *      only nominates and wakes it. The wakee unlinks itself when it acquires.
  *    - Exit protocol: set successor, release owner (release store), fence, then
- *      unpark (or schedule VT via scheduleWithResume). No list modification on
- *      exit.
+ *      unpark (or schedule VT via scheduleWithResume). An exit only links the
+ *      new nodes back and removes cancelled ones from the tail.
  */
 private[monitor] class ObjectMonitor(obj: Object)
     extends WeakReference[Object](ObjectMonitor.weakReferent(obj)) {
@@ -103,13 +103,13 @@ private[monitor] class ObjectMonitor(obj: Object)
    */
   @volatile private var entryList: WaiterNode = _
 
-  /** Cached tail of entry list; set when building DLL on exit or appending on
-   *  notify; wakee updates when it unlinks and was the tail.
+  /** The tail of the entry list, once `linkEntryList` has linked it. Only for
+   *  the owner.
    */
   @volatile private var entryListTail: WaiterNode = _
 
   /** Ring list of waiting threads. Access limited by the modification lock.
-   *  Wait-set threads are moved to the entry list (tail) on notify; they remove
+   *  Wait-set threads are pushed on the entry list on notify; they remove
    *  themselves when they acquire the lock.
    */
   @volatile private var waitQueue: WaiterNode = _
@@ -289,24 +289,54 @@ private[monitor] class ObjectMonitor(obj: Object)
     }
   }
 
-  /** Pops any leading Cancelled tombstones from entryList head. Must only be
-   *  called while the current thread owns this monitor; cancelled nodes keep
-   *  their forward `next` link so concurrent read-only fallback scans never see
-   *  a prematurely truncated suffix.
+  /** Links back the nodes pushed since the last call and returns the oldest
+   *  entrant, null when there is none. Only the owner of this monitor may call
+   *  this and `removeFromEntryList`: others just push nodes, which `next` links
+   *  forward, and cancel their own.
+   *
+   *  Each node is linked once, so a long entry list does not slow down every
+   *  exit. All nodes behind one with a `prev` have been linked before.
    */
-  @tailrec private def pruneCancelledHead(): WaiterNode = {
-    val head = entryList
-    if (head == null) null
-    else if (head.state == WaiterNode.Cancelled) {
-      val next = head.next
-      if (casWaitList(entryListPtr, head, next)) {
-        head.prev = null
-        if (next != null) next.prev = null
-        else entryListTail = null
+  private def linkEntryList(): WaiterNode = {
+    var node = entryList
+    if (node == null) null
+    else {
+      var next = node.next
+      while (next != null && next.prev == null) {
+        next.prev = node
+        node = next
+        next = node.next
       }
-      pruneCancelledHead()
-    } else head
+      if (next == null) entryListTail = node
+      entryListTail
+    }
   }
+
+  /** `node.next` is kept, for threads that read the list concurrently. */
+  @tailrec private def removeFromEntryList(node: WaiterNode): Unit = {
+    linkEntryList()
+    val next = node.next
+    val prev = node.prev
+    if (prev != null) {
+      prev.next = next
+      if (next != null) next.prev = prev
+      else entryListTail = prev
+      node.prev = null
+    } else if (casWaitList(entryListPtr, node, next)) {
+      if (next != null) next.prev = null
+      else entryListTail = null
+    } else removeFromEntryList(node) // no longer the newest one
+  }
+
+  /** The oldest entrant that did not cancel. Only for the owner. */
+  @tailrec private def findOldestEntrant(): WaiterNode =
+    linkEntryList() match {
+      case null                                       => null
+      case tail if tail.state != WaiterNode.Cancelled => tail
+      case tail                                       =>
+        removeFromEntryList(tail)
+        findOldestEntrant()
+    }
 
   /** Acquires the monitor through `node`, already on the entry list. False when
    *  the monitor was deflated. After a failure the current thread owns the
@@ -316,50 +346,6 @@ private[monitor] class ObjectMonitor(obj: Object)
       currentThread: Thread,
       node: WaiterNode
   ): Boolean = {
-    // Owner-only unlink: only the monitor owner mutates interior entryList
-    // links; non-owner abnormal exits mark WaiterNode.Cancelled for lazy
-    // owner pruning so concurrent unlinks can never disconnect live waiters.
-    @tailrec def unlinkSelfFromEntryList(): Unit = {
-      val head = pruneCancelledHead()
-      if (head == null) ()
-      else if (head eq node) {
-        val next = node.next
-        if (!casWaitList(entryListPtr, node, next)) unlinkSelfFromEntryList()
-        else {
-          val liveHead = pruneCancelledHead()
-          if (liveHead != null) liveHead.prev = null
-          else entryListTail = null
-        }
-      } else {
-        var prev = head
-        var cur = head.next
-        var removedSelf = false
-        while ((cur != null) && !removedSelf) {
-          val next = cur.next
-          if (cur eq node) {
-            prev.next = next
-            if (next != null) next.prev = prev
-            else entryListTail = prev
-            removedSelf = true
-          } else if (cur.state == WaiterNode.Cancelled) {
-            cur.prev = null
-            prev.next = next
-            if (next != null) next.prev = prev
-            else entryListTail = prev
-            cur = next
-          } else {
-            prev = cur
-            cur = next
-          }
-        }
-        if (head.state == WaiterNode.Cancelled) {
-          val liveHead = pruneCancelledHead()
-          if (liveHead != null) liveHead.prev = null
-          else entryListTail = null
-        }
-      }
-    }
-
     var wasNominatedOrStarving = false
     var unmountedCounted = currentThread.isInstanceOf[VirtualThread]
 
@@ -502,9 +488,8 @@ private[monitor] class ObjectMonitor(obj: Object)
 
       // Current thread now owns the monitor; unlink self from the entry list.
       node.clearTimedParkHint()
-      unlinkSelfFromEntryList()
+      removeFromEntryList(node)
       node.next = null
-      node.prev = null
 
       if (successorThread eq currentThread) successorThread = null
       node.state = WaiterNode.Active
@@ -555,47 +540,11 @@ private[monitor] class ObjectMonitor(obj: Object)
     // Exit loop: hand off to a waiter when needed, release ownership, then
     // either delegate via successor or stop if another thread owns next steps.
     //
-    //   if (no successor && entry list has live waiter) → prune cancelled,
-    //     build DLL, wake oldest live tail, stop
+    //   if (no successor && entry list has live waiter) → wake the oldest, stop
     //   release owner; fence
     //   if (entry list empty || successor set) → stop
     //   if (try reacquire fails) → stop
     //   else loop
-    def pruneCancelledAndFindTail(): WaiterNode = {
-      var tail: WaiterNode = null
-      var retry = true
-      while (retry) {
-        val head = pruneCancelledHead()
-        if (head == null) {
-          tail = null
-          retry = false
-        } else {
-          head.prev = null
-          var prev = head
-          var cur = head.next
-          while (cur != null) {
-            val next = cur.next
-            if (cur.state == WaiterNode.Cancelled) {
-              cur.prev = null
-              prev.next = next
-              if (next != null) next.prev = prev
-            } else {
-              cur.prev = prev
-              prev = cur
-            }
-            cur = next
-          }
-          entryListTail = prev
-          if (prev.state == WaiterNode.Cancelled) {
-            retry = true
-          } else {
-            tail = prev
-            retry = false
-          }
-        }
-      }
-      tail
-    }
 
     // Starvation handoff: platform threads and pinned VTs receive direct
     // ownership so no barging thread can intervene; unpinned VTs never receive
@@ -605,14 +554,12 @@ private[monitor] class ObjectMonitor(obj: Object)
     @alwaysinline def handOffToStarving(): Boolean = {
       val starving = starvingThread
       starving != null && {
-        var cur = entryList
-        var found: WaiterNode = null
-        while (cur != null && (found eq null)) {
-          if ((cur.thread eq starving) &&
-              (cur.state != WaiterNode.Cancelled)) {
-            found = cur
-          }
-          cur = cur.next
+        // From the oldest one: it was woken first, so it is most likely starving
+        var found = linkEntryList()
+        while (found != null &&
+            ((found.thread ne starving) ||
+            found.state == WaiterNode.Cancelled)) {
+          found = found.prev
         }
         if (found == null) {
           starvingLeaseStartNanos = 0L
@@ -663,9 +610,9 @@ private[monitor] class ObjectMonitor(obj: Object)
     while (looping) {
       if (handOffToStarving()) looping = false
       else if (successorThread == null) {
-        val tail = pruneCancelledAndFindTail()
-        if (tail != null) {
-          onExit(tail)
+        val oldest = findOldestEntrant()
+        if (oldest != null) {
+          onExit(oldest)
           looping = false
         }
       }
@@ -1394,8 +1341,8 @@ private object ObjectMonitor {
     @volatile var waitResume: ResumeSlot = null
 
     /** Set atomically by VT blockForMonitorEnter so monitor exit can schedule
-     *  the VT. Cleared only by the waiter in its finally; unblock() rejects
-     *  stale (resume, generation) pairs via isActiveResume.
+     *  the VT. Cleared only by the waiter in its finally; the VT rejects stale
+     *  (resume, generation) pairs via isActiveResume.
      */
     @volatile var enterResume: ResumeSlot = null
 
