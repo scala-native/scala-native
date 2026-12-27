@@ -1,6 +1,7 @@
 package scala.scalanative.runtime.io
 
 import java.io.IOException
+import java.lang.impl.Interruptible
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.locks.ReentrantLock
 
@@ -36,12 +37,27 @@ abstract class EventQueue private[io] () extends AutoCloseable {
   final def supportsEdgeTriggered: Boolean = backend.supportsEdgeTriggered
 
   // Not a monitor: a contended monitor parks a virtual thread's carrier.
-  protected final val lock = new ReentrantLock()
+  private val lock = new ReentrantLock()
+
+  /** Takes the lock. A close on interrupt may use this queue, so it must not
+   *  run on a thread that holds the lock: the result goes to [[unlock]], which
+   *  runs it if an interrupt came meanwhile.
+   */
+  protected final def acquire(): AnyRef = {
+    val suspended = Interruptible.suspend()
+    lock.lock()
+    suspended
+  }
+
+  protected final def unlock(suspended: AnyRef): Unit = {
+    lock.unlock()
+    Interruptible.resume(suspended)
+  }
 
   @inline protected final def locked[T](body: => T): T = {
-    lock.lock()
+    val suspended = acquire()
     try body
-    finally lock.unlock()
+    finally unlock(suspended)
   }
 
   protected final val handles = new HandleTable

@@ -72,9 +72,9 @@ private[io] final class PollQueue extends EventQueue {
       else {
         // Not `locked`: its by-name body allocates a closure and boxes the
         // count on every poll.
-        lock.lock()
+        val suspended = acquire()
         try collect(events, ready)
-        finally lock.unlock()
+        finally unlock(suspended)
       }
     }
   }

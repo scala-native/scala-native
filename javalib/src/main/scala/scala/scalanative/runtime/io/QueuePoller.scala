@@ -1,6 +1,7 @@
 package scala.scalanative.runtime.io
 
 import java.io.IOException
+import java.lang.impl.Interruptible
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.locks.{LockSupport, ReentrantLock}
 
@@ -53,34 +54,25 @@ private[scalanative] class QueuePoller(openQueue: () => EventQueue)
   // lock-free emptiness check in `unparkRetired`.
   @volatile private var retired: List[Waiter] = Nil
 
-  /** Takes `lock`; true if the thread was interrupted meanwhile (its status is
-   *  then clear). `lock.lock()` would re-assert such an interrupt with
-   *  `Thread.interrupt` while holding `lock`, which runs the thread's
-   *  `Interruptible`: a channel closing on interrupt, whose close wakes its
-   *  waiters through this poller and so needs `lock` too. The thread that
-   *  interrupted holds the channel's close lock meanwhile, so both would wait
-   *  on each other. [[unlock]] re-asserts the interrupt after releasing.
+  /** Takes `lock`. A channel's close on interrupt wakes its waiters through
+   *  this poller, so it must not run on a thread that holds `lock`: the result
+   *  goes to [[unlock]], which runs it if an interrupt came meanwhile.
    */
-  private def acquire(): Boolean = {
-    var interrupted = false
-    var held = false
-    while (!held)
-      try {
-        lock.lockInterruptibly()
-        held = true
-      } catch { case _: InterruptedException => interrupted = true }
-    interrupted
+  private def acquire(): AnyRef = {
+    val suspended = Interruptible.suspend()
+    lock.lock()
+    suspended
   }
 
-  private def unlock(interrupted: Boolean): Unit = {
+  private def unlock(suspended: AnyRef): Unit = {
     lock.unlock()
-    if (interrupted) Thread.currentThread().interrupt()
+    Interruptible.resume(suspended)
   }
 
   @inline private def locked[T](body: => T): T = {
-    val interrupted = acquire()
+    val suspended = acquire()
     try body
-    finally unlock(interrupted)
+    finally unlock(suspended)
   }
 
   /** Closes the queue and its thread, for an owner that is done with this
@@ -223,14 +215,14 @@ private[scalanative] class QueuePoller(openQueue: () => EventQueue)
     if (fd >= 0 && fd <= Int.MaxValue) {
       var reader: Waiter = null
       var writer: Waiter = null
-      val interrupted = acquire()
+      val suspended = acquire()
       try {
         val e = entry(fd.toInt)
         if (e != null) {
           reader = resolved(e.takeReader(), ready = false)
           writer = resolved(e.takeWriter(), ready = false)
         }
-      } finally unlock(interrupted)
+      } finally unlock(suspended)
       unparkAll(reader, writer)
     }
 
@@ -238,7 +230,7 @@ private[scalanative] class QueuePoller(openQueue: () => EventQueue)
     if (fd >= 0 && fd <= Int.MaxValue) {
       var reader: Waiter = null
       var writer: Waiter = null
-      val interrupted = acquire()
+      val suspended = acquire()
       try {
         val e = entry(fd.toInt)
         if (e != null) {
@@ -253,7 +245,7 @@ private[scalanative] class QueuePoller(openQueue: () => EventQueue)
             catch { case _: IllegalStateException => () } // closed meanwhile
         }
       } finally {
-        unlock(interrupted)
+        unlock(suspended)
         unparkQuietly(reader)
         unparkQuietly(writer)
       }
@@ -688,7 +680,7 @@ private[scalanative] class QueuePoller(openQueue: () => EventQueue)
     }
 
     if (nLocking > 0) {
-      val interrupted = acquire()
+      val suspended = acquire()
       try {
         var k = 0
         while (k < nLocking) {
@@ -698,7 +690,7 @@ private[scalanative] class QueuePoller(openQueue: () => EventQueue)
           catch { case _: Throwable => () }
           k += 1
         }
-      } finally unlock(interrupted)
+      } finally unlock(suspended)
     }
 
     i = 0

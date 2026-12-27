@@ -1,7 +1,9 @@
 package scala.scalanative.runtime
 
-import java.nio.channels.ClosedByInterruptException
 import java.nio.channels.spi.AbstractInterruptibleChannel
+import java.nio.channels.{
+  AsynchronousCloseException, ClosedByInterruptException
+}
 import java.util.concurrent._
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger, AtomicLong}
 
@@ -1098,5 +1100,71 @@ class IOPollerTest {
       poller.release(a)
       release(a, b)
     }
+  }
+
+  /** The parking thread is interrupted while it waits for a lock inside the
+   *  poller's. It must not close its channel there: another thread is already
+   *  closing it, and needs the poller's lock for that.
+   */
+  @Test def interruptUnderThePollerLockDoesNotDeadlock(): Unit = {
+    val inner = new locks.ReentrantLock()
+    val opening = new CountDownLatch(1)
+    val closing = new CountDownLatch(1)
+    val poller = new io.QueuePoller(() => {
+      opening.countDown()
+      inner.lock()
+      try io.EventQueue.open()
+      finally inner.unlock()
+    })
+    val (a, b) = socketPair()
+
+    object channel extends AbstractInterruptibleChannel {
+      private object cancelled extends IOPoller.Cancellation {
+        def isCancelled: Boolean = !isOpen()
+      }
+
+      protected def implCloseChannel(): Unit = {
+        closing.countDown()
+        poller.wakeup(a)
+      }
+
+      def awaitRead(): Unit = {
+        begin()
+        try
+          while (isOpen())
+            poller.parkOwned(a, Interest.Read, IOPoller.NoDeadline, cancelled)
+        finally end(false)
+      }
+    }
+
+    val closed = new CountDownLatch(1)
+    // Virtual: on Unix platform threads do not use the poller.
+    val parker = Thread
+      .ofVirtual()
+      .unstarted(() =>
+        try channel.awaitRead()
+        catch { case _: AsynchronousCloseException => closed.countDown() }
+      )
+    val closer = new Thread(() => channel.close())
+    val interrupter = new Thread(() => parker.interrupt())
+    Seq(closer, interrupter).foreach(_.setDaemon(true))
+
+    inner.lock()
+    try {
+      parker.start()
+      assertTrue(opening.await(Bound, TimeUnit.MILLISECONDS))
+      while (!inner.hasQueuedThread(parker)) Thread.onSpinWait()
+      closer.start()
+      assertTrue(closing.await(Bound, TimeUnit.MILLISECONDS))
+      interrupter.start()
+      Thread.sleep(50) // for the interrupt to arrive
+    } finally inner.unlock()
+
+    closer.join(Bound)
+    assertFalse("closer is stuck", closer.isAlive())
+    assertTrue("parker is stuck", closed.await(Bound, TimeUnit.MILLISECONDS))
+    poller.release(a)
+    poller.close()
+    release(a, b)
   }
 }
