@@ -10,6 +10,10 @@ lazy val app = project
       val files = (classes / "shared" ** "Greeting*.nir").get()
       // Lambdas no longer produce dedicated NIR files, see nir.Op.Lambda
       assert(files.exists(_.getName.contains("ReflectivelyInstantiate")))
+      if (scalaVersion.value.startsWith("3.")) {
+        assert(files.exists(_.getName == "GreetingWithLazyVal$.nir"), files)
+        assert(!(classes / "shared" / "GreetingWithLazyVal$.class").exists())
+      }
     },
     checkRecompiled := {
       val classes = (Compile / classDirectory).value
