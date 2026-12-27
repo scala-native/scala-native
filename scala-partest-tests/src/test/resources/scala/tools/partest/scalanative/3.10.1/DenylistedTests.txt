@@ -263,10 +263,6 @@ run/specialized-trait-package-contains-object-multi-file
 run/specialized-trait-package-contains-object.scala
 run/t8199.scala
 
-# Endless recursion of bridges, StackOverflowError
-run/i2337.scala
-run/i2337b.scala
-
 # Linking fails with unknown scala.Function0.apply
 run/i10068d.scala
 
