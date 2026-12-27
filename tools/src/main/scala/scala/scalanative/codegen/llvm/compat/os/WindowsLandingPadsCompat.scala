@@ -4,7 +4,6 @@ package compat.os
 
 import scala.scalanative.codegen.llvm.AbstractCodeGen
 
-/** See `build.Config.usingWindowsLandingPads`. */
 private[codegen] class WindowsLandingPadsCompat(codegen: AbstractCodeGen)
     extends OsCompat(codegen) {
 
@@ -36,15 +35,11 @@ private[codegen] class WindowsLandingPadsCompat(codegen: AbstractCodeGen)
       scopeId: nir.ScopeId
   ): Unit = {
     val nir.Next.Unwind(nir.Val.Local(excname, _), next) = unwind: @unchecked
-    // The predecessor named by the phis of the handler
-    val excsucc = codegen.landingPadSuccOf(excname)
     startLandingPad(
       excname,
       cleanup = false,
       codegen.localOf(excname, types.ptr)
     )
-    functionBuilder.br(excsucc)
-    functionBuilder.startBlock(excsucc)
     functionBuilder.br(codegen.target(next))
   }
 }

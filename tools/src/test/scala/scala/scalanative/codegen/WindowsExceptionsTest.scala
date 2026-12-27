@@ -7,9 +7,6 @@ import org.junit.Test
 
 import scala.scalanative.build.NativeConfig
 
-/** Which exception handling Windows targets use, see
- *  `build.Config.usingWindowsLandingPads`.
- */
 class WindowsExceptionsTest extends CodeGenSpec {
 
   private val source = Map(

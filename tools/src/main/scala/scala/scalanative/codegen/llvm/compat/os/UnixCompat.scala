@@ -113,13 +113,9 @@ private[codegen] class UnixCompat(codegen: AbstractCodeGen)
   )(pos: nir.SourcePosition, scopeId: nir.ScopeId): Unit = {
     val nir.Next.Unwind(nir.Val.Local(excname, _), next) = unwind: @unchecked
     val ptr = types.ptr
-    val excsucc = codegen.landingPadSuccOf(excname)
     val exc = codegen.localOf(excname, ptr)
 
     startLandingPad(excname, cleanup, header)
-    functionBuilder.br(excsucc)
-
-    functionBuilder.startBlock(excsucc)
     val args = ir.Value.local(header) +: extraArgs
     functionBuilder.call(enter, new ir.Values(args.map(_.bits).toArray), exc)
     codegen.dbgLocation(pos, scopeId)

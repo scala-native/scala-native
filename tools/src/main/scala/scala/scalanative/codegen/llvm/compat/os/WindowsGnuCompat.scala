@@ -12,6 +12,8 @@ private[codegen] class WindowsGnuCompat(codegen: AbstractCodeGen)
 
   def personality: ir.Value = ir.Value.global(personalityFn)
 
+  override def genBlockAlloca(block: nir.ControlFlow.Block): Unit = ()
+
   // Cleanup landing pads need the Scala Native personality
   def supportsCleanupLandingPads: Boolean = false
 
@@ -22,8 +24,6 @@ private[codegen] class WindowsGnuCompat(codegen: AbstractCodeGen)
   ): Unit = util.unsupported("cleanup landing pads")
 
   def cleanupRethrow: ir.GlobalId = util.unsupported("cleanup landing pads")
-
-  override def genBlockAlloca(block: nir.ControlFlow.Block): Unit = ()
 
   def genLandingPad(
       unwind: nir.Next.Unwind,

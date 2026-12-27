@@ -84,25 +84,21 @@ private[codegen] abstract class OsCompat(
   ): Unit = {
     val rec = codegen.freshLocal(landingPadType)
     functionBuilder.startBlock(codegen.landingPadOf(excname))
-    if (cleanup)
-      functionBuilder.landingPad(
-        landingPadType,
-        cleanup = true,
-        ir.Values.empty,
-        Array.empty,
-        rec
-      )
-    else {
-      val catchAll = ir.Value.const(moduleBuilder.constants.nullOf(types.ptr))
-      functionBuilder.landingPad(
-        landingPadType,
-        cleanup = false,
-        ir.Values(catchAll),
-        Array(false),
-        rec
-      )
-    }
+    val clauses =
+      if (cleanup) ir.Values.empty
+      else ir.Values(ir.Value.const(moduleBuilder.constants.nullOf(types.ptr)))
+    functionBuilder.landingPad(
+      landingPadType,
+      cleanup,
+      clauses,
+      new Array[Boolean](clauses.length),
+      rec
+    )
     functionBuilder.extractValue(ir.Value.local(rec), Array(0), result)
+    // The predecessor named by the phis of the handler
+    val excsucc = codegen.landingPadSuccOf(excname)
+    functionBuilder.br(excsucc)
+    functionBuilder.startBlock(excsucc)
   }
 
   /** The landing pad catching the C++ exceptions wrapping Scala ones. */

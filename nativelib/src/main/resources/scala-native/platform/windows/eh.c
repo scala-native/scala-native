@@ -110,7 +110,6 @@ static void setOffset(ImageOffset *offset, const void *target) {
 
 #define CXX_EXCEPTION 0xE06D7363u
 #define CXX_MAGIC 0x19930520u
-// Parameters of the exception record
 enum { CXX_VERSION, CXX_OBJECT, CXX_THROW_INFO, CXX_IMAGE, CXX_PARAMETERS };
 
 __attribute__((noreturn)) static void
@@ -138,14 +137,12 @@ static bool isCxxException(const EXCEPTION_RECORD *record) {
 
 // The Scala exception raised, or NULL for other exceptions
 static HostException *hostExceptionOf(const EXCEPTION_RECORD *record) {
-    if (!isCxxException(record))
-        return NULL;
-    if (record->ExceptionInformation[CXX_THROW_INFO] == 0) { // `throw;`
+    if (isCxxException(record) &&
+        record->ExceptionInformation[CXX_THROW_INFO] == 0) // `throw;`
         record = *__current_exception();
-        if (!isCxxException(record) ||
-            record->ExceptionInformation[CXX_THROW_INFO] == 0)
-            return NULL;
-    }
+    if (!isCxxException(record) ||
+        record->ExceptionInformation[CXX_THROW_INFO] == 0)
+        return NULL;
     uintptr_t image = record->ExceptionInformation[CXX_IMAGE];
     const ThrowInfo *info =
         (const ThrowInfo *)record->ExceptionInformation[CXX_THROW_INFO];
@@ -446,10 +443,9 @@ static void terminateHandler(void) {
         ContinuationExceptionHandler resumer =
             scalanative_continuation_exception_handler();
         if (resumer.env != NULL && resumer.exception_slot != NULL) {
-            jmp_buf *env = resumer.env;
             *resumer.exception_slot = exception->obj;
             scalanative_continuation_exception_handler_clear();
-            SN_CONTINUATION_LONGJMP(*env, 1);
+            SN_CONTINUATION_LONGJMP(*resumer.env, 1);
         }
         if (scalanative_continuation_exception_escape(exception->obj))
             __builtin_unreachable();
@@ -468,7 +464,7 @@ static void terminateHandler(void) {
 
 /* Continuations install it again in case the host replaced it, which may also
  * happen meanwhile. */
-void scalanative_terminate_handler_install(void) {
+__attribute__((constructor)) void scalanative_terminate_handler_install(void) {
     AcquireSRWLockExclusive(&terminateHandlerLock);
     TerminateHandler current = _get_terminate();
     if (current != terminateHandler) {
@@ -478,9 +474,5 @@ void scalanative_terminate_handler_install(void) {
             atomic_store(&previousTerminateHandler, displaced);
     }
     ReleaseSRWLockExclusive(&terminateHandlerLock);
-}
-
-__attribute__((constructor)) static void installTerminateHandler(void) {
-    scalanative_terminate_handler_install();
 }
 #endif

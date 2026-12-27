@@ -17,17 +17,6 @@ private[codegen] class WindowsCxxCompat(codegen: AbstractCodeGen)
 
   def personality: ir.Value = ir.Value.global(personalityFn)
 
-  // Cleanup landing pads need the Scala Native personality
-  def supportsCleanupLandingPads: Boolean = false
-
-  def genCleanupLandingPad(
-      unwind: nir.Next.Unwind,
-      pos: nir.SourcePosition,
-      scopeId: nir.ScopeId
-  ): Unit = util.unsupported("cleanup landing pads")
-
-  def cleanupRethrow: ir.GlobalId = util.unsupported("cleanup landing pads")
-
   override def clearFunction(): Unit = ehVar = ir.LocalId.None
 
   override def genBlockAlloca(block: nir.ControlFlow.Block): Unit =
@@ -85,6 +74,17 @@ private[codegen] class WindowsCxxCompat(codegen: AbstractCodeGen)
     )
     moduleBuilder.place(ehWrapper)
   }
+
+  // Cleanup landing pads need the Scala Native personality
+  def supportsCleanupLandingPads: Boolean = false
+
+  def genCleanupLandingPad(
+      unwind: nir.Next.Unwind,
+      pos: nir.SourcePosition,
+      scopeId: nir.ScopeId
+  ): Unit = util.unsupported("cleanup landing pads")
+
+  def cleanupRethrow: ir.GlobalId = util.unsupported("cleanup landing pads")
 
   override def genLandingPad(
       unwind: nir.Next.Unwind,

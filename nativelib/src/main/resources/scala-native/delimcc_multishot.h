@@ -50,8 +50,8 @@ typedef void *Exception;
  * Exception escape from resumed continuations: when a resumed body throws and
  * no handler in the continuation catches it, we longjmp back to the resumer
  * instead of aborting. The resumer can then return Failure(exception) to the
- * Scala side. Local try/catch inside the
- * continuation body is unaffected (unwinding finds those first).
+ * Scala side. Local try/catch inside the continuation body is unaffected
+ * (unwinding finds those first).
  *
  * Use scalanative_continuation_exception_handler_set() immediately before
  * calling scalanative_continuation_resume(); resume clears the handler on both
@@ -74,9 +74,9 @@ void scalanative_continuation_exception_handler_set(
     ContinuationExceptionHandler handler);
 ContinuationExceptionHandler scalanative_continuation_exception_handler(void);
 
-/* Fallback escape route used by eh.c when _Unwind reaches end-of-stack and no
- * continuation exception handler is installed. Returns non-zero if escape was
- * handled (function does not return in that case), zero otherwise.
+/* Fallback escape route when no handler is found and no continuation exception
+ * handler is installed. Returns non-zero if escape was handled (function does
+ * not return in that case), zero otherwise.
  */
 int scalanative_continuation_exception_escape(Exception exception);
 
