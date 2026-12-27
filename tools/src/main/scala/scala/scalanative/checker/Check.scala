@@ -198,9 +198,9 @@ private[scalanative] final class Check(notCallable: Check.NotCallable)(implicit
     case nir.Op.Call(ty, ptr, args) =>
       expect(nir.Type.Ptr, ptr)
       checkCallArgs(ty, args)
-    case nir.Op.Load(ty, ptr, _) =>
+    case nir.Op.Load(ty, ptr, _, _) =>
       expect(nir.Type.Ptr, ptr)
-    case nir.Op.Store(ty, ptr, value, _) =>
+    case nir.Op.Store(ty, ptr, value, _, _) =>
       expect(nir.Type.Ptr, ptr)
       expect(ty, value)
     case nir.Op.Elem(ty, ptr, indexes) =>
