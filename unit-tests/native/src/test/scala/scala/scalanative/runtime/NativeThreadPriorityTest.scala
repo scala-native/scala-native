@@ -26,7 +26,9 @@ class NativeThreadPriorityTest {
       assertEquals(0, pthread_getschedparam(pthread_self(), policy, param))
       val min = sched_get_priority_min(!policy)
       val max = sched_get_priority_max(!policy)
-      assertEquals(expected(min, max), param.priority)
+      // Without a range of priorities setPriority changes nothing, and NetBSD
+      // reports the one its scheduler has currently given to the thread
+      if (min != max) assertEquals(expected(min, max), param.priority)
     }
 
   private def assertSetsMaxPriority(): Unit = {
