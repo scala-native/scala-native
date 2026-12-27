@@ -459,6 +459,8 @@ void Sweeper_Sweep(Stats *stats, atomic_uint_fast32_t *cursorDone,
             GC_LOG_DEBUG("Sweeper_Sweep Superblock(%" PRIu32 ") %p %" PRIu32,
                          size, current,
                          BlockMeta_GetBlockIndex(heap.blockMetaStart, current));
+        } else if (BlockMeta_IsReleased(current)) {
+            // Stays out of the heap until it grows, like a block in use
         } else {
             assert(BlockMeta_IsFree(current));
             freeCount = 1;

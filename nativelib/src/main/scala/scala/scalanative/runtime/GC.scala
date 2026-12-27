@@ -52,6 +52,9 @@ object GC {
   // The part of the total heap size not taken by objects
   @name("scalanative_GC_get_free_heapsize")
   def getFreeHeapSize(): CSize = extern
+  // Both of the above, read at once
+  @name("scalanative_GC_get_heap_usage")
+  def getHeapUsage(total: Ptr[CSize], free: Ptr[CSize]): Unit = extern
   // The size the heap does not grow beyond, at least the total heap size and
   // the maximal CSize if unlimited
   @name("scalanative_GC_get_heap_limit")

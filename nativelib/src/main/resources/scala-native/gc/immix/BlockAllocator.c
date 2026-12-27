@@ -157,7 +157,11 @@ BlockMeta *BlockAllocator_GetFreeBlocks(BlockAllocator *blockAllocator,
 
 BlockMeta *BlockAllocator_GetFreeBlock(BlockAllocator *blockAllocator) {
     uint32_t count;
-    return BlockAllocator_GetFreeBlocks(blockAllocator, true, 1, &count);
+    BlockMeta *block =
+        BlockAllocator_GetFreeBlocks(blockAllocator, true, 1, &count);
+    if (block != NULL)
+        Heap_markBlocksDirty(&heap, block, 1);
+    return block;
 }
 
 BlockMeta *BlockAllocator_GetFreeSuperblock(BlockAllocator *blockAllocator,
@@ -187,6 +191,7 @@ BlockMeta *BlockAllocator_GetFreeSuperblock(BlockAllocator *blockAllocator,
         }
     }
     if (superblock != NULL) {
+        Heap_markBlocksDirty(&heap, superblock, size);
         BlockMeta_SetFlag(superblock, block_superblock_start);
         BlockMeta_SetSuperblockSize(superblock, size);
         BlockMeta *limit = superblock + size;
