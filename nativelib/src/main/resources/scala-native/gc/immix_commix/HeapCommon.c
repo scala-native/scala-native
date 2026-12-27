@@ -42,9 +42,9 @@ bool Heap_isGrowingPossible(Heap *heap, uint32_t incrementInBlocks) {
  * at least HEAP_RELEASE_AFTER_COLLECTIONS of them in a row, over at least the
  * release delay, left more than (1 + maxFreeRatio) / 2 of it free: to the size
  * where that much is free, and not below EARLY_GROWTH_THRESHOLD, as growth
- * takes either less free space or a smaller heap. The delay doubles each time
- * the heap grows again soon after, so that a program that needs the memory in
- * bursts does not fault it in for each.
+ * takes either less free space or a smaller heap. The delay doubles, once per
+ * release, when the heap grows again soon after it, so that a program that
+ * needs the memory in bursts does not fault it in for each.
  */
 uint32_t Heap_ReleasableBlocks(Heap *heap, uint32_t freeBlocks,
                                bool explicitCollection) {
@@ -73,9 +73,12 @@ uint32_t Heap_ReleasableBlocks(Heap *heap, uint32_t freeBlocks,
         if (heap->releaseDelayNs == 0)
             heap->releaseDelayNs = HEAP_RELEASE_DELAY_NS;
         if (grew && heap->lastReleaseNs != 0 &&
-            now - heap->lastReleaseNs < 4 * heap->releaseDelayNs &&
-            heap->releaseDelayNs < HEAP_RELEASE_MAX_DELAY_NS)
-            heap->releaseDelayNs *= 2;
+            now - heap->lastReleaseNs < 4 * heap->releaseDelayNs) {
+            if (heap->releaseDelayNs < HEAP_RELEASE_MAX_DELAY_NS)
+                heap->releaseDelayNs *= 2;
+            // Growing back takes many steps, they count as one
+            heap->lastReleaseNs = 0;
+        }
         if (grew || !releasable)
             heap->releaseStreak = 0;
         else if (heap->releaseStreak++ == 0)

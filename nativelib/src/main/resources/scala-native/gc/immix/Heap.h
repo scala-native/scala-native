@@ -50,6 +50,7 @@ typedef struct {
     // How long the heap has to stay mostly free before it is shrunk. Doubles
     // when it grows again soon after.
     uint64_t releaseDelayNs;
+    // 0 also once a growth was counted against that release
     uint64_t lastReleaseNs;
     // The heap's size before System.gc() released memory, for growing back
     uint32_t regrowBlockCount;
