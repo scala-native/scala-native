@@ -21,8 +21,8 @@ object RawMemory {
     LinktimeInfo.target.arch == "x86_64" ||
       LinktimeInfo.target.arch == "aarch64"
 
-  /** Whether the `n` bytes at `a` and `b` are equal, best for `n <= 32`. */
-  @alwaysinline def shortEquals(a: RawPtr, b: RawPtr, n: Int): Boolean = {
+  // Only for `n <= 32`: above that, the bytes in the middle are not compared
+  @alwaysinline private def shortEquals(a: RawPtr, b: RawPtr, n: Int) = {
     import Intrinsics._
     if (cheapUnaligned) {
       // Two overlapping compares from each end. LLVM expands a constant-size
