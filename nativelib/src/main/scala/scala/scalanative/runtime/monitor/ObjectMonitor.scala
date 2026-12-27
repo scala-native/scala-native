@@ -781,8 +781,6 @@ private[monitor] class ObjectMonitor(obj: Object)
     }
 
     atomic_thread_fence(memory_order_acquire)
-    // Save the state of notification after waking up the thread
-    val wasNotified = node.isNotified
     clearSuccessorAndFenceBeforeRetry(currentThread)
 
     // Thread is alive again, wait for ownership
@@ -855,7 +853,10 @@ private[monitor] class ObjectMonitor(obj: Object)
     // assert(ownerThread == currentThread, "reenter")
     if (blockFailure != null) throw blockFailure
 
-    if (!wasNotified && Thread.interrupted()) {
+    // Read only now that this thread owns the monitor: before, a notifier might
+    // have moved the node but not set `isNotified` yet, and throwing then would
+    // lose the notification.
+    if (!node.isNotified && Thread.interrupted()) {
       throw new InterruptedException()
     }
   }
