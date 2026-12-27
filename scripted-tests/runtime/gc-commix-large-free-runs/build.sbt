@@ -32,6 +32,8 @@ runLargeArrays := {
   val proc = new ProcessBuilder(binary.getAbsolutePath)
   proc.environment().put("GC_INITIAL_HEAP_SIZE", "16M")
   proc.environment().put("GC_MAXIMUM_HEAP_SIZE", "256M")
+  // Keeps the free gaps in the heap instead of giving them back to the OS
+  proc.environment().put("GC_MAX_FREE_RATIO", "1")
   proc.inheritIO()
 
   val running = proc.start()
