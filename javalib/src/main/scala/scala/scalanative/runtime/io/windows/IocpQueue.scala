@@ -377,7 +377,11 @@ private[io] class IocpQueue extends EventQueue {
       if (targets(fd).base == Waitable) associate(fd, state.generation)
       else submit(fd, state.generation, state.interest)
       true
-    } catch { case _: IOException => false }
+    } catch {
+      // Out of memory must not end the poll either: it would lose the events
+      // of the other handles.
+      case _: IOException | _: OutOfMemoryError => false
+    }
 
   /** Reports a handle that can no longer be polled as an error at `idx`, once:
    *  it is disarmed. Under `lock`.

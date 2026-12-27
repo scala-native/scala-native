@@ -142,26 +142,28 @@ object WinOverlapped {
     if (err != 0) {
       // Failed or completed at once: no completion is queued.
       if (w != null) waiters.remove(key)
-      if (err == Completed) !bytes else result(err, 0)
+      if (err == Completed) !bytes else result(err, 0, isRead)
     } else {
       // The closer's cancel may have run before the request existed.
       if (cancellation != null && cancellation.isCancelled)
         Native.cancel(handle)
-      if (inPlace) result(Native.await(handle, op, bytes), !bytes)
+      if (inPlace) result(Native.await(handle, op, bytes), !bytes, isRead)
       else {
         await(w)
-        result(Native.error(handle, op), w.bytes)
+        result(Native.error(handle, op), w.bytes, isRead)
       }
     }
   }
 
-  private def result(err: Int, bytes: Int): Int =
+  private def result(err: Int, bytes: Int, isRead: Boolean): Int =
     if (err == 0) bytes
     else if (err == ERROR_OPERATION_ABORTED.toInt) Aborted
-    else if (err == ERROR_BROKEN_PIPE.toInt || err == ERROR_HANDLE_EOF.toInt ||
-        err == ERROR_PIPE_NOT_CONNECTED.toInt) -1
-    else if (err == ERROR_NO_DATA.toInt) throw new IOException("Broken pipe")
-    else throw IocpQueue.winException("pipe IO", err)
+    else if (isRead && err == ERROR_HANDLE_EOF.toInt) -1
+    else if (err == ERROR_BROKEN_PIPE.toInt || err == ERROR_NO_DATA.toInt ||
+        err == ERROR_PIPE_NOT_CONNECTED.toInt) {
+      // The other end is gone: end of stream for a reader.
+      if (isRead) -1 else throw new IOException("Broken pipe")
+    } else throw IocpQueue.winException("pipe IO", err)
 
   /** Parks until the completion; an interrupt is kept, not acted on. */
   private def await(w: Waiter): Unit = {

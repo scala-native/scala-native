@@ -494,6 +494,48 @@ abstract class EventQueueSuite {
     assertEquals(List(1L), modifyFailing(r, failures = 2).map(_._1))
   }
 
+  /** Only the handle that cannot be polled again reports an error. */
+  @Test def completionPortKeepsOtherEventsWhenOutOfMemory(): Unit =
+    if (LinktimeInfo.isWindows) failRepoll()
+
+  private def failRepoll(): Unit = {
+    assumeTrue(backend == Backend.Iocp)
+    var failing = false
+    queue.close()
+    queue = new IocpQueue {
+      override private[io] def startPoll(
+          op: CVoidPtr,
+          socket: Long,
+          events: Int
+      ): Int =
+        if (!failing) super.startPoll(op, socket, events)
+        else {
+          failing = false
+          throw new OutOfMemoryError("test")
+        }
+    }
+
+    def pollUntilBoth(): Map[Long, Int] = {
+      var seen = Map.empty[Long, Int]
+      val deadline = System.nanoTime() + millis(Bound)
+      while (seen.size < 2 && deadline - System.nanoTime() > 0)
+        seen ++= pollAll(millis(100))
+      seen
+    }
+
+    val (r1, w1) = newPipe()
+    val (r2, w2) = newPipe()
+    queue.register(r1, Read, LevelTriggered, 1L)
+    queue.register(r2, Read, LevelTriggered, 2L)
+    writeByte(w1)
+    writeByte(w2)
+    assertEquals(Map(1L -> Readable, 2L -> Readable), pollUntilBoth())
+
+    // The next poll watches both again, and the first attempt fails.
+    failing = true
+    assertEquals(Set(Readable, Error), pollUntilBoth().values.toSet)
+  }
+
   private def writeLater(fd: Int): Unit = {
     worker { Thread.sleep(300); writeByte(fd) }
     ()
