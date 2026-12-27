@@ -6,6 +6,7 @@ import java.nio.file.Path
 import java.util.concurrent.TimeUnit
 
 import scala.collection.mutable
+import scala.concurrent.duration._
 import scala.util.control.NonFatal
 
 import scala.scalanative.build.Logger
@@ -17,6 +18,12 @@ object NativeRunner {
     case Failure(reason: String, output: String)
     case Timeout(output: String)
   }
+
+  /** Result of a test and the time of linking and running it, if linked */
+  case class Execution(
+      result: Result,
+      times: Option[(FiniteDuration, FiniteDuration)]
+  )
 
   private lazy val linker = new NativeLinker(
     PartestOptions.workDir,
@@ -33,19 +40,27 @@ object NativeRunner {
    *  @param classesDir
    *    Directory containing the outputs of the compiler
    */
-  def run(classesDir: Path): Result = {
+  def run(classesDir: Path): Execution = {
     val log = new BuildLog
     try
       linker.withExecutable(
         classesDir +: PartestOptions.nativeClasspath,
         mainClass = "Test",
         log.logger
-      )(execute)
+      ) { (executable, linkTime) =>
+        val start = System.nanoTime()
+        val result = execute(executable)
+        val runTime = (System.nanoTime() - start).nanos
+        Execution(result, Some(linkTime -> runTime))
+      }
     catch {
       case NonFatal(ex) =>
         val stackTrace = new StringWriter()
         ex.printStackTrace(new PrintWriter(stackTrace, true))
-        Result.Failure("linking failed", s"${log.result()}$stackTrace")
+        Execution(
+          Result.Failure("linking failed", s"${log.result()}$stackTrace"),
+          times = None
+        )
     }
   }
 

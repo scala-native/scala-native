@@ -67,7 +67,7 @@ class ScalaNativeRunner(
       errorFn = log.err(_)
     )
     try
-      linker.withExecutable(classpath, mainClass, logger) { executable =>
+      linker.withExecutable(classpath, mainClass, logger) { (executable, _) =>
         withTemporaryDirectory { cwd =>
           val command = executable.toAbsolutePath().toString() +: args
           val process = Process(command, cwd.toFile()).run(log)

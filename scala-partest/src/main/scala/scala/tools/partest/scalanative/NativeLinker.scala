@@ -4,7 +4,7 @@ import java.nio.file.{Files, Path}
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.{Executors, LinkedBlockingDeque}
 
-import scala.concurrent.duration.Duration
+import scala.concurrent.duration._
 import scala.concurrent.{Await, ExecutionContext}
 
 import scala.scalanative.build._
@@ -50,18 +50,20 @@ class NativeLinker(
     )
   )
 
-  /** Links the program and passes its executable to the given function. The
+  /** Links the program and passes to the given function its executable and the
+   *  time of linking, excluding the time of waiting for the other builds. The
    *  executable is overwritten by other tests afterwards.
    */
   def withExecutable[T](
       classpath: Seq[Path],
       mainClass: String,
       logger: Logger
-  )(execute: Path => T): T = {
+  )(execute: (Path, FiniteDuration) => T): T = {
     val baseDir = baseDirs.takeFirst()
     var nextBaseDir = baseDir
     try {
       Files.createDirectories(baseDir)
+      val start = System.nanoTime()
       val executable =
         try link(classpath, mainClass, baseDir, logger)
         catch {
@@ -73,7 +75,7 @@ class NativeLinker(
             nextBaseDir = newBaseDir()
             throw ex
         }
-      execute(executable)
+      execute(executable, (System.nanoTime() - start).nanos)
     } finally baseDirs.addFirst(nextBaseDir)
   }
 

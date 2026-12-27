@@ -48,12 +48,13 @@ object TestsSelection {
   def overriddenCheckFile(name: String): Option[String] =
     readResource(s"$resourcesDir/$name.check")
 
-  /** Names of the files and directories defining the tests to be executed
+  /** Names of the files and directories defining the tests matching the filter:
+   *  the ones to be executed and the ignored ones, e.g. denylisted
    *
    *  @param directory
    *    Directory of the tests, e.g. `tests/run`
    */
-  def testsIn(directory: String): List[String] = {
+  def testsIn(directory: String): (List[String], List[String]) = {
     val kind = directory.stripPrefix("tests/")
     val filters = Properties.testsFilter
 
@@ -68,6 +69,10 @@ object TestsSelection {
       }
       .map(_.getName())
       .filter { name =>
+        filters.isEmpty || filters.exists(s"$directory/$name".contains(_))
+      }
+      .sorted
+      .partition { name =>
         def isDenylisted = denylisted.contains(s"$kind/$name")
         PartestOptions.selection match {
           case Selection.Allowlisted => !isDenylisted
@@ -75,10 +80,6 @@ object TestsSelection {
           case Selection.All         => true
         }
       }
-      .filter { name =>
-        filters.isEmpty || filters.exists(s"$directory/$name".contains(_))
-      }
-      .sorted
   }
 
   private def readResource(path: String): Option[String] =

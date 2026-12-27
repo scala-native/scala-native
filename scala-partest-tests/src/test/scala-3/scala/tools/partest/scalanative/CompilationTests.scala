@@ -1,5 +1,7 @@
 package scala.tools.partest.scalanative
 
+import java.util.concurrent.atomic.AtomicInteger
+
 import dotty.Properties
 import dotty.tools.vulpix._
 
@@ -76,11 +78,15 @@ class CompilationTests {
   private def check(directory: String, flags: TestFlags)(
       runTests: CompilationTest => Unit
   ): Unit = {
-    val tests = TestsSelection.testsIn(directory)
+    val (tests, ignored) = TestsSelection.testsIn(directory)
     assumeTrue(s"No tests selected in $directory", tests.nonEmpty)
     anyTestSelected = true
 
     val group = directory.stripPrefix("tests/")
+    println(s"Testing $group, ${tests.size} tests")
+    val start = System.nanoTime()
+    val progress = NativeTesting.startGroup(tests.size)
+    val failedBefore = summaryReporting.failedCount
     // Outputs of `test.scala` and a directory `test` would be written to the same
     // location, use a different group of outputs for each of them
     val (directories, files) =
@@ -91,7 +97,6 @@ class CompilationTests {
         if tests.nonEmpty
         failure <- {
           given TestGroup = TestGroup(group)
-          println(s"Testing $group, ${tests.size} tests")
           try {
             runTests(
               NativeTesting
@@ -101,6 +106,13 @@ class CompilationTests {
           } catch { case ex: AssertionError => Some(ex.getMessage()) }
         }
       } yield failure
+    val failed = summaryReporting.failedCount - failedBefore
+    val skipped = progress.skipped.size()
+    val seconds = (System.nanoTime() - start) / 1000000000L
+    println(
+      s"Finished $group: ${tests.size - failed - skipped} passed, $failed failed, " +
+        s"$skipped skipped, ${ignored.size} ignored [${seconds / 60}m ${seconds % 60}s]"
+    )
     if (failures.nonEmpty) fail(failures.mkString("\n"))
   }
 }
@@ -110,7 +122,20 @@ object CompilationTests {
 
   @volatile private var anyTestSelected = false
 
-  private given summaryReporting: SummaryReporting = new SummaryReport
+  /** Vulpix does not expose the number of failed tests */
+  private class CountingReport extends SummaryReporting {
+    private val underlying = new SummaryReport
+    private val failed = new AtomicInteger()
+    def failedCount: Int = failed.get()
+
+    override def addFailedTest(msg: FailedTestInfo): Unit = {
+      failed.incrementAndGet()
+      underlying.addFailedTest(msg)
+    }
+    export underlying.{addFailedTest => _, *}
+  }
+
+  private given summaryReporting: CountingReport = new CountingReport
 
   private lazy val options: TestFlags =
     TestConfiguration.defaultOptions
