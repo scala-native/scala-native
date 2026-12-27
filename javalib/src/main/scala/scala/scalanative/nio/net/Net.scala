@@ -3,7 +3,8 @@ package scala.scalanative.nio.net
 import java.io.IOException
 import java.net._
 import java.nio.channels.{
-  UnresolvedAddressException, UnsupportedAddressTypeException
+  ClosedChannelException, UnresolvedAddressException,
+  UnsupportedAddressTypeException
 }
 import java.util.Objects
 
@@ -737,6 +738,13 @@ object Net {
     }
   }
 
+  /* An error after some bytes went out ends the write with their count, so the
+   * caller does not send them again; the error recurs on the next write. A
+   * close or interrupt still throws.
+   */
+  private def keepsProgress(e: IOException, sent: Long): Boolean =
+    sent > 0 && !e.isInstanceOf[ClosedChannelException]
+
   /** Writes from `buf`. Blocking mode writes all `len` bytes; non-blocking mode
    *  returns what one send took (0 if the buffer is full).
    */
@@ -762,21 +770,26 @@ object Net {
       var stop = false
       while (!stop && written < len) {
         val op = if (isSocket) OpSend else OpWrite
-        val rc = ioLoop(
-          nfd,
-          Write,
-          blocking,
-          written > 0,
-          op,
-          buf + written,
-          len - written,
-          null,
-          null,
-          0,
-          0,
-          0,
-          null
-        )
+        val rc =
+          try {
+            ioLoop(
+              nfd,
+              Write,
+              blocking,
+              written > 0,
+              op,
+              buf + written,
+              len - written,
+              null,
+              null,
+              0,
+              0,
+              0,
+              null
+            )
+          } catch {
+            case e: IOException if keepsProgress(e, written) => WouldBlock
+          }
         if (rc == WouldBlock) stop = true
         else {
           written += rc.toInt
@@ -826,21 +839,26 @@ object Net {
       var stop = false
       while (!stop && i < count) {
         val op = if (isSocket) OpSendmsg else OpWritev
-        val rc = ioLoop(
-          nfd,
-          Write,
-          blocking,
-          total > 0,
-          op,
-          null,
-          0,
-          addrs,
-          lens,
-          i,
-          off,
-          count,
-          null
-        )
+        val rc =
+          try {
+            ioLoop(
+              nfd,
+              Write,
+              blocking,
+              total > 0,
+              op,
+              null,
+              0,
+              addrs,
+              lens,
+              i,
+              off,
+              count,
+              null
+            )
+          } catch {
+            case e: IOException if keepsProgress(e, total) => WouldBlock
+          }
         if (rc == WouldBlock) stop = true
         else {
           total += rc
