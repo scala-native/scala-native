@@ -1757,7 +1757,12 @@ object Files {
           throw new AccessDeniedException(reported.toString)
         case _ => ()
       }
-      if (!isJunction(attrs)) requireEmpty(path, reported)
+      if (!isJunction(attrs))
+        try requireEmpty(path, reported)
+        catch {
+          // Can't be listed, so only deleting it tells if it is empty
+          case _: AccessDeniedException => ()
+        }
     }
   }
 

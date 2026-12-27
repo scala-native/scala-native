@@ -197,6 +197,61 @@ class FilesMoveReplaceTest {
     }
   }
 
+  @Test def directoryWhichCanNotBeListed(): Unit = withDir { dir =>
+    withArchive(dir) { fs =>
+      val target = dir.resolve("target")
+      def withUnlisted(fn: => Unit): Unit = {
+        def restoring[T](set: T => Any, original: T, denied: T): Unit = {
+          set(denied)
+          try fn
+          finally if (Files.isDirectory(target)) set(original)
+        }
+        if (isWindows) {
+          val view =
+            Files.getFileAttributeView(target, classOf[AclFileAttributeView])
+          val denied = new ArrayList[AclEntry]()
+          denied.add(
+            AclEntry
+              .newBuilder()
+              .setType(AclEntryType.DENY)
+              .setPrincipal(Files.getOwner(dir))
+              .setPermissions(AclEntryPermission.LIST_DIRECTORY)
+              .build()
+          )
+          denied.addAll(view.getAcl())
+          restoring(view.setAcl(_), view.getAcl(), denied)
+        } else
+          restoring(
+            Files.setPosixFilePermissions(target, _),
+            Files.getPosixFilePermissions(target),
+            PosixFilePermissions.fromString("-wx------")
+          )
+      }
+
+      Seq(dir.resolve("file"), fs.getPath("/file")).foreach { source =>
+        write(source, "new")
+        Files.createDirectory(target)
+        write(target.resolve("child"), "child")
+        withUnlisted {
+          val ex = assertThrows(
+            classOf[DirectoryNotEmptyException],
+            Files.move(source, target, REPLACE_EXISTING)
+          )
+          assertEquals(target.toString(), ex.getFile())
+        }
+        assertEquals("new", read(source))
+        assertEquals("child", read(target.resolve("child")))
+        Files.delete(target.resolve("child"))
+
+        withUnlisted(Files.move(source, target, REPLACE_EXISTING))
+        assertEquals("new", read(target))
+        assertFalse(Files.exists(source))
+        Files.delete(target)
+        assertEquals(Set("a.zip"), names(dir))
+      }
+    }
+  }
+
   @Test def replacesOpenFileFromOtherProvider(): Unit = withDir { dir =>
     withArchive(dir) { fs =>
       val target = write(dir.resolve("target"), "old")
