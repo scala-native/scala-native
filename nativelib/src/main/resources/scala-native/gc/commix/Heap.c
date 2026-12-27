@@ -375,8 +375,10 @@ void Heap_GrowIfNeeded(Heap *heap) {
 void Heap_ReleaseIfNeeded(Heap *heap, bool explicitCollection) {
     BlockAllocator_Acquire(&blockAllocator);
     mutex_lock(&heap->sweep.growMutex);
+    // As for growth, blocks that mutators took during the sweep are not live
+    // data: how many they are depends on how long the sweep took.
     uint32_t count = Heap_ReleasableBlocks(
-        heap, (uint32_t)blockAllocator.freeBlockCount, explicitCollection);
+        heap, (uint32_t)blockAllocator.sweptFreeBlockCount, explicitCollection);
     // Blocks that share a page with others stay out until the end, or they
     // would be polled again
     LocalBlockList kept[SUPERBLOCK_LIST_SIZE];
