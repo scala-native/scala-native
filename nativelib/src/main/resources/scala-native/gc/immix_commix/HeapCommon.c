@@ -211,8 +211,9 @@ static uint32_t Heap_reclaim(Heap *heap, BlockMeta *current, BlockMeta *limit,
             current++;
             continue;
         }
+        // A smaller run can still get its memory
         if (!Heap_commitBlocks(heap, first, count))
-            break;
+            continue;
         heap->releasedBlockCount -= count;
         Heap_addFreeBlocks(heap, first, count);
         reclaimed += count;
@@ -223,34 +224,42 @@ static uint32_t Heap_reclaim(Heap *heap, BlockMeta *current, BlockMeta *limit,
 }
 
 /**
- * The lowest `count` blocks in a row that are free once their released ones,
- * counted in `released`, are reclaimed. All are released ones, unless `mixed`.
+ * The `count` blocks in a row that are free once their released ones, counted
+ * in `released`, are reclaimed. All are released ones, unless `mixed`: then it
+ * is the run with the fewest of them, the last one that the OS would refuse.
  */
 static BlockMeta *Heap_findRun(Heap *heap, uint32_t count, bool mixed,
                                uint32_t *released) {
     BlockMeta *end = (BlockMeta *)heap->blockMetaEnd;
+    BlockMeta *run = NULL;
     uint32_t size = 0;
+    uint32_t inWindow = 0;
     *released = 0;
     for (BlockMeta *block = (BlockMeta *)heap->blockMetaStart; block < end;
          block++) {
         if (BlockMeta_IsReleased(block)) {
             size++;
-            (*released)++;
+            inWindow++;
         } else if (mixed && BlockMeta_IsFree(block)) {
             size++;
         } else {
             size = 0;
-            *released = 0;
+            inWindow = 0;
         }
         if (size > count) {
             size--;
             if (BlockMeta_IsReleased(block - count))
-                (*released)--;
+                inWindow--;
         }
-        if (size == count && *released > 0)
-            return block + 1 - count;
+        if (size == count && inWindow > 0 &&
+            (run == NULL || inWindow < *released)) {
+            run = block + 1 - count;
+            *released = inWindow;
+            if (!mixed)
+                break;
+        }
     }
-    return NULL;
+    return run;
 }
 
 /**
