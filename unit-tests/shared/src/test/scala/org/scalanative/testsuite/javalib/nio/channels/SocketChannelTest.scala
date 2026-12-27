@@ -5,7 +5,7 @@ import java.net._
 import java.nio.ByteBuffer
 import java.nio.channels._
 import java.nio.channels.spi.SelectorProvider
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.{AtomicInteger, AtomicLong}
 import java.util.concurrent.{CountDownLatch, TimeUnit}
 
 import org.junit.Assert._
@@ -536,26 +536,41 @@ class SocketChannelTest {
   }
 
   /* A writer blocked after sending part of its buffer (the peer does not
-   * read) fails asynchronously when another thread shuts the output down.
+   * read) fails asynchronously on Native when another thread shuts the output
+   * down; the JVM may instead return the bytes sent so far.
    */
   private def checkShutdownDuringPartialWrite(
-      write: (SocketChannel, ByteBuffer) => Any
-  ): Unit = withPair { (a, _) =>
+      write: (SocketChannel, ByteBuffer) => Long
+  ): Unit = withPair { (a, b) =>
     assumeMultithreadingIsEnabled()
     a.setOption[Integer](StandardSocketOptions.SO_SNDBUF, 4096)
     // On Native, ends direct blocking calls: the write then sends in parts.
     a.configureBlocking(false)
     a.configureBlocking(true)
     val src = ByteBuffer.allocate(16 << 20)
-    val writer = new Blocked("writer")(write(a, src))
-    Thread.sleep(SettleMillis)
+    val written = new AtomicLong(-1L)
+    val writer = new Blocked("writer")(written.set(write(a, src)))
+    // The write is under way once the peer receives a byte.
+    b.configureBlocking(false)
+    val one = ByteBuffer.allocate(1)
+    val deadline = System.currentTimeMillis() + Bound
+    while (b.read(one) == 0 && System.currentTimeMillis() < deadline)
+      Thread.sleep(1)
+    assertEquals("peer received a byte", 1, one.position())
+    Thread.sleep(SettleMillis) // the writer fills the buffer and waits
     assertFalse("writer blocked", writer.done)
     a.shutdownOutput()
-    writer.assertFailedWith(classOf[AsynchronousCloseException])
+    if (Platform.executingInScalaNative)
+      writer.assertFailedWith(classOf[AsynchronousCloseException])
+    else {
+      writer.awaitDone()
+      if (writer.failure == null) assertTrue(written.get() > 0)
+      else writer.assertFailedWith(classOf[AsynchronousCloseException])
+    }
   }
 
   @Test def shutdownOutputFailsPartialWrite(): Unit =
-    checkShutdownDuringPartialWrite((ch, src) => ch.write(src))
+    checkShutdownDuringPartialWrite((ch, src) => ch.write(src).toLong)
 
   @Test def shutdownOutputFailsPartialGatheringWrite(): Unit =
     checkShutdownDuringPartialWrite((ch, src) =>
