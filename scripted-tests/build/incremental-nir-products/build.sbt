@@ -27,6 +27,34 @@ lazy val app = project
     }
   )
 
+// The compiler plugin renames java.lang._Cloneable, but not the class of the
+// same name in another package
+lazy val renamed = project
+  .enablePlugins(ScalaNativePlugin)
+  .settings(
+    checkGenerated := {
+      val names = nirFiles((Compile / classDirectory).value)
+      val expected = Set(
+        "java/lang/Cloneable.nir",
+        "example/java/lang/_Cloneable.nir",
+        "example/java/lang/Cloneable.nir"
+      )
+      assert(names == expected, names)
+    },
+    checkRemoved := {
+      val names = nirFiles((Compile / classDirectory).value)
+      assert(names == Set("example/java/lang/Cloneable.nir"), names)
+    }
+  )
+
+def nirFiles(classes: File): Set[String] =
+  (classes ** "*.nir")
+    .get()
+    .map(file =>
+      classes.toPath.relativize(file.toPath).toString.replace('\\', '/')
+    )
+    .toSet
+
 lazy val checkGenerated =
   taskKey[Unit]("Check Native-only products are generated")
 lazy val checkRecompiled =

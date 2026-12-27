@@ -10,31 +10,9 @@ import xsbti.compile.AuxiliaryClassFiles
 /** NIR products must follow their JVM class through incremental recompilation,
  *  source deletion, and transactional rollback.
  */
-private[sbtplugin] object NirAuxiliaryClassFiles extends AuxiliaryClassFiles {
-  private final val LambdaSuffix = """\$\$Lambda\$[0-9]+"""
-  private final val ReflectionSuffix =
-    """(?:\$[0-9]+)?\$(?:SN|scalanative)\$ReflectivelyInstantiate\$"""
-  private val GeneratedSuffixPattern =
-    Pattern.compile(raw"""(?:$LambdaSuffix|$ReflectionSuffix)\.nir""")
-
-  // Classes of nativelib and javalib whose NIR has a different name than their
-  // JVM class, see MappedNames in NirGenName of nscplugin
-  private val RenamedClasses = Seq(
-    "scala/scalanative/runtime/_Class" -> "java/lang/Class",
-    "scala/scalanative/runtime/_Object" -> "java/lang/Object",
-    "java/lang/_Cloneable" -> "java/lang/Cloneable",
-    "java/lang/_Comparable" -> "java/lang/Comparable",
-    "java/lang/_Enum" -> "java/lang/Enum",
-    "java/lang/_NullPointerException" -> "java/lang/NullPointerException",
-    "java/lang/_String" -> "java/lang/String",
-    "java/lang/invoke/_VarHandle" -> "java/lang/invoke/VarHandle",
-    "java/lang/invoke/_VarHandle$AccessMode" -> "java/lang/invoke/VarHandle$AccessMode",
-    "java/lang/annotation/_Retention" -> "java/lang/annotation/Retention",
-    "java/io/_Serializable" -> "java/io/Serializable"
-  ).flatMap {
-    case entry @ (jvmName, nirName) =>
-      Seq(entry, (jvmName + "$", nirName + "$"))
-  }
+private[sbtplugin] class NirAuxiliaryClassFiles(classesDirectory: Path)
+    extends AuxiliaryClassFiles {
+  import NirAuxiliaryClassFiles._
 
   override def associatedFiles(classFile: Path): Array[Path] = {
     val filename = classFile.getFileName.toString
@@ -56,19 +34,14 @@ private[sbtplugin] object NirAuxiliaryClassFiles extends AuxiliaryClassFiles {
 
   /** Path of the NIR of a class, both without extensions. */
   private def nirPath(jvmClass: Path): Path =
-    // All renamed classes have this prefix, skip matching the other ones
-    if (!jvmClass.getFileName.toString.startsWith("_")) jvmClass
-    else
-      RenamedClasses
-        .collectFirst {
-          case (jvmName, nirName) if jvmClass.endsWith(jvmName) =>
-            val classesDirectory = Iterator
-              .iterate(jvmClass)(_.getParent)
-              .drop(jvmName.count(_ == '/') + 1)
-              .next()
-            classesDirectory.resolve(nirName)
-        }
-        .getOrElse(jvmClass)
+    // All renamed classes have this prefix, skip looking up the other ones
+    if (!jvmClass.getFileName.toString.startsWith("_") ||
+        !jvmClass.startsWith(classesDirectory)) jvmClass
+    else {
+      val jvmName =
+        classesDirectory.relativize(jvmClass).toString.replace('\\', '/')
+      RenamedClasses.get(jvmName).fold(jvmClass)(classesDirectory.resolve(_))
+    }
 
   /** NIR files of the given classes of one directory, without extensions. */
   private def nirFiles(classes: Seq[Path]): Array[Path] = {
@@ -96,5 +69,32 @@ private[sbtplugin] object NirAuxiliaryClassFiles extends AuxiliaryClassFiles {
       } finally files.close()
     }
     associated.toArray
+  }
+}
+
+private object NirAuxiliaryClassFiles {
+  private final val LambdaSuffix = """\$\$Lambda\$[0-9]+"""
+  private final val ReflectionSuffix =
+    """(?:\$[0-9]+)?\$(?:SN|scalanative)\$ReflectivelyInstantiate\$"""
+  private val GeneratedSuffixPattern =
+    Pattern.compile(raw"""(?:$LambdaSuffix|$ReflectionSuffix)\.nir""")
+
+  // Classes of nativelib and javalib whose NIR has a different name than their
+  // JVM class, see MappedNames in NirGenName of nscplugin
+  private val RenamedClasses = Map(
+    "scala/scalanative/runtime/_Class" -> "java/lang/Class",
+    "scala/scalanative/runtime/_Object" -> "java/lang/Object",
+    "java/lang/_Cloneable" -> "java/lang/Cloneable",
+    "java/lang/_Comparable" -> "java/lang/Comparable",
+    "java/lang/_Enum" -> "java/lang/Enum",
+    "java/lang/_NullPointerException" -> "java/lang/NullPointerException",
+    "java/lang/_String" -> "java/lang/String",
+    "java/lang/invoke/_VarHandle" -> "java/lang/invoke/VarHandle",
+    "java/lang/invoke/_VarHandle$AccessMode" -> "java/lang/invoke/VarHandle$AccessMode",
+    "java/lang/annotation/_Retention" -> "java/lang/annotation/Retention",
+    "java/io/_Serializable" -> "java/io/Serializable"
+  ).flatMap {
+    case entry @ (jvmName, nirName) =>
+      Seq(entry, (jvmName + "$", nirName + "$"))
   }
 }
