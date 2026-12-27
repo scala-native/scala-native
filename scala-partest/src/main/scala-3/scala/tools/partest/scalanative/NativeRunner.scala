@@ -1,19 +1,14 @@
 package scala.tools.partest.scalanative
 
-import java.io.{File, IOException, PrintWriter, StringWriter}
+import java.io.{IOException, PrintWriter, StringWriter}
 import java.nio.charset.StandardCharsets
-import java.nio.file.{Files, Path}
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.{Executors, LinkedBlockingDeque, TimeUnit}
+import java.nio.file.Path
+import java.util.concurrent.TimeUnit
 
 import scala.collection.mutable
-import scala.concurrent.duration.Duration
-import scala.concurrent.{Await, ExecutionContext, Future}
 import scala.util.control.NonFatal
 
-import scala.scalanative.build._
-import scala.scalanative.linker.LinkingException
-import scala.scalanative.util.Scope
+import scala.scalanative.build.Logger
 
 /** Links and executes the compiled tests as native programs */
 object NativeRunner {
@@ -23,39 +18,15 @@ object NativeRunner {
     case Timeout(output: String)
   }
 
-  private val baseDirsCount = new AtomicInteger()
-  private def newBaseDir(): Path =
-    PartestOptions.workDir.resolve(s"build-${baseDirsCount.incrementAndGet()}")
-
-  /** Base directories of the builds, every one is used by a single build at the
-   *  time. They are reused, because most of the build time of a small program
-   *  is spent on compiling the native libraries, e.g. the garbage collector.
-   *  The most recently used one is taken first.
-   */
-  private val baseDirs = {
-    val dirs = new LinkedBlockingDeque[Path]()
-    for (_ <- 1 to PartestOptions.parallelism) dirs.add(newBaseDir())
-    dirs
-  }
-
-  private given ExecutionContext = ExecutionContext.fromExecutor(
-    Executors.newFixedThreadPool(
-      Runtime.getRuntime().availableProcessors(),
-      (task: Runnable) => {
-        // Reachability analysis and optimizer are recursive
-        val thread = new Thread(null, task, "partest-build", 16L * 1024 * 1024)
-        thread.setDaemon(true)
-        thread
-      }
-    )
-  )
-
-  private lazy val compilerConfig: NativeConfig =
+  private lazy val linker = new NativeLinker(
+    PartestOptions.workDir,
+    PartestOptions.parallelism,
     Defaults.config.compilerConfig
       .withOptimize(PartestOptions.optimize)
       .withMode(PartestOptions.mode)
       .withGC(PartestOptions.gc)
       .withLTO(PartestOptions.lto)
+  )
 
   /** Links and executes the main method of `Test` class
    *
@@ -63,48 +34,19 @@ object NativeRunner {
    *    Directory containing the outputs of the compiler
    */
   def run(classesDir: Path): Result = {
-    val baseDir = baseDirs.takeFirst()
-    var nextBaseDir = baseDir
-    try {
-      Files.createDirectories(baseDir)
-      val log = new BuildLog
-      try {
-        val executable =
-          try link(classesDir, baseDir, log.logger)
-          catch {
-            // Thrown before anything is compiled
-            case ex: LinkingException => throw ex
-            case ex: Throwable        =>
-              // Failed or interrupted, the build might be still running or have
-              // running clang processes overwriting the files of the next build
-              nextBaseDir = newBaseDir()
-              throw ex
-          }
-        execute(executable)
-      } catch {
-        case NonFatal(ex) =>
-          val stackTrace = new StringWriter()
-          ex.printStackTrace(new PrintWriter(stackTrace, true))
-          Result.Failure("linking failed", s"${log.result()}$stackTrace")
-      }
-    } finally baseDirs.addFirst(nextBaseDir)
-  }
-
-  private def link(classesDir: Path, baseDir: Path, logger: Logger): Path = {
-    val config = Config.empty
-      .withLogger(logger)
-      .withBaseDir(baseDir)
-      .withModuleName("partest")
-      .withMainClass(Some("Test"))
-      .withClassPath(classesDir +: PartestOptions.nativeClasspath)
-      .withCompilerConfig(compilerConfig)
-    Scope { implicit scope =>
-      Await.result(Build.build(config), Duration.Inf)
+    val log = new BuildLog
+    try
+      linker.withExecutable(
+        classesDir +: PartestOptions.nativeClasspath,
+        mainClass = "Test",
+        log.logger
+      )(execute)
+    catch {
+      case NonFatal(ex) =>
+        val stackTrace = new StringWriter()
+        ex.printStackTrace(new PrintWriter(stackTrace, true))
+        Result.Failure("linking failed", s"${log.result()}$stackTrace")
     }
-    // Not the copy of it returned by the build. The copy is written by this JVM,
-    // processes started meanwhile by other tests inherit its file descriptor and
-    // executing it can fail with ETXTBSY, "Text file busy"
-    config.buildPath
   }
 
   private def execute(executable: Path): Result = {

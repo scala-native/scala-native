@@ -1212,7 +1212,11 @@ object Build {
         case "3" => _.settings(vulpixTestsSettings)
         case v   =>
           _.settings(
-            Test / javaOptions += "-Xmx1G",
+            // Compiles and links multiple tests in parallel
+            Test / javaOptions ++= Seq(
+              s"-Xmx${sys.env.getOrElse("SCALANATIVE_PARTEST_MAX_HEAP", "6G")}",
+              s"-Dscalanative.partest.workDir=${(crossTarget.value / "partest").getAbsolutePath}"
+            ),
             testFrameworks ++= {
               if (shouldPartest.value)
                 Seq(new TestFramework("scala.tools.partest.scalanative.Framework"))
