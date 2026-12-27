@@ -88,19 +88,13 @@ class SocketChannelTest {
     )
   }
 
-  @Test def openWithRemoteRefusedThrowsAndClosesSocket(): Unit = {
-    // A port that was just released: nothing listens there.
-    val server = newServer()
-    val addr = serverAddress(server)
-    server.close()
-    assertThrows(classOf[ConnectException], SocketChannel.open(addr))
-  }
+  @Test def openWithRemoteRefusedThrowsAndClosesSocket(): Unit =
+    withRefusedAddress { addr =>
+      assertThrows(classOf[ConnectException], SocketChannel.open(addr))
+    }
 
   // C2: connect
-  @Test def connectFailureClosesChannel(): Unit = {
-    val server = newServer()
-    val addr = serverAddress(server)
-    server.close()
+  @Test def connectFailureClosesChannel(): Unit = withRefusedAddress { addr =>
     val ch = SocketChannel.open()
     try {
       assertThrows(classOf[ConnectException], ch.connect(addr))

@@ -46,6 +46,25 @@ object NetChannelTestUtils {
     (client, accepted)
   }
 
+  /** Runs `body`, which expects a refused connection, on a just released port.
+   *  Another socket may take the port meanwhile, so a failed `body` is retried
+   *  on a fresh one a few times. (A bound socket that does not listen is no
+   *  option: macOS drops connects to it until they time out.)
+   */
+  def withRefusedAddress(body: InetSocketAddress => Unit): Unit = {
+    var attempt = 1
+    var done = false
+    while (!done) {
+      val server = newServer()
+      val addr = serverAddress(server)
+      server.close()
+      try {
+        body(addr)
+        done = true
+      } catch { case _: AssertionError if attempt < 5 => attempt += 1 }
+    }
+  }
+
   def withServer[T](body: ServerSocketChannel => T): T = {
     val server = newServer()
     try body(server)
