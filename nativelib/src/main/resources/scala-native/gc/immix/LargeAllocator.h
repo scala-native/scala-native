@@ -22,6 +22,8 @@ typedef struct {
 typedef struct {
     FreeList freeLists[FREE_LIST_COUNT];
     Chunk *reservedChunk;
+    // Whether the memory of reservedChunk after its header is zero
+    bool reservedZeroed;
     word_t *heapStart;
     word_t *blockMetaStart;
     Bytemap *bytemap;

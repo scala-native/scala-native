@@ -29,21 +29,19 @@ static inline uint32_t Heap_blockRange(Heap *heap) {
                       (BlockMeta *)heap->blockMetaStart);
 }
 
-// Whether the memory of a block just taken for allocation is still zero.
+// Whether the memory of blocks just taken for allocation is still zero.
 // From now on it is not.
-static inline bool Heap_takeZeroedBlock(Heap *heap, BlockMeta *block) {
+static inline bool Heap_takeZeroedBlocks(Heap *heap, BlockMeta *first,
+                                         uint32_t count) {
     ubyte_t *dirty =
-        &heap->blockDirty[BlockMeta_GetBlockIndex(heap->blockMetaStart, block)];
-    bool zeroed = *dirty == 0;
-    *dirty = 1;
+        &heap->blockDirty[BlockMeta_GetBlockIndex(heap->blockMetaStart, first)];
+    bool zeroed = memchr(dirty, 1, count) == NULL;
+    memset(dirty, 1, count);
     return zeroed;
 }
 
-static inline void Heap_markBlocksDirty(Heap *heap, BlockMeta *first,
-                                        uint32_t count) {
-    memset(
-        &heap->blockDirty[BlockMeta_GetBlockIndex(heap->blockMetaStart, first)],
-        1, count);
+static inline bool Heap_takeZeroedBlock(Heap *heap, BlockMeta *block) {
+    return Heap_takeZeroedBlocks(heap, block, 1);
 }
 
 bool Heap_isGrowingPossible(Heap *heap, uint32_t incrementInBlocks);
