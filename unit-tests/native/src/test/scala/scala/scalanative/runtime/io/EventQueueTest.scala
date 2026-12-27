@@ -650,6 +650,7 @@ abstract class EventQueueSuite {
         queue.register(h, Read, OneShot, 1L)
       )
     try {
+      // Its only user.
       await()
       WaitableHandle.release(h)
       assertEquals("released", 1, calls.getAndSet(0))
@@ -660,26 +661,25 @@ abstract class EventQueueSuite {
       assertNotWaitable()
       ResetEvent(ev)
       calls.set(0)
-    } finally WaitableHandle.release(h)
 
-    IocpQueue.addWaitable(h) // as another user of the same object
-    try {
-      for (round <- 1 to 3) {
+      IocpQueue.addWaitable(h) // as another user of the same object
+      try {
+        for (round <- 1 to 3) {
+          await()
+          assertEquals(s"before signal $round", round - 1, calls.get())
+          SetEvent(ev)
+          assertTrue(s"signal $round", eventually(Bound)(calls.get() == round))
+          ResetEvent(ev)
+        }
         await()
-        assertEquals(s"before signal $round", round - 1, calls.get())
-        SetEvent(ev)
-        assertTrue(s"signal $round", eventually(Bound)(calls.get() == round))
-        ResetEvent(ev)
-      }
-      await()
-      WaitableHandle.release(h)
-      assertEquals("released", 4, calls.get())
-      // The other user can still register it.
-      queue.register(h, Read, OneShot, 1L)
-      queue.unregister(h)
+        WaitableHandle.release(h)
+        assertEquals("released", 4, calls.get())
+        // The other user can still register it.
+        queue.register(h, Read, OneShot, 1L)
+        queue.unregister(h)
+      } finally IocpQueue.removeWaitable(h)
     } finally {
       WaitableHandle.release(h)
-      IocpQueue.removeWaitable(h)
       CloseHandle(ev)
     }
   }

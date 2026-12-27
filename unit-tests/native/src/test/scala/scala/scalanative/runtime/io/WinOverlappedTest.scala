@@ -55,6 +55,25 @@ class WinOverlappedTest {
     }
   }
 
+  /** The pipe has room, so a request would complete at once. */
+  @Test def cancelledWriteDoesNotStart(): Unit = if (isWindows) {
+    val (parent, child) = WinOverlapped.createPipe(parentReads = false)
+    val op = WinOverlapped.allocate(1)
+    val cancelled = new WinOverlapped.Cancellation {
+      def isCancelled: Boolean = true
+    }
+    try
+      assertEquals(
+        WinOverlapped.Aborted,
+        WinOverlapped.write(parent, op, 1, cancelled)
+      )
+    finally {
+      WinOverlapped.free(op)
+      WinOverlapped.close(child)
+      WinOverlapped.close(parent)
+    }
+  }
+
   @Test def readFromClosedPipeIsEndOfStream(): Unit = if (isWindows) {
     val (parent, child) = WinOverlapped.createPipe(parentReads = true)
     val op = WinOverlapped.allocate(1)

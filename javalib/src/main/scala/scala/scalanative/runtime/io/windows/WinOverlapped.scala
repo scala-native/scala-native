@@ -87,8 +87,8 @@ object WinOverlapped {
    *  of stream (the writer closed), or throws `IOException`; aborted is
    *  reported as -2.
    *
-   *  A closer sets `cancellation`, then calls [[cancel]]: the request is
-   *  aborted even when it was issued after that `cancel`.
+   *  A closer sets `cancellation`, then calls [[cancel]]: a request that is
+   *  waiting is aborted, and a later call returns -2 without starting one.
    */
   def read(
       handle: Long,
@@ -121,7 +121,8 @@ object WinOverlapped {
       cancellation: Cancellation,
       len: Int,
       isRead: Boolean
-  ): Int = {
+  ): Int = if (cancellation != null && cancellation.isCancelled) Aborted
+  else {
     val bytes = stackalloc[CInt]()
     // A thread that may block waits in place, with no hop through the
     // completion thread.
@@ -144,7 +145,8 @@ object WinOverlapped {
       if (w != null) waiters.remove(key)
       if (err == Completed) !bytes else result(err, 0, isRead)
     } else {
-      // The closer's cancel may have run before the request existed.
+      // The closer's cancel may have run after the first check, but before the
+      // request existed.
       if (cancellation != null && cancellation.isCancelled)
         Native.cancel(handle)
       if (inPlace) result(Native.await(handle, op, bytes), !bytes, isRead)
