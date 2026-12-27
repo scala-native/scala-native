@@ -8,6 +8,9 @@
 #include <stdio.h>
 #include <stdatomic.h>
 
+// The size field of a block has 24 bits
+#define MAX_EXTENT_SIZE ((1U << 24) - 1)
+
 INLINE void BlockAllocator_Acquire(BlockAllocator *blockAllocator) {
     mutex_lock(&blockAllocator->allocationLock);
     atomic_thread_fence(memory_order_acquire);
@@ -288,6 +291,13 @@ static void BlockAllocator_addFreeExtent(BlockAllocator *blockAllocator,
                                          BlockMeta *superblock,
                                          uint32_t count) {
     assert(BlockMeta_IsFree(superblock));
+    // Only in a heap above 512 GB
+    while (count > MAX_EXTENT_SIZE) {
+        BlockAllocator_addFreeExtent(blockAllocator, superblock,
+                                     MAX_EXTENT_SIZE);
+        superblock += MAX_EXTENT_SIZE;
+        count -= MAX_EXTENT_SIZE;
+    }
     int i = BlockAllocator_sizeToLinkedListIndex(count);
     BlockMeta_SetSuperblockSize(superblock, count);
     BlockList_Push(&blockAllocator->freeSuperblocks[i],
