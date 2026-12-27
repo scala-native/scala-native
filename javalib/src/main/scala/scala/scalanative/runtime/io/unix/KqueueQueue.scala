@@ -8,7 +8,7 @@ import scala.scalanative.posix.errno.{EBADF, ENOENT}
 import scala.scalanative.posix.time.timespec
 import scala.scalanative.posix.timeOps._
 import scala.scalanative.runtime.IOPoller.Interest
-import scala.scalanative.runtime.io.{EventQueue, HandleState, NativeIO}
+import scala.scalanative.runtime.io.{EventQueue, HandleState, IOHelpers}
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 
@@ -17,7 +17,7 @@ private[io] final class KqueueQueue extends EventQueue {
   import EventQueue._
   import FdOps._
   import KqueueQueue._
-  import NativeIO._
+  import IOHelpers._
 
   def backend: Backend = Backend.Kqueue
 
@@ -220,7 +220,7 @@ private[io] final class KqueueQueue extends EventQueue {
 
 private object KqueueQueue {
   import EventQueue._
-  import NativeIO._
+  import IOHelpers._
 
   /** Per direction: an optional delete and an add. */
   final val MaxChanges = 4

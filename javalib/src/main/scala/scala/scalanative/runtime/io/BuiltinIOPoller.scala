@@ -1,6 +1,7 @@
 package scala.scalanative.runtime.io
 
 import java.io.IOException
+import java.util.Arrays
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.locks.{LockSupport, ReentrantLock}
 
@@ -36,7 +37,7 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
   import EventQueue.{EdgeTriggered, Error, HangUp, OneShot, Readable, Writable}
   import IOPoller.Interest
   import IOPoller.Interest.{Read, ReadWrite, Write}
-  import NativeIO._
+  import IOHelpers._
 
   /** A parked thread, or (with `callback`) an [[awaitAsync]] registration of
    *  `fd`, which no thread waits for. On Windows platform threads park here
@@ -742,7 +743,7 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
 
   private def entryFor(q: EventQueue, fd: Int): Entry = {
     if (fd >= entries.length)
-      entries = java.util.Arrays.copyOf(entries, grownSize(entries.length, fd))
+      entries = Arrays.copyOf(entries, grownSize(entries.length, fd))
     val existing = entries(fd)
     if (existing != null) existing
     else {

@@ -2,11 +2,13 @@ package scala.scalanative.runtime.io.windows
 
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.LockSupport
 
-import scala.scalanative.runtime.io.{IOWait, NativeBuffer}
+import scala.scalanative.runtime.io.{IOWait, ScratchBuffer}
 import scala.scalanative.unsafe._
 import scala.scalanative.windows.ErrorCodes._
+import scala.scalanative.windows.ProcessThreadsApi.GetCurrentProcessId
 
 /** Overlapped IO on Windows handles that have no readiness (pipes): a request
  *  is started, and the calling thread parks until its completion arrives on a
@@ -37,7 +39,7 @@ object WinOverlapped {
     val handle = !p
     try {
       // Allocated here: a failure closes the port and a later use retries.
-      val buffer = new NativeBuffer()
+      val buffer = new ScratchBuffer()
       buffer.ensure(MaxCompletions, WinIocp.entrySize)
       val t = new Thread(
         null,
@@ -170,7 +172,7 @@ object WinOverlapped {
     if (interrupted) w.thread.interrupt()
   }
 
-  private def completionLoop(port: Long, buffer: NativeBuffer): Unit = {
+  private def completionLoop(port: Long, buffer: ScratchBuffer): Unit = {
     val max = MaxCompletions
     val entries = buffer.ensure(max, WinIocp.entrySize)
     val count = stackalloc[CInt]()
@@ -202,23 +204,23 @@ object WinOverlapped {
   @inline private def addr(op: CVoidPtr): Long = op.toLong
 
   @extern
+  @define("__SCALANATIVE_JAVALIB_NIO_WIN_OVERLAPPED")
   private object Native {
-    @define("__SCALANATIVE_JAVALIB_NIO_WIN_OVERLAPPED")
     @name("scalanative_win_ov_new")
     def newOp(capacity: CInt): CVoidPtr = extern
-    @define("__SCALANATIVE_JAVALIB_NIO_WIN_OVERLAPPED")
+
     @name("scalanative_win_ov_free")
     def freeOp(op: CVoidPtr): Unit = extern
-    @define("__SCALANATIVE_JAVALIB_NIO_WIN_OVERLAPPED")
+
     @name("scalanative_win_ov_data")
     def data(op: CVoidPtr): Ptr[Byte] = extern
-    @define("__SCALANATIVE_JAVALIB_NIO_WIN_OVERLAPPED")
+
     @name("scalanative_win_ov_error")
     def error(handle: Long, op: CVoidPtr): CInt = extern
-    @define("__SCALANATIVE_JAVALIB_NIO_WIN_OVERLAPPED")
+
     @name("scalanative_win_ov_associate")
     def associate(handle: Long, port: Long, key: Long): CInt = extern
-    @define("__SCALANATIVE_JAVALIB_NIO_WIN_OVERLAPPED")
+
     @name("scalanative_win_ov_read")
     def read(
         handle: Long,
@@ -227,11 +229,11 @@ object WinOverlapped {
         inPlace: CInt,
         bytes: Ptr[CInt]
     ): CInt = extern
-    @define("__SCALANATIVE_JAVALIB_NIO_WIN_OVERLAPPED")
+
     @name("scalanative_win_ov_wait")
     @blocking
     def await(handle: Long, op: CVoidPtr, bytes: Ptr[CInt]): CInt = extern
-    @define("__SCALANATIVE_JAVALIB_NIO_WIN_OVERLAPPED")
+
     @name("scalanative_win_ov_write")
     def write(
         handle: Long,
@@ -240,13 +242,13 @@ object WinOverlapped {
         inPlace: CInt,
         bytes: Ptr[CInt]
     ): CInt = extern
-    @define("__SCALANATIVE_JAVALIB_NIO_WIN_OVERLAPPED")
+
     @name("scalanative_win_ov_cancel")
     def cancel(handle: Long): Unit = extern
-    @define("__SCALANATIVE_JAVALIB_NIO_WIN_OVERLAPPED")
+
     @name("scalanative_win_pipe_available")
     def available(handle: Long, err: Ptr[CInt]): CInt = extern
-    @define("__SCALANATIVE_JAVALIB_NIO_WIN_OVERLAPPED")
+
     @name("scalanative_win_pipe_create")
     def createPipe(
         name: Ptr[CChar16],
@@ -265,7 +267,7 @@ object WinOverlapped {
     else throw IocpQueue.winException("PeekNamedPipe", !err)
   }
 
-  private val pipeCounter = new java.util.concurrent.atomic.AtomicLong()
+  private val pipeCounter = new AtomicLong()
 
   /** A new pipe: (parent end, child end). The parent end is overlapped,
    *  associated here and not inherited; the child end is synchronous and
@@ -273,7 +275,7 @@ object WinOverlapped {
    */
   def createPipe(parentReads: Boolean): (Long, Long) = {
     val name =
-      s"\\\\.\\pipe\\scala-native-${scala.scalanative.windows.ProcessThreadsApi.GetCurrentProcessId()}-" +
+      s"\\\\.\\pipe\\scala-native-${GetCurrentProcessId()}-" +
         s"${pipeCounter.incrementAndGet()}-${System.nanoTime()}"
     val parent = stackalloc[Long]()
     val child = stackalloc[Long]()

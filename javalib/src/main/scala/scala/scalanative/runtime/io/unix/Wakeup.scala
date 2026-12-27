@@ -1,10 +1,12 @@
 package scala.scalanative.runtime.io.unix
 
+import java.lang.process.ProcessStartLock
+
 import scala.scalanative.libc.errno.errno
 import scala.scalanative.meta.LinktimeInfo._
 import scala.scalanative.posix.errno.EINTR
 import scala.scalanative.posix.{fcntl, unistd}
-import scala.scalanative.runtime.io.NativeIO
+import scala.scalanative.runtime.io.IOHelpers
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 
@@ -13,7 +15,7 @@ import scala.scalanative.unsigned._
  */
 private[scalanative] final class Wakeup {
   import FdOps._
-  import NativeIO._
+  import IOHelpers._
 
   val (readFd, writeFd) =
     if (isLinux) {
@@ -29,7 +31,7 @@ private[scalanative] final class Wakeup {
       } else if (isMultithreadingEnabled) {
         // No process may start, and inherit them, before they are
         // close-on-exec.
-        val lock = java.lang.process.ProcessStartLock.get
+        val lock = ProcessStartLock.get
         lock.lock()
         try openPipe(fds)
         finally lock.unlock()

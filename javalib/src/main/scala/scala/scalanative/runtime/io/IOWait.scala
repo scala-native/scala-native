@@ -18,7 +18,7 @@ import scala.scalanative.unsigned._
  */
 object IOWait {
   import IOPoller.Interest
-  import NativeIO._
+  import IOHelpers._
 
   /** @throws IllegalArgumentException
    *    for a negative fd or an `events` mask other than [[Interest.Read]],

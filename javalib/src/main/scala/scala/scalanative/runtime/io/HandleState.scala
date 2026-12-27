@@ -1,5 +1,7 @@
 package scala.scalanative.runtime.io
 
+import java.util.Arrays
+
 import scala.scalanative.runtime.IOPoller.Interest
 
 /** State of one handle packed in an `Int`: registered, in the kernel (or poll
@@ -90,11 +92,11 @@ private[io] final class HandleTable private (
   def ensureCapacity(fd: Int): HandleTable =
     if (fd < states.length) this
     else {
-      val n = NativeIO.grownSize(states.length, fd)
+      val n = IOHelpers.grownSize(states.length, fd)
       new HandleTable(
-        java.util.Arrays.copyOf(tokens, n),
-        java.util.Arrays.copyOf(states, n),
-        java.util.Arrays.copyOf(generations, n)
+        Arrays.copyOf(tokens, n),
+        Arrays.copyOf(states, n),
+        Arrays.copyOf(generations, n)
       )
     }
 }

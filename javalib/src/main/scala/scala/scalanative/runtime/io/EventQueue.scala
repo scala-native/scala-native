@@ -1,5 +1,6 @@
 package scala.scalanative.runtime.io
 
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.locks.ReentrantLock
 
@@ -28,7 +29,7 @@ import scala.scalanative.runtime.io.windows.IocpQueue
  */
 abstract class EventQueue private[io] () extends AutoCloseable {
   import EventQueue._
-  import NativeIO._
+  import IOHelpers._
 
   def backend: Backend
 
@@ -52,7 +53,7 @@ abstract class EventQueue private[io] () extends AutoCloseable {
   private val signalled = new AtomicBoolean(false)
 
   /** Native scratch space, owned by the polling thread. */
-  protected final val scratch = new NativeBuffer
+  protected final val scratch = new ScratchBuffer
 
   final def register(
       handle: Handle,
@@ -253,7 +254,7 @@ abstract class EventQueue private[io] () extends AutoCloseable {
   /** Removes the handle from the kernel, ignoring errors. Under `lock`. */
   private def disarm(fd: Int, state: HandleState): Unit =
     try arm(fd, state, state.unregistered)
-    catch { case _: java.io.IOException => () }
+    catch { case _: IOException => () }
 
   private def ensureOpen(): Unit =
     if (closed) throw new IllegalStateException("EventQueue is closed")

@@ -1,6 +1,7 @@
 package scala.scalanative.runtime.io.unix
 
 import scala.scalanative.posix.poll._
+import scala.scalanative.posix.time.timespec
 import scala.scalanative.unsafe._
 
 /** Same symbols as posixlib without `@blocking`, for calls that never wait. (An
@@ -18,6 +19,6 @@ private[io] object NonBlocking {
       nchanges: CInt,
       events: CVoidPtr,
       nevents: CInt,
-      timeout: Ptr[scala.scalanative.posix.time.timespec]
+      timeout: Ptr[timespec]
   ): CInt = extern
 }

@@ -1,9 +1,11 @@
 package scala.scalanative.runtime.io.windows
 
 import java.io.IOException
+import java.util.Arrays
+import java.util.concurrent.ConcurrentHashMap
 
 import scala.scalanative.runtime.IOPoller.Interest
-import scala.scalanative.runtime.io.{EventQueue, HandleState, NativeIO}
+import scala.scalanative.runtime.io.{EventQueue, HandleState, IOHelpers}
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 import scala.scalanative.windows.{ErrorHandlingApiOps, WinSocketApiExt}
@@ -29,7 +31,7 @@ import scala.scalanative.windows.{ErrorHandlingApiOps, WinSocketApiExt}
 private[io] final class IocpQueue extends EventQueue {
   import EventQueue._
   import IocpQueue._
-  import NativeIO._
+  import IOHelpers._
 
   def backend: Backend = Backend.Iocp
 
@@ -92,8 +94,8 @@ private[io] final class IocpQueue extends EventQueue {
   ): Boolean = {
     if (fd >= requests.length) {
       val n = grownSize(requests.length, fd)
-      requests = java.util.Arrays.copyOf(requests, n)
-      bases = java.util.Arrays.copyOf(bases, n)
+      requests = Arrays.copyOf(requests, n)
+      bases = Arrays.copyOf(bases, n)
     }
     if (!current.isRegistered || bases(fd) == 0L) {
       cancelRequest(fd)
@@ -277,9 +279,9 @@ private[io] final class IocpQueue extends EventQueue {
   private def associate(fd: Int, generation: Int): Unit = {
     if (fd >= packets.length) {
       val n = grownSize(Math.max(packets.length, 16), fd)
-      packets = java.util.Arrays.copyOf(packets, n)
-      waits = java.util.Arrays.copyOf(waits, n)
-      waitGenerations = java.util.Arrays.copyOf(waitGenerations, n)
+      packets = Arrays.copyOf(packets, n)
+      waits = Arrays.copyOf(waits, n)
+      waitGenerations = Arrays.copyOf(waitGenerations, n)
     }
     // A packet holds one association: replacing a live one takes a new packet.
     val current = packets(fd)
@@ -338,7 +340,7 @@ private[io] final class IocpQueue extends EventQueue {
   /** Under `lock`. */
   private def deferRepoll(fd: Int): Unit = {
     if (repollCount == repolls.length)
-      repolls = java.util.Arrays.copyOf(repolls, repollCount * 2)
+      repolls = Arrays.copyOf(repolls, repollCount * 2)
     repolls(repollCount) = fd
     repollCount += 1
   }
@@ -404,7 +406,7 @@ private[io] final class IocpQueue extends EventQueue {
 
 private[io] object IocpQueue {
   import EventQueue._
-  import NativeIO._
+  import IOHelpers._
 
   private final val AfdKey = 1L
   private final val WakeKey = 2L
@@ -413,7 +415,7 @@ private[io] object IocpQueue {
   private final val DrainNanos = 1000000000L
 
   private val waitables =
-    java.util.concurrent.ConcurrentHashMap.newKeySet[Integer]
+    ConcurrentHashMap.newKeySet[Integer]
 
   /** Lets waitable object `handle` be registered with any queue; undo it with
    *  [[removeWaitable]] before closing the handle.
