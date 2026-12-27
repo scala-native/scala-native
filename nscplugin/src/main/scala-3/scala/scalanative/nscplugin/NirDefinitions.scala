@@ -154,6 +154,8 @@ final class NirDefinitions()(using ctx: Context) {
   @tu lazy val Intrinsics_storeRawPtr = IntrinsicsModule.requiredMethod("storeRawPtr")
   @tu lazy val Intrinsics_storeRawSize = IntrinsicsModule.requiredMethod("storeRawSize")
   @tu lazy val Intrinsics_storeObject = IntrinsicsModule.requiredMethod("storeObject")
+  def Intrinsics_alternatives(name: String): Seq[Symbol] =
+    IntrinsicsModule.info.member(termName(name)).alternatives.map(_.symbol)
   @tu lazy val Intrinsics_elemRawPtr = IntrinsicsModule.info
     .member(termName("elemRawPtr"))
     .alternatives
@@ -180,6 +182,36 @@ final class NirDefinitions()(using ctx: Context) {
     .ensuring(_.size == 2)
   @tu lazy val IntrinsicsInternal_stackalloc = IntrinsicsInternalModule.requiredMethod("stackalloc")
   @tu lazy val Intrinsics_classFieldRawPtr = IntrinsicsModule.requiredMethod("classFieldRawPtr")
+  @tu lazy val IntrinsicsInternal_fieldRawPtr = IntrinsicsInternalModule.alternatives("fieldRawPtr")
+
+  // scala.scalanative.concurrent.atomic
+  @tu lazy val AtomicModule = requiredModule("scala.scalanative.concurrent.atomic")
+  @tu lazy val AtomicVariables = locally {
+    // Not flattened yet
+    given Context = ctx.withPhase(ctx.base.typerPhase)
+    Seq(
+      "Boolean",
+      "Byte",
+      "Short",
+      "Char",
+      "Int",
+      "Long",
+      "Size",
+      "UByte",
+      "UShort",
+      "UInt",
+      "ULong",
+      "USize",
+      "RawPtr",
+      "RawSize",
+      "Ptr",
+      "Ref"
+    )
+      .map(name => AtomicModule.requiredClass(name + "Location").requiredMethod("atomic"))
+      .toSet[Symbol]
+  }
+  @tu lazy val Ptr_load = PtrClass.requiredMethod("unary_!")
+  @tu lazy val RuntimePackage_toRawPtr = RuntimePackageClass.requiredMethod("toRawPtr")
   @tu lazy val AtomicFieldUpdaterFactoryModule = requiredModule("scala.scalanative.runtime.AtomicFieldUpdater")
   @tu lazy val AtomicFieldUpdater_createIntegerFieldUpdater =
     AtomicFieldUpdaterFactoryModule.requiredMethod("createIntegerFieldUpdater")

@@ -534,6 +534,40 @@ unmanaged memory.
     > plethora of 3-rd party allocators such as
     > [jemalloc](http://jemalloc.net/) to serve the same purpose.
 
+### Atomic operations
+
+`scala.scalanative.concurrent.atomic` adds atomic operations to variables:
+the `var`s of classes and objects, elements of arrays and values behind
+pointers.
+
+``` scala
+import scala.scalanative.concurrent.atomic._
+import scala.scalanative.unsafe._
+
+class Counter { @volatile var value: Int = 0 }
+
+def example(counter: Counter, array: Array[Long], ptr: Ptr[CInt]) = {
+  counter.value.atomic.fetchAdd(1)
+  array(0).atomic.store(42L, MemoryOrder.Release)
+  (!ptr).atomic.compareAndSet(0, 1)
+}
+```
+
+Every type has `load`, `store`, `exchange`, `compareAndSet`,
+`weakCompareAndSet` and `compareAndExchange`, which returns the value found.
+Integers have also `fetchAdd`, `fetchSub`, `fetchAnd`, `fetchOr` and
+`fetchXor`, booleans the last three. The operations are sequentially
+consistent, unless given a `MemoryOrder`. `Fence.thread` and `Fence.signal`
+are the fences.
+
+`.atomic` has to be followed by an operation, it cannot be stored or passed to
+a method: pass a pointer instead. It does not compile for local variables and
+`var`s of traits, and in fields and arrays for the types that are boxed there,
+e.g. `Ptr` and `UInt`. These work behind pointers.
+
+In Scala 2 the operations that take a value do not compile for a variable of a
+type with a wildcard, such as `Foo[_]`: declare it as e.g. `Foo[AnyRef]`.
+
 ### Undefined behavior
 
 Similarly to their C counter-parts, behavior of operations that access

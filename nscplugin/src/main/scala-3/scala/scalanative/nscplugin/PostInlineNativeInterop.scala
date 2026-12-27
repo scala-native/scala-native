@@ -21,7 +21,10 @@ object PostInlineNativeInterop {
     new dotc.util.Property.Key[Map[dotc.core.Types.Type, dotc.ast.tpd.Tree]]
 }
 
-class PostInlineNativeInterop extends PluginPhase with VarHandleInterop {
+class PostInlineNativeInterop
+    extends PluginPhase
+    with VarHandleInterop
+    with AtomicInterop {
 
   import core.Constants._
   import core.Contexts._
@@ -124,6 +127,9 @@ class PostInlineNativeInterop extends PluginPhase with VarHandleInterop {
     // Attach exact type information to the AST to preserve the type information
     // during the type erase phase and refer to it in the NIR generation phase.
     tree match
+      case app @ Apply(fun, _) if isAtomicOperation(fun) =>
+        rewriteAtomicOperation(app)
+
       case app @ Apply(fun, args)
           if defnNir.VarHandleAvailable && fun.symbol == defnNir.MethodHandlesLookup_findVarHandle =>
         rewriteVarHandleLookup(app, args, isStatic = false)

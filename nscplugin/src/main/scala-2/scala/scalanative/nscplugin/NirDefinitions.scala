@@ -262,6 +262,8 @@ trait NirDefinitions {
       getMember(IntrinsicsModule, TermName("classFieldRawPtr"))
     lazy val SizeOfMethod =
       getMember(IntrinsicsModule, TermName("sizeOf"))
+    lazy val FieldRawPtrMethods =
+      getMember(IntrinsicsInternalModule, TermName("fieldRawPtr")).alternatives
     lazy val SizeOfInternalMethod =
       getMember(IntrinsicsInternalModule, TermName("sizeOf"))
     lazy val AlignmentOfMethod =
