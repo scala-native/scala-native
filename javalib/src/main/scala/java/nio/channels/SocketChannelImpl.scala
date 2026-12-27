@@ -295,7 +295,8 @@ private[channels] final class SocketChannelImpl private (
     else {
       import SelectionKey._
       (if ((ops & OP_READ) != 0) SelectorWait.ReadInterest else 0) |
-        (if ((ops & (OP_WRITE | OP_CONNECT)) != 0) SelectorWait.WriteInterest else 0)
+        (if ((ops & (OP_WRITE | OP_CONNECT)) != 0) SelectorWait.WriteInterest
+         else 0)
     }
 
   /* While a connect is pending, write readiness, an error or a hangup
