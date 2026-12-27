@@ -257,7 +257,7 @@ static BlockMeta *Heap_findRun(Heap *heap, uint32_t count, bool mixed,
  * Adds free blocks to the heap, released ones first if `reuse` is set. With
  * `contiguous`, an allocation needs `count` blocks in a row: released blocks
  * that are scattered do not serve it, so the heap's range is extended instead.
- * With no room for that either, Commix returns those between free blocks, and
+ * If that fails too, Commix returns those between free blocks, and
  * if there is no such run all of them, for the next collection to join.
  * False when the allocation cannot succeed, or if nothing was added. Needs the
  * block allocator's lock. Immix has to end the block allocator's sweep after.
@@ -280,8 +280,8 @@ bool Heap_AddBlocks(Heap *heap, uint32_t count, bool contiguous, bool reuse) {
                 Heap_reclaim(heap, run, run + count, inRun) == inRun)
                 return true;
         }
-        if (count <= room)
-            return Heap_extend(heap, count);
+        if (count <= room && Heap_extend(heap, count))
+            return true;
         if (released == 0)
             return false;
         // Not reusable yet: the allocation is retried after the sweep
