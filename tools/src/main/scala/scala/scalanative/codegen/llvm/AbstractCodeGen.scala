@@ -1506,17 +1506,27 @@ private[codegen] abstract class AbstractCodeGen(
     types.function(types.void, ir.TypeIds(types.ptr), varargs = false)
   /* A load from the trap pointer. The runtime steps over a faulting
    * stack-overflow poll, so its encoding is fixed: SafepointPollTrampoline.c
-   * matches it. One that may throw gets, inlined into a try, its landing pad.
+   * matches it. One that may throw gets, inlined into a try, its landing pad,
+   * which LLVM lets use any register the asm keeps. Thrown at, it clobbers the
+   * exception registers, which the unwinder sets, and the FP/SIMD registers,
+   * which it does not restore. throwAtPoll saves the other caller-saved ones.
    */
   private def pollAsm(canThrow: Boolean): ir.Value = {
+    val aarch64 = meta.buildConfig.targetsAarch64
     val (asm, reg) =
-      if (meta.buildConfig.targetsAarch64) ("ldr x16, [$0]", "x16")
+      if (aarch64) ("ldr x16, [$0]", "x16")
       else ("movq $0, %r11\n\tmovq (%r11), %r11", "r11")
+    val thrown =
+      if (!canThrow) Nil
+      else if (aarch64)
+        Seq("x0", "x1") ++ ((0 to 7) ++ (16 to 31)).map("q" + _)
+      else Seq("rax", "rdx") ++ (0 to 15).map("xmm" + _)
+    val clobbers = (reg +: thrown).map(r => s"~{$r}").mkString(",")
     ir.Value.const(
       constants.inlineAsm(
         gcPollType,
         asm,
-        s"r,~{$reg}",
+        s"r,$clobbers",
         sideEffect = true,
         canThrow = canThrow
       )

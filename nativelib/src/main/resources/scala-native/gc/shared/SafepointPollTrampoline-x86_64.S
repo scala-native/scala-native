@@ -138,6 +138,20 @@ scalanative_StackOverflowGuards_throwAtPoll:
     .cfi_offset %rbp, -144
     movq %rsp, %rbp
     .cfi_def_cfa_register %rbp
+    // Restored by the unwinder for a landing pad of the method, which may use
+    // them: the poll keeps them (AbstractCodeGen.pollAsm)
+    pushq %rcx
+    .cfi_offset %rcx, -152
+    pushq %rsi
+    .cfi_offset %rsi, -160
+    pushq %rdi
+    .cfi_offset %rdi, -168
+    pushq %r8
+    .cfi_offset %r8, -176
+    pushq %r9
+    .cfi_offset %r9, -184
+    pushq %r10
+    .cfi_offset %r10, -192
     andq $-16, %rsp
     call THROW_PENDING
     ud2
