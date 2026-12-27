@@ -111,6 +111,19 @@ private[io] final class EpollQueue extends EventQueue {
 private object EpollQueue {
   import EventQueue._
 
+  /** `epoll_wait` without `@blocking`, for zero timeouts: skips the GC state
+   *  switch and the carrier thread compensation around the call.
+   */
+  @extern
+  object NonBlocking {
+    def epoll_wait(
+        epfd: CInt,
+        events: CVoidPtr,
+        maxevents: CInt,
+        timeoutMillis: CInt
+    ): CInt = extern
+  }
+
   /** Out-parameters of `scalanative_epoll_event_get`: events and data (arm
    *  generation in the high half, fd in the low half).
    */

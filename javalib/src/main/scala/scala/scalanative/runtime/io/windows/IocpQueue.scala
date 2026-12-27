@@ -140,7 +140,7 @@ private[io] final class IocpQueue extends EventQueue {
     val max = capacity - failed
     val ms = if (failed > 0) 0 else timeoutMillis(timeoutNanos)
     val err =
-      if (ms == 0) WinIocpNow.await(port, entries, max, 0, count)
+      if (ms == 0) NonBlocking.await(port, entries, max, 0, count)
       else WinIocp.await(port, entries, max, ms, count)
     if (err != 0 && failed > 0) return failed // the next wait reports it
     if (err != 0) throw winException("GetQueuedCompletionStatusEx", err)
@@ -405,6 +405,22 @@ private[io] final class IocpQueue extends EventQueue {
 
 private[io] object IocpQueue {
   import EventQueue._
+
+  /** `WinIocp.await` without `@blocking`, for zero timeouts: skips the GC state
+   *  switch and the carrier thread compensation around the call.
+   */
+  @extern
+  @define("__SCALANATIVE_JAVALIB_NIO_WIN_IOCP")
+  private object NonBlocking {
+    @name("scalanative_win_iocp_wait")
+    def await(
+        port: Long,
+        entries: CVoidPtr,
+        max: CInt,
+        timeoutMillis: CInt,
+        count: Ptr[CInt]
+    ): CInt = extern
+  }
 
   private final val AfdKey = 1L
   private final val WakeKey = 2L

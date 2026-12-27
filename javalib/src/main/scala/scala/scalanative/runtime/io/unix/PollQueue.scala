@@ -21,6 +21,7 @@ import scala.scalanative.unsigned._
 private[io] final class PollQueue extends EventQueue {
   import EventQueue._
   import FdOps._
+  import PollQueue._
 
   def backend: Backend = Backend.Poll
 
@@ -158,6 +159,18 @@ private[io] final class PollQueue extends EventQueue {
       }
       emitted
     }
+  }
+}
+
+private object PollQueue {
+
+  /** `poll` without `@blocking`, for zero timeouts: skips the GC state switch
+   *  and the carrier thread compensation around the call.
+   */
+  @extern
+  object NonBlocking {
+    def poll(fds: Ptr[struct_pollfd], nfds: nfds_t, timeout: CInt): CInt =
+      extern
   }
 }
 

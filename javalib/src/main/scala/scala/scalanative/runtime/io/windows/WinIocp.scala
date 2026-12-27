@@ -101,17 +101,3 @@ private[scalanative] object WinIocp {
   @name("scalanative_win_handle_close")
   def closeHandle(handle: Long): Unit = extern
 }
-
-/** [[WinIocp.await]] without `@blocking`, for zero timeouts. */
-@extern
-@define("__SCALANATIVE_JAVALIB_NIO_WIN_IOCP")
-private[scalanative] object WinIocpNow {
-  @name("scalanative_win_iocp_wait")
-  def await(
-      port: Long,
-      entries: CVoidPtr,
-      max: CInt,
-      timeoutMillis: CInt,
-      count: Ptr[CInt]
-  ): CInt = extern
-}

@@ -220,6 +220,23 @@ private[io] final class KqueueQueue extends EventQueue {
 private object KqueueQueue {
   import EventQueue._
 
+  /** `kevent` without `@blocking`, for calls that only change registrations or
+   *  have a zero timeout: skips the GC state switch and the carrier thread
+   *  compensation around the call.
+   */
+  @extern
+  object NonBlocking {
+    @name("scalanative_kevent")
+    def kevent(
+        kq: CInt,
+        changelist: CVoidPtr,
+        nchanges: CInt,
+        eventlist: CVoidPtr,
+        nevents: CInt,
+        timeout: Ptr[timespec]
+    ): CInt = extern
+  }
+
   /** Per direction: an optional delete and an add. */
   final val MaxChanges = 4
 
