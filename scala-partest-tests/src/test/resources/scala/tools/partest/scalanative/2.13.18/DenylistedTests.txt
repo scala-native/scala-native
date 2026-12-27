@@ -1105,7 +1105,6 @@ run/indy-via-macro-reflector
 ## Compiler
 run/anyval-box-types.scala
 run/structural.scala
-run/t8601d.scala
 run/t10069b.scala
 run/t11665.scala
 
