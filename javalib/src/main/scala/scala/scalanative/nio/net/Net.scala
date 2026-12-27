@@ -555,6 +555,9 @@ object Net {
         rc =
           once(op, nfd.fd, false, buf, len, addrs, lens, first, skip, count, fn)
         if (rc < 0) err = lastError()
+        // A close may shut a socket down while a direct call of another
+        // thread is outstanding: its EOF is the close, not the peer's.
+        else if (rc == 0) nfd.checkNotClosed()
       }
       if (rc >= 0) result = rc
       else if (err == EAGAIN || err == EWOULDBLOCK) {
