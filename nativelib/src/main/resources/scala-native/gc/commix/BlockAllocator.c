@@ -94,35 +94,34 @@ static BlockMeta *BlockAllocator_takeExtent(BlockAllocator *blockAllocator,
                                             uint32_t size) {
     // Any extent from this list on is large enough
     int index = MathUtils_Log2Ceil((size_t)size);
-    BlockMeta *superblock;
-    if (blockAllocator->concurrent) {
-        superblock = BlockAllocator_pollSuperblock(blockAllocator, index);
-    } else {
-        superblock =
-            BlockAllocator_pollSuperblockOnlyThread(blockAllocator, index);
-        // Some in the list below can be too. It is searched only when there is
-        // nothing else and no sweeper adds to it.
+    bool concurrent = blockAllocator->concurrent;
+    BlockMeta *superblock =
+        concurrent
+            ? BlockAllocator_pollSuperblock(blockAllocator, index)
+            : BlockAllocator_pollSuperblockOnlyThread(blockAllocator, index);
+    if (superblock == NULL) {
+        // look in the superblock being coalesced
+        uint32_t superblockIdx =
+            BlockRange_PollFirst(&blockAllocator->coalescingSuperblock, size);
+        if (superblockIdx != NO_BLOCK_INDEX)
+            return BlockMeta_GetFromIndex(blockAllocator->blockMetaStart,
+                                          superblockIdx);
+        // As the last resort search the list below, where only some extents
+        // are large enough. Not while sweepers add to it.
         int below = MathUtils_Log2Floor((size_t)size);
-        if (superblock == NULL && below < index)
+        if (!concurrent && below < index)
             superblock = BlockList_PopSizeOnlyThread(
                 &blockAllocator->freeSuperblocks[below],
                 blockAllocator->blockMetaStart, size);
+        if (superblock == NULL)
+            return NULL;
     }
-    if (superblock != NULL) {
-        uint32_t receivedSize = BlockMeta_SuperblockSize(superblock);
-        assert(receivedSize >= size);
-        if (receivedSize > size)
-            BlockAllocator_addFreeExtent(blockAllocator, superblock + size,
-                                         receivedSize - size);
-        return superblock;
-    }
-    // as the last resort look in the superblock being coalesced
-    uint32_t superblockIdx =
-        BlockRange_PollFirst(&blockAllocator->coalescingSuperblock, size);
-    if (superblockIdx == NO_BLOCK_INDEX)
-        return NULL;
-    return BlockMeta_GetFromIndex(blockAllocator->blockMetaStart,
-                                  superblockIdx);
+    uint32_t receivedSize = BlockMeta_SuperblockSize(superblock);
+    assert(receivedSize >= size);
+    if (receivedSize > size)
+        BlockAllocator_addFreeExtent(blockAllocator, superblock + size,
+                                     receivedSize - size);
+    return superblock;
 }
 
 NOINLINE BlockMeta *
