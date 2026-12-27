@@ -643,6 +643,25 @@ abstract class EventQueueSuite {
     val calls = new AtomicInteger()
     def await(): Unit =
       assertTrue(WaitableHandle.await(h, () => { calls.incrementAndGet(); () }))
+    def assertNotWaitable(): Unit =
+      assertThrows(
+        "still waitable",
+        classOf[java.io.IOException],
+        queue.register(h, Read, OneShot, 1L)
+      )
+    try {
+      await()
+      WaitableHandle.release(h)
+      assertEquals("released", 1, calls.getAndSet(0))
+      assertNotWaitable()
+      await()
+      SetEvent(ev)
+      assertTrue("signal", eventually(Bound)(calls.get() == 1))
+      assertNotWaitable()
+      ResetEvent(ev)
+      calls.set(0)
+    } finally WaitableHandle.release(h)
+
     IocpQueue.addWaitable(h) // as another user of the same object
     try {
       for (round <- 1 to 3) {

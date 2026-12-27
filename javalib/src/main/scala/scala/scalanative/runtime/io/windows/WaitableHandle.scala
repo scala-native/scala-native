@@ -2,7 +2,6 @@ package scala.scalanative.runtime.io
 package windows
 
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicBoolean
 
 import scala.scalanative.runtime.IOPoller
 
@@ -16,7 +15,7 @@ object WaitableHandle {
 
   private final class Wait(handle: Long, callback: ReadyCallback)
       extends ReadyCallback {
-    private val ended = new AtomicBoolean(false)
+    private var ended = false // guarded by `this`
 
     IocpQueue.addWaitable(handle)
 
@@ -26,10 +25,15 @@ object WaitableHandle {
     }
 
     /** Undoes this wait's `addWaitable`, once: after [[release]] the value of
-     *  `handle` may already belong to another object.
+     *  `handle` may already belong to another object. When it returns, the undo
+     *  is complete, also if another thread did it.
      */
-    def end(): Unit =
-      if (ended.compareAndSet(false, true)) IocpQueue.removeWaitable(handle)
+    def end(): Unit = synchronized {
+      if (!ended) {
+        ended = true
+        IocpQueue.removeWaitable(handle)
+      }
+    }
   }
 
   /** Runs `callback` (see [[ReadyCallback]]) once `handle` may be signaled;
