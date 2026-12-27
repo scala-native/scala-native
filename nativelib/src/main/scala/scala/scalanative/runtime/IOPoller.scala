@@ -10,11 +10,10 @@ package scala.scalanative.runtime
  *  `System.nanoTime()` values.
  */
 private[scalanative] abstract class IOPoller {
+  import IOPoller.Interest
 
-  /** `events` is [[IOPoller.Read]], [[IOPoller.Write]] or
-   *  [[IOPoller.ReadWrite]].
-   */
-  def park(fd: Long, events: Int, deadlineNanos: Long): Boolean
+  /** `events` must not be empty. */
+  def park(fd: Long, events: Interest, deadlineNanos: Long): Boolean
 
   /** Like [[park]], but also returns `false` once `cancel.isCancelled`. The
    *  poller checks it after the waiter is registered and on every wake, so a
@@ -24,7 +23,7 @@ private[scalanative] abstract class IOPoller {
    */
   def park(
       fd: Long,
-      events: Int,
+      events: Interest,
       deadlineNanos: Long,
       cancel: IOPoller.Cancellation
   ): Boolean =
@@ -38,7 +37,7 @@ private[scalanative] abstract class IOPoller {
    */
   def parkOwned(
       fd: Long,
-      events: Int,
+      events: Interest,
       deadlineNanos: Long,
       cancel: IOPoller.Cancellation
   ): Boolean = park(fd, events, deadlineNanos, cancel)
@@ -58,9 +57,14 @@ private[scalanative] abstract class IOPoller {
 }
 
 private[scalanative] object IOPoller {
-  final val Read = 1
-  final val Write = 2
-  final val ReadWrite = Read | Write
+
+  /** What to wait for on an fd: a set of the [[Interest]] bits. */
+  type Interest = Int
+  object Interest {
+    final val Read = 1
+    final val Write = 2
+    final val ReadWrite = Read | Write
+  }
 
   /** A cancellation flag for [[IOPoller.park]]; must be cheap and non-blocking.
    */

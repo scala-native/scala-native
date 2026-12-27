@@ -1,5 +1,7 @@
 package scala.scalanative.runtime.io
 
+import scala.scalanative.runtime.IOPoller.Interest
+
 /** State of one handle packed in an `Int`: registered, in the kernel (or poll
  *  set), interest, mode and an arm generation that tells events of an older arm
  *  apart.
@@ -9,9 +11,9 @@ private[io] final class HandleState(val bits: Int) extends AnyVal {
 
   def isRegistered: Boolean = (bits & RegisteredBit) != 0
   def inKernel: Boolean = (bits & InKernelBit) != 0
-  def interest: Int = (bits & InterestMask) >>> InterestShift
+  def interest: Interest = (bits & InterestMask) >>> InterestShift
   def isArmed: Boolean = interest != 0
-  def wants(direction: Int): Boolean = (interest & direction) != 0
+  def wants(direction: Interest): Boolean = (interest & direction) != 0
   def mode: Int = (bits & ModeMask) >>> ModeShift
   def isLevelTriggered: Boolean = mode == EventQueue.LevelTriggered
   def generation: Int = bits & GenerationMask
@@ -19,7 +21,7 @@ private[io] final class HandleState(val bits: Int) extends AnyVal {
   /** The arm with `interest`, `mode` and `generation` (from
    *  [[HandleTable.nextGeneration]]), neither registered nor in the kernel yet.
    */
-  def rearmed(interest: Int, mode: Int, generation: Int): HandleState =
+  def rearmed(interest: Interest, mode: Int, generation: Int): HandleState =
     new HandleState(
       (generation & GenerationMask) |
         (interest << InterestShift) |

@@ -16,14 +16,15 @@ import scala.scalanative.unsigned._
  *  Windows parks on [[BuiltinIOPoller]]. Same result as [[IOPoller.park]].
  */
 object IOWait {
+  import IOPoller.Interest
   import NativeIO._
 
   /** @throws IllegalArgumentException
-   *    for a negative fd or an `events` mask other than [[IOPoller.Read]],
-   *    [[IOPoller.Write]] or [[IOPoller.ReadWrite]]; `poll(2)` would ignore a
+   *    for a negative fd or an `events` mask other than [[Interest.Read]],
+   *    [[Interest.Write]] or [[Interest.ReadWrite]]; `poll(2)` would ignore a
    *    negative fd and wait forever.
    */
-  def await(fd: Int, events: Int, deadlineNanos: Long): Boolean = {
+  def await(fd: Int, events: Interest, deadlineNanos: Long): Boolean = {
     checkArgs(fd, events)
     val poller = currentPoller()
     if (poller != null) poller.park(fd.toLong, events, deadlineNanos)
@@ -51,7 +52,7 @@ object IOWait {
   /** Blocks the current (carrier) thread in `poll(2)`. Same argument checks as
    *  [[await]].
    */
-  def blockingWait(fd: Int, events: Int, deadlineNanos: Long): Boolean =
+  def blockingWait(fd: Int, events: Interest, deadlineNanos: Long): Boolean =
     blockingWait(fd, events, deadlineNanos, -1)
 
   /** Like [[blockingWait]], but also returns `false` as soon as `cancelFd`
@@ -60,7 +61,7 @@ object IOWait {
    */
   def blockingWait(
       fd: Int,
-      events: Int,
+      events: Interest,
       deadlineNanos: Long,
       cancelFd: Int
   ): Boolean =
@@ -78,7 +79,7 @@ object IOWait {
         if (timed && remaining <= 0) false
         else {
           setPollfd(pollfds, fd, events)
-          if (cancelFd >= 0) setPollfd(pollfds + 1, cancelFd, IOPoller.Read)
+          if (cancelFd >= 0) setPollfd(pollfds + 1, cancelFd, Interest.Read)
           val rc = poll(pollfds, nfds.toUSize, timeoutMillis(remaining))
           if (rc > 0) cancelFd < 0 || (pollfds + 1).revents == 0
           else if (rc == 0) loop()
@@ -91,10 +92,10 @@ object IOWait {
       loop()
     }
 
-  private[io] def checkArgs(fd: Long, events: Int): Unit = {
+  private[io] def checkArgs(fd: Long, events: Interest): Unit = {
     if (fd < 0 || fd > Int.MaxValue)
       throw new IllegalArgumentException(s"invalid fd: $fd")
-    if (events == 0 || events.hasAny(~IOPoller.ReadWrite))
+    if (events == 0 || events.hasAny(~Interest.ReadWrite))
       throw new IllegalArgumentException(s"invalid events: $events")
   }
 }

@@ -7,6 +7,7 @@ import scala.scalanative.libc.errno.errno
 import scala.scalanative.posix.errno.{EBADF, ENOENT}
 import scala.scalanative.posix.time.timespec
 import scala.scalanative.posix.timeOps._
+import scala.scalanative.runtime.IOPoller.Interest
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 
@@ -114,9 +115,18 @@ private[io] final class KqueueQueue extends EventQueue {
     val changes = stackalloc[Byte]((MaxChanges * KeventSize).toUSize)
     val receipts = stackalloc[Byte]((MaxChanges * KeventSize).toUSize)
     val zero = stackalloc[timespec]()
-    val readCount = addChanges(changes, 0, fd, EVFILT_READ, Read, current, next)
+    val readCount =
+      addChanges(changes, 0, fd, EVFILT_READ, Interest.Read, current, next)
     val count =
-      addChanges(changes, readCount, fd, EVFILT_WRITE, Write, current, next)
+      addChanges(
+        changes,
+        readCount,
+        fd,
+        EVFILT_WRITE,
+        Interest.Write,
+        current,
+        next
+      )
 
     if (count == 0) 0
     else {
@@ -150,7 +160,7 @@ private[io] final class KqueueQueue extends EventQueue {
       at: Int,
       fd: Int,
       filter: Int,
-      direction: Int,
+      direction: Interest,
       current: HandleState,
       next: HandleState
   ): Int = {
@@ -232,7 +242,7 @@ private object KqueueQueue {
 
   /** kevent flags for one direction; 0 when nothing changes. */
   def changeFlags(
-      direction: Int,
+      direction: Interest,
       current: HandleState,
       next: HandleState
   ): Int =

@@ -10,6 +10,7 @@ import org.junit.{After, Before, Test}
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 
 import scala.scalanative.meta.LinktimeInfo
+import scala.scalanative.runtime.IOPoller.Interest.{Read, ReadWrite, Write}
 
 import EventQueue._
 import IOTestUtils._

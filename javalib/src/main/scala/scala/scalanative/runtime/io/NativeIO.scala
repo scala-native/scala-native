@@ -9,6 +9,7 @@ import scala.scalanative.posix.errno.EINTR
 import scala.scalanative.posix.poll._
 import scala.scalanative.posix.pollOps._
 import scala.scalanative.posix.{fcntl, unistd}
+import scala.scalanative.runtime.IOPoller.Interest
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 
@@ -44,10 +45,10 @@ private[io] object NativeIO {
     else if (nanos == 0) 0
     else Math.min(1L + (nanos - 1L) / 1000000L, Int.MaxValue.toLong).toInt
 
-  def setPollfd(p: Ptr[struct_pollfd], fd: Int, interest: Int): Unit = {
+  def setPollfd(p: Ptr[struct_pollfd], fd: Int, interest: Interest): Unit = {
     p.fd = fd
-    p.events = (flagIf(interest.hasAny(Read), POLLIN) |
-      flagIf(interest.hasAny(Write), POLLOUT)).toShort
+    p.events = (flagIf(interest.hasAny(Interest.Read), POLLIN) |
+      flagIf(interest.hasAny(Interest.Write), POLLOUT)).toShort
     p.revents = 0.toShort
   }
 

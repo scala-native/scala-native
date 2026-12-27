@@ -8,6 +8,7 @@ import scala.annotation.tailrec
 import scala.scalanative.libc.errno.errno
 import scala.scalanative.meta.LinktimeInfo._
 import scala.scalanative.posix.errno.EINTR
+import scala.scalanative.runtime.IOPoller.Interest
 
 /** Readiness queue over epoll (Linux), kqueue (macOS, FreeBSD), `poll(2)` or an
  *  IO completion port (Windows, sockets only).
@@ -53,14 +54,14 @@ abstract class EventQueue private[io] () extends AutoCloseable {
 
   final def register(
       handle: Handle,
-      interest: Int,
+      interest: Interest,
       mode: Int,
       token: Long
   ): Unit = update(handle, interest, mode, token, register = true)
 
   final def modify(
       handle: Handle,
-      interest: Int,
+      interest: Interest,
       mode: Int,
       token: Long
   ): Unit = update(handle, interest, mode, token, register = false)
@@ -213,7 +214,7 @@ abstract class EventQueue private[io] () extends AutoCloseable {
 
   private def update(
       handle: Handle,
-      interest: Int,
+      interest: Interest,
       mode: Int,
       token: Long,
       register: Boolean
@@ -261,8 +262,8 @@ abstract class EventQueue private[io] () extends AutoCloseable {
     handle.toInt
   }
 
-  private def checkArgs(interest: Int, mode: Int): Unit = {
-    if (interest.hasAny(~ReadWrite))
+  private def checkArgs(interest: Interest, mode: Int): Unit = {
+    if (interest.hasAny(~Interest.ReadWrite))
       throw new IllegalArgumentException(s"invalid interest set: $interest")
     if (mode != OneShot && mode != LevelTriggered && mode != EdgeTriggered)
       throw new IllegalArgumentException(s"invalid mode: $mode")
@@ -277,11 +278,6 @@ object EventQueue {
 
   /** A POSIX file descriptor; wide enough for a Windows `SOCKET`. */
   type Handle = Long
-
-  // Interest
-  final val Read = 1
-  final val Write = 2
-  final val ReadWrite = Read | Write
 
   // Modes
   final val OneShot = 0

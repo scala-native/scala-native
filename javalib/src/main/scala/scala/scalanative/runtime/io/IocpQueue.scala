@@ -2,6 +2,7 @@ package scala.scalanative.runtime.io
 
 import java.io.IOException
 
+import scala.scalanative.runtime.IOPoller.Interest
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 import scala.scalanative.windows.{ErrorHandlingApiOps, WinSocketApiExt}
@@ -212,7 +213,7 @@ private[io] final class IocpQueue extends EventQueue {
   }
 
   /** Under `lock`, with no request in flight for `fd`. */
-  private def submit(fd: Int, generation: Int, interest: Int): Unit = {
+  private def submit(fd: Int, generation: Int, interest: Interest): Unit = {
     if (failingSubmits > 0) {
       failingSubmits -= 1
       throw new IOException("AFD poll failed for a test")
@@ -434,13 +435,13 @@ private[io] object IocpQueue {
   private final val Always =
     AFD_POLL_ABORT | AFD_POLL_LOCAL_CLOSE | AFD_POLL_CONNECT_FAIL
 
-  def afdEvents(interest: Int): Int =
+  def afdEvents(interest: Interest): Int =
     Always |
       flagIf(
-        interest.hasAny(Read),
+        interest.hasAny(Interest.Read),
         AFD_POLL_RECEIVE | AFD_POLL_ACCEPT | AFD_POLL_DISCONNECT
       ) |
-      flagIf(interest.hasAny(Write), AFD_POLL_SEND)
+      flagIf(interest.hasAny(Interest.Write), AFD_POLL_SEND)
 
   def eventFlags(afd: Int): Int =
     flagIf(

@@ -34,7 +34,8 @@ import scala.scalanative.runtime.{IOPoller, VirtualThread}
  */
 private[scalanative] object BuiltinIOPoller extends IOPoller {
   import EventQueue.{EdgeTriggered, Error, HangUp, OneShot, Readable, Writable}
-  import IOPoller.{Read, ReadWrite, Write}
+  import IOPoller.Interest
+  import IOPoller.Interest.{Read, ReadWrite, Write}
   import NativeIO._
 
   /** A parked thread, or (with `callback`) an [[awaitAsync]] registration of
@@ -102,7 +103,7 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
     @volatile var arm = 0
     // Edge-triggered until release, for the directions in `edges`.
     @volatile var persistent = false
-    @volatile var edges = 0
+    @volatile var edges: Interest = 0
 
     private def slot(read: Boolean) = if (read) readSlot else writeSlot
     private def waiterIn(read: Boolean): Waiter = slot(read).get() match {
@@ -115,15 +116,15 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
     def readyWrite: Boolean = writeSlot.get() eq Ready
 
     def isEmpty: Boolean = reader == null && writer == null
-    def interest: Int =
+    def interest: Interest =
       flagIf(reader != null, Read) | flagIf(writer != null, Write)
 
-    def isTaken(events: Int): Boolean =
+    def isTaken(events: Interest): Boolean =
       (events.hasAny(Read) && reader != null) ||
         (events.hasAny(Write) && writer != null)
 
     /** Under `lock`, on slots without a waiter. */
-    def add(waiter: Waiter, events: Int): Unit = {
+    def add(waiter: Waiter, events: Interest): Unit = {
       if (events.hasAny(Read)) readSlot.set(waiter)
       if (events.hasAny(Write)) writeSlot.set(waiter)
     }
@@ -151,7 +152,7 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
     }
 
     /** Clears the ready flags of `events`; returns whether one was set. */
-    def takeReady(events: Int): Boolean = {
+    def takeReady(events: Interest): Boolean = {
       val r = events.hasAny(Read) && readSlot.compareAndSet(Ready, null)
       val w = events.hasAny(Write) && writeSlot.compareAndSet(Ready, null)
       r || w
@@ -251,7 +252,7 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
     locked { val e = entry(fd); e != null && e.persistent }
 
   /** The ready flags of `fd`'s entry (Read | Write); for tests. */
-  private[scalanative] def readyFlags(fd: Int): Int =
+  private[scalanative] def readyFlags(fd: Int): Interest =
     locked {
       val e = entry(fd)
       if (e == null) 0
@@ -259,33 +260,33 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
     }
 
   /** Whether a waiter is registered on `fd` for all of `events`; for tests. */
-  private[scalanative] def hasWaiter(fd: Int, events: Int): Boolean =
+  private[scalanative] def hasWaiter(fd: Int, events: Interest): Boolean =
     locked {
       val e = entry(fd)
       e != null && (!events.hasAny(Read) || e.reader != null) &&
         (!events.hasAny(Write) || e.writer != null)
     }
 
-  override def park(fd: Long, events: Int, deadlineNanos: Long): Boolean =
+  override def park(fd: Long, events: Interest, deadlineNanos: Long): Boolean =
     park(fd, events, deadlineNanos, NotCancelled)
 
   override def park(
       fd: Long,
-      events: Int,
+      events: Interest,
       deadlineNanos: Long,
       cancel: IOPoller.Cancellation
   ): Boolean = park(fd, events, deadlineNanos, cancel, owned = false)
 
   override def parkOwned(
       fd: Long,
-      events: Int,
+      events: Interest,
       deadlineNanos: Long,
       cancel: IOPoller.Cancellation
   ): Boolean = park(fd, events, deadlineNanos, cancel, owned = true)
 
   private def park(
       fd: Long,
-      events: Int,
+      events: Interest,
       deadlineNanos: Long,
       cancel: IOPoller.Cancellation,
       owned: Boolean
@@ -315,7 +316,7 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
    */
   private[scalanative] def awaitAsync(
       fd: Int,
-      events: Int,
+      events: Interest,
       callback: ReadyCallback
   ): Boolean = {
     IOWait.checkArgs(fd, events)
@@ -337,7 +338,7 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
    */
   private[scalanative] def cancelAsync(
       fd: Int,
-      events: Int,
+      events: Interest,
       callback: ReadyCallback
   ): Unit =
     if (fd >= 0) {
@@ -406,7 +407,7 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
   private def parkThread(
       thread: Thread,
       fd: Int,
-      events: Int,
+      events: Interest,
       deadline: Long,
       cancel: IOPoller.Cancellation,
       owned: Boolean
@@ -454,7 +455,7 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
   /** An owned park for one direction on a persistent entry of the open queue,
    *  without `lock`; [[NotPersistent]] if there is no such entry.
    */
-  private def parkPersistent(fd: Int, events: Int, waiter: Waiter): Int = {
+  private def parkPersistent(fd: Int, events: Interest, waiter: Waiter): Int = {
     val e = entry(fd)
     val q = queue
     if (e == null || !e.persistent || (e.edges & events) != events ||
@@ -475,7 +476,7 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
   /** Installs `waiter` on persistent `e` for `events`, or consumes a recorded
    *  edge of one of them.
    */
-  private def offerAll(e: Entry, events: Int, waiter: Waiter): Int =
+  private def offerAll(e: Entry, events: Interest, waiter: Waiter): Int =
     if (events != ReadWrite) e.offer(events == Read, waiter)
     else if (e.takeReady(ReadWrite)) AlreadyReady
     else if (e.offer(read = true, waiter) == AlreadyReady) AlreadyReady
@@ -602,7 +603,7 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
   private def enqueue(
       q: EventQueue,
       fd: Int,
-      events: Int,
+      events: Interest,
       waiter: Waiter,
       owned: Boolean
   ): Int = {
@@ -679,7 +680,7 @@ private[scalanative] object BuiltinIOPoller extends IOPoller {
   /** Registers or re-arms `e` under a new arm number, which `dispatch` accepts
    *  only once the kernel took the change. Under `lock`.
    */
-  private def arm(fd: Int, e: Entry, interest: Int, mode: Int): Unit = {
+  private def arm(fd: Int, e: Entry, interest: Interest, mode: Int): Unit = {
     nextArm += 1
     val next = nextArm
     val token = (next.toLong << 32) | (fd.toLong & 0xffffffffL)

@@ -5,6 +5,7 @@ import scala.annotation.tailrec
 import scala.scalanative.libc.errno.errno
 import scala.scalanative.linux.epoll._
 import scala.scalanative.posix.errno.{EEXIST, ENOENT}
+import scala.scalanative.runtime.IOPoller.Interest
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 
@@ -123,8 +124,8 @@ private object EpollQueue {
   }
 
   def epollEvents(state: HandleState): Int =
-    flagIf(state.wants(Read), EPOLLIN | EPOLLRDHUP) |
-      flagIf(state.wants(Write), EPOLLOUT) |
+    flagIf(state.wants(Interest.Read), EPOLLIN | EPOLLRDHUP) |
+      flagIf(state.wants(Interest.Write), EPOLLOUT) |
       flagIf(state.mode == OneShot, EPOLLONESHOT) |
       flagIf(state.mode == EdgeTriggered, EPOLLET)
 

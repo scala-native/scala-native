@@ -21,7 +21,12 @@ object WaitableHandle {
     IocpQueue.addWaitable(handle)
     registered.put(handle, java.lang.Boolean.TRUE)
     val queued =
-      try BuiltinIOPoller.awaitAsync(handle.toInt, IOPoller.Read, callback)
+      try
+        BuiltinIOPoller.awaitAsync(
+          handle.toInt,
+          IOPoller.Interest.Read,
+          callback
+        )
       catch {
         case t: Throwable =>
           IocpQueue.removeWaitable(handle)

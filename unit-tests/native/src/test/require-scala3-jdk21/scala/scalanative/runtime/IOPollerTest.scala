@@ -13,6 +13,7 @@ import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 
 import scala.scalanative.junit.utils.AssumesHelper
 import scala.scalanative.meta.LinktimeInfo.isWindows
+import scala.scalanative.runtime.IOPoller.Interest
 import scala.scalanative.runtime.io.IOTestUtils._
 import scala.scalanative.runtime.io.IOWait
 
@@ -101,7 +102,7 @@ object IOPollerTest {
    *  follows reaches it. (Registered first: before that, a waiting state may
    *  just be contention on the poller's lock.)
    */
-  def awaitParked(t: Thread, fd: Int, events: Int): Unit = {
+  def awaitParked(t: Thread, fd: Int, events: Interest): Unit = {
     val deadline = deadlineIn(Bound)
     def parked = io.BuiltinIOPoller.hasWaiter(fd, events) &&
       (t.getState() match {
@@ -192,10 +193,10 @@ class IOPollerTest {
       val result = new CompletableFuture[java.lang.Boolean]()
       val vt = startVirtual {
         result.complete(
-          currentPoller().park(r, IOPoller.Read, IOPoller.NoDeadline)
+          currentPoller().park(r, Interest.Read, IOPoller.NoDeadline)
         )
       }
-      awaitParked(vt, r, IOPoller.Read)
+      awaitParked(vt, r, Interest.Read)
       assertFalse(result.isDone())
       writeByte(w)
       assertTrue(result.get(Bound, TimeUnit.MILLISECONDS))
@@ -207,7 +208,7 @@ class IOPollerTest {
     try {
       writeByte(w)
       assertTrue(inVirtual {
-        currentPoller().park(r, IOPoller.Read, deadlineIn(Bound))
+        currentPoller().park(r, Interest.Read, deadlineIn(Bound))
       })
     } finally { release(r, w) }
   }
@@ -220,10 +221,10 @@ class IOPollerTest {
       val result = new CompletableFuture[java.lang.Boolean]()
       val vt = startVirtual {
         result.complete(
-          currentPoller().park(a, IOPoller.Write, deadlineIn(Bound))
+          currentPoller().park(a, Interest.Write, deadlineIn(Bound))
         )
       }
-      awaitParked(vt, a, IOPoller.Write)
+      awaitParked(vt, a, Interest.Write)
       assertFalse(result.isDone())
       drain(b)
       assertTrue(result.get(Bound, TimeUnit.MILLISECONDS))
@@ -235,7 +236,7 @@ class IOPollerTest {
     try {
       val elapsed = inVirtual {
         val start = System.nanoTime()
-        assertFalse(currentPoller().park(r, IOPoller.Read, deadlineIn(50)))
+        assertFalse(currentPoller().park(r, Interest.Read, deadlineIn(50)))
         System.nanoTime() - start
       }
       assertTrue(s"too early: $elapsed", elapsed >= millis(45))
@@ -246,7 +247,7 @@ class IOPollerTest {
     val (r, w) = pipe()
     try {
       assertFalse(inVirtual {
-        currentPoller().park(r, IOPoller.Read, System.nanoTime() - 1)
+        currentPoller().park(r, Interest.Read, System.nanoTime() - 1)
       })
     } finally { release(r, w) }
   }
@@ -257,10 +258,10 @@ class IOPollerTest {
       val result = new CompletableFuture[java.lang.Boolean]()
       val vt = startVirtual {
         result.complete(
-          currentPoller().park(r, IOPoller.Read, IOPoller.NoDeadline)
+          currentPoller().park(r, Interest.Read, IOPoller.NoDeadline)
         )
       }
-      awaitParked(vt, r, IOPoller.Read)
+      awaitParked(vt, r, Interest.Read)
       assertFalse(result.isDone())
       builtinPoller().wakeup(r)
       assertFalse(result.get(Bound, TimeUnit.MILLISECONDS))
@@ -275,11 +276,11 @@ class IOPollerTest {
       val interrupted = new AtomicBoolean()
       val vt = startVirtual {
         val ready =
-          currentPoller().park(r, IOPoller.Read, IOPoller.NoDeadline)
+          currentPoller().park(r, Interest.Read, IOPoller.NoDeadline)
         interrupted.set(Thread.currentThread().isInterrupted())
         result.complete(ready)
       }
-      awaitParked(vt, r, IOPoller.Read)
+      awaitParked(vt, r, Interest.Read)
       vt.interrupt()
       assertFalse(result.get(Bound, TimeUnit.MILLISECONDS))
       assertTrue("interrupt status must be kept", interrupted.get())
@@ -298,14 +299,14 @@ class IOPollerTest {
       val readers = pipes.map {
         case (r, _) =>
           startVirtual {
-            if (currentPoller().park(r, IOPoller.Read, IOPoller.NoDeadline))
+            if (currentPoller().park(r, Interest.Read, IOPoller.NoDeadline))
               ready.incrementAndGet()
             released.countDown()
           }
       }
       readers.zip(pipes).foreach {
         case (t, (r, _)) =>
-          awaitParked(t, r, IOPoller.Read)
+          awaitParked(t, r, Interest.Read)
       }
       val before = aliveThreads()
       // With every carrier pinned these would never run.
@@ -336,11 +337,11 @@ class IOPollerTest {
   @Test def platformThreadFallsBackToBlockingWait(): Unit = {
     val (r, w) = pipe()
     try {
-      assertFalse(builtinPoller().park(r, IOPoller.Read, deadlineIn(30)))
-      assertFalse(IOWait.await(r, IOPoller.Read, deadlineIn(30)))
+      assertFalse(builtinPoller().park(r, Interest.Read, deadlineIn(30)))
+      assertFalse(IOWait.await(r, Interest.Read, deadlineIn(30)))
       val t = started(new Thread(() => { Thread.sleep(50); writeByte(w) }))
-      assertTrue(IOWait.await(r, IOPoller.Read, deadlineIn(Bound)))
-      assertTrue(builtinPoller().park(r, IOPoller.Read, deadlineIn(Bound)))
+      assertTrue(IOWait.await(r, Interest.Read, deadlineIn(Bound)))
+      assertTrue(builtinPoller().park(r, Interest.Read, deadlineIn(Bound)))
       t.join(Bound)
     } finally { release(r, w) }
   }
@@ -350,9 +351,9 @@ class IOPollerTest {
     try {
       val result = new CompletableFuture[java.lang.Boolean]()
       val vt = startVirtual {
-        result.complete(IOWait.await(r, IOPoller.Read, deadlineIn(Bound)))
+        result.complete(IOWait.await(r, Interest.Read, deadlineIn(Bound)))
       }
-      awaitParked(vt, r, IOPoller.Read)
+      awaitParked(vt, r, Interest.Read)
       writeByte(w)
       assertTrue(result.get(Bound, TimeUnit.MILLISECONDS))
     } finally { release(r, w) }
@@ -390,18 +391,18 @@ class IOPollerTest {
       val poller = builtinPoller()
       reader = withScheduler(rejecting) {
         Thread.ofVirtual().start { () =>
-          poller.park(a, IOPoller.Read, IOPoller.NoDeadline)
+          poller.park(a, Interest.Read, IOPoller.NoDeadline)
           ()
         }
       }
       val writer = new CompletableFuture[java.lang.Boolean]()
       val writerVT = startVirtual {
-        writer.complete(poller.park(a, IOPoller.Write, IOPoller.NoDeadline))
+        writer.complete(poller.park(a, Interest.Write, IOPoller.NoDeadline))
       }
       // Both parked and the reader's run loop idle, so its next unpark
       // submits a run to `rejecting` instead of joining one in flight.
-      awaitParked(reader, a, IOPoller.Read)
-      awaitParked(writerVT, a, IOPoller.Write)
+      awaitParked(reader, a, Interest.Read)
+      awaitParked(writerVT, a, Interest.Write)
       assertTrue(
         "rejecting scheduler never went idle",
         rejecting.pool.awaitQuiescence(Bound, TimeUnit.MILLISECONDS)
@@ -465,19 +466,19 @@ class IOPollerTest {
       // The reader is stranded once its unpark is rejected: not a worker.
       reader = withScheduler(rejecting) {
         Thread.ofVirtual().start { () =>
-          poller.park(a, IOPoller.Read, IOPoller.NoDeadline)
+          poller.park(a, Interest.Read, IOPoller.NoDeadline)
           ()
         }
       }
       val writer = new CompletableFuture[java.lang.Boolean]()
       val interrupted = new AtomicBoolean()
       val writerVT = startVirtual {
-        val ready = poller.park(a, IOPoller.Write, IOPoller.NoDeadline)
+        val ready = poller.park(a, Interest.Write, IOPoller.NoDeadline)
         interrupted.set(Thread.currentThread().isInterrupted())
         writer.complete(ready)
       }
-      awaitParked(reader, a, IOPoller.Read)
-      awaitParked(writerVT, a, IOPoller.Write)
+      awaitParked(reader, a, Interest.Read)
+      awaitParked(writerVT, a, Interest.Write)
       assertTrue(rejecting.pool.awaitQuiescence(Bound, TimeUnit.MILLISECONDS))
       // Closing `a` drops its kernel registration: re-arming for the reader
       // when the writer leaves fails, so the writer's park unparks the reader,
@@ -509,7 +510,7 @@ class IOPollerTest {
       try {
         assertThrows(
           classOf[IllegalArgumentException],
-          await(-1, IOPoller.Read)
+          await(-1, Interest.Read)
         )
         assertThrows(classOf[IllegalArgumentException], await(r, 0))
         assertThrows(classOf[IllegalArgumentException], await(r, 4))
@@ -533,16 +534,16 @@ class IOPollerTest {
       val writer = new CompletableFuture[java.lang.Boolean]()
       val readerVT = startVirtual {
         reader.complete(
-          currentPoller().park(a, IOPoller.Read, deadlineIn(Bound))
+          currentPoller().park(a, Interest.Read, deadlineIn(Bound))
         )
       }
       val writerVT = startVirtual {
         writer.complete(
-          currentPoller().park(a, IOPoller.Write, deadlineIn(Bound))
+          currentPoller().park(a, Interest.Write, deadlineIn(Bound))
         )
       }
-      awaitParked(readerVT, a, IOPoller.Read)
-      awaitParked(writerVT, a, IOPoller.Write)
+      awaitParked(readerVT, a, Interest.Read)
+      awaitParked(writerVT, a, Interest.Write)
       assertFalse(reader.isDone() || writer.isDone())
       writeByte(b)
       assertTrue(reader.get(Bound, TimeUnit.MILLISECONDS))
@@ -561,15 +562,15 @@ class IOPollerTest {
       val both = new CompletableFuture[java.lang.Boolean]()
       val vt = startVirtual {
         both.complete(
-          currentPoller().park(a, IOPoller.ReadWrite, deadlineIn(Bound))
+          currentPoller().park(a, Interest.ReadWrite, deadlineIn(Bound))
         )
       }
-      awaitParked(vt, a, IOPoller.ReadWrite)
+      awaitParked(vt, a, Interest.ReadWrite)
       writeByte(b)
       assertTrue(both.get(Bound, TimeUnit.MILLISECONDS))
       // The completed waiter must not still hold the write slot.
       assertFalse(inVirtual {
-        currentPoller().park(a, IOPoller.Write, deadlineIn(20))
+        currentPoller().park(a, Interest.Write, deadlineIn(20))
       })
     } finally release(a, b)
   }
@@ -581,15 +582,15 @@ class IOPollerTest {
       val poller = builtinPoller()
       val result = new CompletableFuture[java.lang.Boolean]()
       val vt = startVirtual {
-        result.complete(poller.park(r, IOPoller.Read, IOPoller.NoDeadline))
+        result.complete(poller.park(r, Interest.Read, IOPoller.NoDeadline))
       }
-      awaitParked(vt, r, IOPoller.Read)
+      awaitParked(vt, r, Interest.Read)
       val old = io.BuiltinIOPoller.currentQueue
       old.close()
       // Released as a spurious wakeup: the caller retries.
       assertTrue(result.get(Bound, TimeUnit.MILLISECONDS))
       writeByte(w)
-      assertTrue(inVirtual(poller.park(r, IOPoller.Read, deadlineIn(Bound))))
+      assertTrue(inVirtual(poller.park(r, Interest.Read, deadlineIn(Bound))))
       assertNotSame(old, io.BuiltinIOPoller.currentQueue)
     } finally release(r, w)
   }
@@ -600,14 +601,14 @@ class IOPollerTest {
       val first = new CompletableFuture[java.lang.Boolean]()
       val vt = startVirtual {
         first.complete(
-          currentPoller().park(r, IOPoller.Read, deadlineIn(Bound))
+          currentPoller().park(r, Interest.Read, deadlineIn(Bound))
         )
       }
-      awaitParked(vt, r, IOPoller.Read)
+      awaitParked(vt, r, Interest.Read)
       inVirtual {
         assertThrows(
           classOf[IllegalStateException],
-          currentPoller().park(r, IOPoller.Read, deadlineIn(Bound))
+          currentPoller().park(r, Interest.Read, deadlineIn(Bound))
         )
       }
       writeByte(w)
@@ -624,12 +625,12 @@ class IOPollerTest {
           writeByte(w)
           assertTrue(
             s"iteration $i: not ready",
-            currentPoller().park(r, IOPoller.Read, deadlineIn(5000))
+            currentPoller().park(r, Interest.Read, deadlineIn(5000))
           )
           drain(r)
           assertFalse(
             s"iteration $i: ready after drain",
-            currentPoller().park(r, IOPoller.Read, deadlineIn(1))
+            currentPoller().park(r, Interest.Read, deadlineIn(1))
           )
         }
       }
@@ -651,7 +652,7 @@ class IOPollerTest {
             val parkedAt = System.nanoTime()
             var ready = false
             while (!ready) {
-              ready = currentPoller().park(r, IOPoller.Read, deadlineIn(1))
+              ready = currentPoller().park(r, Interest.Read, deadlineIn(1))
               if (Thread.currentThread().isInterrupted())
                 throw new InterruptedException(s"round $i")
               if (System.nanoTime() - parkedAt > millis(Bound))
@@ -689,7 +690,7 @@ class IOPollerTest {
       try {
         val returns = new AtomicInteger()
         val vt = startVirtual {
-          currentPoller().park(r, IOPoller.Read, deadlineIn(Bound))
+          currentPoller().park(r, Interest.Read, deadlineIn(Bound))
           returns.incrementAndGet()
         }
         if (round % 2 == 0) Thread.`yield`()
@@ -740,7 +741,7 @@ class IOPollerTest {
       fds.foreach { fd =>
         startVirtual {
           parked.countDown()
-          if (currentPoller().park(fd, IOPoller.Read, deadlineIn(Bound * 3)))
+          if (currentPoller().park(fd, Interest.Read, deadlineIn(Bound * 3)))
             ready.incrementAndGet()
           done.countDown()
         }
@@ -763,7 +764,7 @@ class IOPollerTest {
   @Test def customSchedulerSuppliesPoller(): Unit = {
     val calls = new AtomicInteger()
     val recording = new IOPoller {
-      def park(fd: Long, events: Int, deadlineNanos: Long): Boolean = {
+      def park(fd: Long, events: Interest, deadlineNanos: Long): Boolean = {
         calls.incrementAndGet()
         IOPoller.builtin.park(fd, events, deadlineNanos)
       }
@@ -774,7 +775,7 @@ class IOPollerTest {
     try {
       withScheduler(scheduler) {
         writeByte(w)
-        assertTrue(inVirtual(IOWait.await(r, IOPoller.Read, deadlineIn(Bound))))
+        assertTrue(inVirtual(IOWait.await(r, Interest.Read, deadlineIn(Bound))))
       }
       assertEquals(1, calls.get())
     } finally { release(r, w); scheduler.shutdown() }
@@ -797,7 +798,7 @@ class IOPollerTest {
     try {
       writeByte(w)
       assertTrue(inVirtual {
-        currentPoller().park(r, IOPoller.Read, deadlineIn(Bound))
+        currentPoller().park(r, Interest.Read, deadlineIn(Bound))
       })
       val pollers = NativeThread.Registry.aliveThreadsIterator.asScala
         .map(_.thread)
@@ -818,7 +819,7 @@ class IOPollerTest {
           for (_ <- 0 until 200) {
             val t = started(new Thread(() => { Thread.sleep(1); writeByte(w) }))
             assertTrue(
-              currentPoller().park(r, IOPoller.Read, deadlineIn(60000))
+              currentPoller().park(r, Interest.Read, deadlineIn(60000))
             )
             t.join(Bound)
             drain(r)
@@ -850,11 +851,11 @@ class IOPollerTest {
       f.set(true)
       assertFalse(
         inVirtual(
-          currentPoller().park(r, IOPoller.Read, IOPoller.NoDeadline, c)
+          currentPoller().park(r, Interest.Read, IOPoller.NoDeadline, c)
         )
       )
       assertFalse(
-        builtinPoller().park(r, IOPoller.Read, IOPoller.NoDeadline, c)
+        builtinPoller().park(r, Interest.Read, IOPoller.NoDeadline, c)
       )
     } finally { release(r, w) }
   }
@@ -866,10 +867,10 @@ class IOPollerTest {
       val result = new CompletableFuture[java.lang.Boolean]()
       val vt = startVirtual {
         result.complete(
-          currentPoller().park(r, IOPoller.Read, IOPoller.NoDeadline, c)
+          currentPoller().park(r, Interest.Read, IOPoller.NoDeadline, c)
         )
       }
-      awaitParked(vt, r, IOPoller.Read)
+      awaitParked(vt, r, Interest.Read)
       assertFalse(result.isDone())
       f.set(true)
       builtinPoller().wakeup(r)
@@ -892,7 +893,7 @@ class IOPollerTest {
       case (b, _) =>
         Thread.ofVirtual().start { () =>
           while (!stop.get())
-            currentPoller().park(b, IOPoller.Write, deadlineIn(1))
+            currentPoller().park(b, Interest.Write, deadlineIn(1))
           ()
         }
     }
@@ -906,7 +907,7 @@ class IOPollerTest {
           startVirtual {
             running.countDown()
             result.complete(
-              currentPoller().park(r, IOPoller.Read, IOPoller.NoDeadline, c)
+              currentPoller().park(r, Interest.Read, IOPoller.NoDeadline, c)
             )
           }
           assertTrue(
@@ -936,7 +937,7 @@ class IOPollerTest {
       val result = new CompletableFuture[java.lang.Boolean]()
       val t = new Thread(() => {
         result.complete(
-          IOWait.blockingWait(r, IOPoller.Read, IOPoller.NoDeadline, cr)
+          IOWait.blockingWait(r, Interest.Read, IOPoller.NoDeadline, cr)
         );
         ()
       })
@@ -950,7 +951,7 @@ class IOPollerTest {
       drain(cr)
       writeByte(w)
       assertTrue(
-        IOWait.blockingWait(r, IOPoller.Read, deadlineIn(Bound), cr)
+        IOWait.blockingWait(r, Interest.Read, deadlineIn(Bound), cr)
       )
     } finally {
       writeByte(cw) // ends the worker's wait, which `release` cannot
@@ -976,7 +977,7 @@ class IOPollerTest {
     val (r, w) = pipe()
     try {
       val (ran, cb) = asyncCallback()
-      assertTrue(io.BuiltinIOPoller.awaitAsync(r, IOPoller.Read, cb))
+      assertTrue(io.BuiltinIOPoller.awaitAsync(r, Interest.Read, cb))
       assertFalse(ran.await(30, TimeUnit.MILLISECONDS))
       writeByte(w)
       assertTrue(ran.await(Bound, TimeUnit.MILLISECONDS))
@@ -991,8 +992,8 @@ class IOPollerTest {
     val (r, w) = pipe()
     try {
       val (ran, cb) = asyncCallback()
-      assertTrue(io.BuiltinIOPoller.awaitAsync(r, IOPoller.Read, cb))
-      io.BuiltinIOPoller.cancelAsync(r, IOPoller.Read, cb)
+      assertTrue(io.BuiltinIOPoller.awaitAsync(r, Interest.Read, cb))
+      io.BuiltinIOPoller.cancelAsync(r, Interest.Read, cb)
       writeByte(w)
       assertFalse(ran.await(200, TimeUnit.MILLISECONDS))
     } finally {
@@ -1006,7 +1007,7 @@ class IOPollerTest {
     val (r, w) = pipe()
     try {
       val (ran, cb) = asyncCallback()
-      assertTrue(io.BuiltinIOPoller.awaitAsync(r, IOPoller.Read, cb))
+      assertTrue(io.BuiltinIOPoller.awaitAsync(r, Interest.Read, cb))
       io.BuiltinIOPoller.release(r)
       assertTrue(ran.await(Bound, TimeUnit.MILLISECONDS))
     } finally release(r, w)
@@ -1020,20 +1021,20 @@ class IOPollerTest {
       val result = new CompletableFuture[java.lang.Boolean]()
       val interrupted = new AtomicBoolean()
       val t = new Thread(() => {
-        val ready = IOWait.await(r, IOPoller.Read, IOPoller.NoDeadline)
+        val ready = IOWait.await(r, Interest.Read, IOPoller.NoDeadline)
         interrupted.set(Thread.currentThread().isInterrupted())
         result.complete(ready)
         ()
       })
       t.setDaemon(true)
       started(t)
-      awaitParked(t, r, IOPoller.Read)
+      awaitParked(t, r, Interest.Read)
       // An interrupt does not end a platform thread's wait; a wakeup does.
       t.interrupt()
       Thread.sleep(50)
       assertFalse(result.isDone())
       // Parked again, not spinning on its interrupt status.
-      awaitParked(t, r, IOPoller.Read)
+      awaitParked(t, r, Interest.Read)
       io.BuiltinIOPoller.wakeup(r.toLong)
       assertFalse(result.get(Bound, TimeUnit.MILLISECONDS))
       assertTrue("interrupt status lost", interrupted.get())

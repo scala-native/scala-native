@@ -6,6 +6,7 @@ import org.junit.Assert._
 import org.junit.Assume._
 import org.junit.{BeforeClass, Test}
 
+import scala.scalanative.runtime.IOPoller.Interest
 import scala.scalanative.runtime.io.IOTestUtils._
 import scala.scalanative.runtime.io.{BuiltinIOPoller, EventQueue}
 
@@ -25,7 +26,7 @@ object IOPollerEdgeTest {
     def isCancelled: Boolean = false
   }
 
-  def parkOwned(fd: Int, events: Int, deadline: Long): Boolean =
+  def parkOwned(fd: Int, events: Interest, deadline: Long): Boolean =
     BuiltinIOPoller.parkOwned(fd, events, deadline, NotCancelled)
 
   /** A non-blocking socket pair; `(owned, peer)`. */
@@ -42,12 +43,12 @@ object IOPollerEdgeTest {
    *  that direction and times out.
    */
   def makePersistent(fd: Int): Unit = {
-    assertTrue(parkOwned(fd, IOPoller.Write, IOPollerTest.deadlineIn(1000)))
-    assertFalse(parkOwned(fd, IOPoller.Read, IOPollerTest.deadlineIn(20)))
+    assertTrue(parkOwned(fd, Interest.Write, IOPollerTest.deadlineIn(1000)))
+    assertFalse(parkOwned(fd, Interest.Read, IOPollerTest.deadlineIn(20)))
     assertTrue(BuiltinIOPoller.isPersistent(fd))
   }
 
-  def awaitReadyFlag(fd: Int, events: Int): Unit =
+  def awaitReadyFlag(fd: Int, events: Interest): Unit =
     assertTrue(
       s"ready flag $events on fd $fd",
       eventually(IOPollerTest.Bound)(
@@ -70,7 +71,7 @@ class IOPollerEdgeTest {
           // Ready before the park (flag) or after it (wakeup): either way, no
           // register or modify call.
           writeByte(b)
-          assertTrue(parkOwned(a, IOPoller.Read, deadlineIn(Bound)))
+          assertTrue(parkOwned(a, Interest.Read, deadlineIn(Bound)))
           drain(a)
         }
         assertEquals("arms per wait", arms, BuiltinIOPoller.armCount)
@@ -90,7 +91,7 @@ class IOPollerEdgeTest {
     try
       inVirtual {
         writeByte(b)
-        assertTrue(parkOwned(a, IOPoller.Read, deadlineIn(Bound)))
+        assertTrue(parkOwned(a, Interest.Read, deadlineIn(Bound)))
         assertTrue(BuiltinIOPoller.isPersistent(a))
         drain(a)
         writeByte(a) // the peer acknowledges: no write edge to record
@@ -98,10 +99,10 @@ class IOPollerEdgeTest {
         assertEquals(
           "write edges before a write park",
           0,
-          BuiltinIOPoller.readyFlags(a) & IOPoller.Write
+          BuiltinIOPoller.readyFlags(a) & Interest.Write
         )
         // Joining reports the readiness the fd has now.
-        assertTrue(parkOwned(a, IOPoller.Write, deadlineIn(Bound)))
+        assertTrue(parkOwned(a, Interest.Write, deadlineIn(Bound)))
       }
     finally {
       BuiltinIOPoller.release(a)
@@ -115,7 +116,7 @@ class IOPollerEdgeTest {
       inVirtual {
         drain(a) // EAGAIN
         writeByte(b) // ready before any registration
-        assertTrue(parkOwned(a, IOPoller.Read, deadlineIn(Bound)))
+        assertTrue(parkOwned(a, Interest.Read, deadlineIn(Bound)))
         assertEquals(1, readByte(a))
       }
     finally {
@@ -130,14 +131,14 @@ class IOPollerEdgeTest {
       inVirtual {
         makePersistent(a)
         writeByte(b)
-        awaitReadyFlag(a, IOPoller.Read)
+        awaitReadyFlag(a, Interest.Read)
         val arms = BuiltinIOPoller.armCount
-        assertTrue(parkOwned(a, IOPoller.Read, deadlineIn(Bound)))
+        assertTrue(parkOwned(a, Interest.Read, deadlineIn(Bound)))
         assertEquals("flag consumed", 0, BuiltinIOPoller.readyFlags(a) & 1)
         assertEquals(arms, BuiltinIOPoller.armCount)
         drain(a)
         // Nothing new: the next park waits for its deadline.
-        assertFalse(parkOwned(a, IOPoller.Read, deadlineIn(50)))
+        assertFalse(parkOwned(a, Interest.Read, deadlineIn(50)))
       }
     finally {
       BuiltinIOPoller.release(a)
@@ -159,12 +160,12 @@ class IOPollerEdgeTest {
     try
       inVirtual {
         // The write registration's first edge.
-        assertTrue(parkOwned(a, IOPoller.Write, deadlineIn(Bound)))
+        assertTrue(parkOwned(a, Interest.Write, deadlineIn(Bound)))
         val end = deadlineIn(3000)
         while (System.nanoTime() - end < 0) {
           drain(a)
-          parkOwned(a, IOPoller.ReadWrite, deadlineIn(Bound))
-          if (BuiltinIOPoller.hasWaiter(a, IOPoller.Write))
+          parkOwned(a, Interest.ReadWrite, deadlineIn(Bound))
+          if (BuiltinIOPoller.hasWaiter(a, Interest.Write))
             fail("stale writer")
         }
       }
@@ -181,8 +182,8 @@ class IOPollerEdgeTest {
       inVirtual {
         makePersistent(a)
         shutdownBoth(b)
-        assertTrue(parkOwned(a, IOPoller.Read, deadlineIn(Bound)))
-        assertTrue(parkOwned(a, IOPoller.Write, deadlineIn(Bound)))
+        assertTrue(parkOwned(a, Interest.Read, deadlineIn(Bound)))
+        assertTrue(parkOwned(a, Interest.Write, deadlineIn(Bound)))
       }
     finally {
       BuiltinIOPoller.release(a)
@@ -196,9 +197,9 @@ class IOPollerEdgeTest {
       inVirtual(makePersistent(a))
       @volatile var result: Option[Boolean] = None
       val t = startVirtual {
-        result = Some(parkOwned(a, IOPoller.Read, IOPoller.NoDeadline))
+        result = Some(parkOwned(a, Interest.Read, IOPoller.NoDeadline))
       }
-      IOPollerTest.awaitParked(t, a, IOPoller.Read)
+      IOPollerTest.awaitParked(t, a, Interest.Read)
       BuiltinIOPoller.release(a)
       t.join(Bound)
       assertEquals(Some(false), result)
@@ -211,7 +212,7 @@ class IOPollerEdgeTest {
     inVirtual {
       makePersistent(a)
       writeByte(b)
-      awaitReadyFlag(a, IOPoller.Read)
+      awaitReadyFlag(a, Interest.Read)
     }
     BuiltinIOPoller.release(a)
     close(a)
@@ -226,7 +227,7 @@ class IOPollerEdgeTest {
       inVirtual {
         assertFalse(
           "no stale readiness",
-          parkOwned(reused, IOPoller.Read, deadlineIn(50))
+          parkOwned(reused, Interest.Read, deadlineIn(50))
         )
       }
     } finally {
@@ -255,10 +256,10 @@ class IOPollerEdgeTest {
         writeByte(b) // the old file becomes readable
         assertFalse(
           "stale registration reached the new file",
-          parkOwned(a, IOPoller.Read, deadlineIn(50))
+          parkOwned(a, Interest.Read, deadlineIn(50))
         )
         writeByte(d)
-        assertTrue(parkOwned(a, IOPoller.Read, deadlineIn(Bound)))
+        assertTrue(parkOwned(a, Interest.Read, deadlineIn(Bound)))
       }
     } finally {
       BuiltinIOPoller.release(a)
@@ -276,9 +277,9 @@ class IOPollerEdgeTest {
         makePersistent(a)
         writeByte(b)
         // Consumes the edge but leaves the byte unread.
-        assertTrue(parkOwned(a, IOPoller.Read, deadlineIn(Bound)))
+        assertTrue(parkOwned(a, Interest.Read, deadlineIn(Bound)))
         // A raw caller has not seen EAGAIN: it must not wait for a new edge.
-        assertTrue(BuiltinIOPoller.park(a, IOPoller.Read, deadlineIn(Bound)))
+        assertTrue(BuiltinIOPoller.park(a, Interest.Read, deadlineIn(Bound)))
       }
     finally {
       BuiltinIOPoller.release(a)
@@ -298,7 +299,7 @@ class IOPollerEdgeTest {
       )
       inVirtual {
         writeByte(b)
-        assertTrue(parkOwned(a, IOPoller.Read, deadlineIn(Bound)))
+        assertTrue(parkOwned(a, Interest.Read, deadlineIn(Bound)))
         assertTrue(BuiltinIOPoller.isPersistent(a))
       }
       assertNotSame(old, BuiltinIOPoller.currentQueue)
@@ -317,11 +318,11 @@ class IOPollerEdgeTest {
       inVirtual {
         val arms = BuiltinIOPoller.armCount
         writeByte(b)
-        assertTrue(parkOwned(a, IOPoller.Read, deadlineIn(Bound)))
+        assertTrue(parkOwned(a, Interest.Read, deadlineIn(Bound)))
         assertFalse(BuiltinIOPoller.isPersistent(a))
         assertEquals(arms + 1, BuiltinIOPoller.armCount)
         drain(a)
-        assertFalse(parkOwned(a, IOPoller.Read, deadlineIn(50)))
+        assertFalse(parkOwned(a, Interest.Read, deadlineIn(50)))
       }
       assertEquals(
         EventQueue.Backend.Poll,
