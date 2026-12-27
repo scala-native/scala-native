@@ -360,6 +360,11 @@ class PostInlineNativeInterop extends PluginPhase with VarHandleInterop {
       case Block(_, expr)      => hasClassCast(expr)
       case _                   => false
     }
+    def castsGetClass(tree: Tree): Boolean = tree match {
+      case TypeApply(Select(inner, _), _) => castsGetClass(inner)
+      case Typed(inner, _)                => castsGetClass(inner)
+      case _                              => isGetClassCall(tree)
+    }
 
     def matchesName(symbol: Symbol, name: String) =
       symbol.name.mangledString == name || symbol.name.toString == name ||
@@ -391,7 +396,7 @@ class PostInlineNativeInterop extends PluginPhase with VarHandleInterop {
           .typeSymbol
           .isPrimitiveValueClass then
       return fail(
-        s"Atomic field updater target class must be a reference type, got $targetType",
+        s"Atomic field updater target class must be a reference type, got ${targetType.show}",
         args.head
       )
     val members = targetType.baseClasses.flatMap(_.asClass.info.decls.toList) ++
@@ -447,12 +452,20 @@ class PostInlineNativeInterop extends PluginPhase with VarHandleInterop {
         (erasedExpectedType.typeSymbol.isPrimitiveValueClass ||
         erasedFieldType.typeSymbol.isPrimitiveValueClass) then
       return fail(
-        s"Atomic reference field updater requires a reference type for field $fieldName, got $expectedType",
+        s"Atomic reference field updater requires a reference type for field $fieldName, got ${expectedType.show}",
+        args(1)
+      )
+    // The field stores the underlying value, while the updater would read and
+    // write it boxed.
+    if expectedPrimitiveType.isEmpty && expectedType.typeSymbol.isDerivedValueClass
+    then
+      return fail(
+        s"Atomic reference field updater can not use value class ${expectedType.show} for field $fieldName",
         args(1)
       )
     if !(erasedFieldType =:= erasedExpectedType) then
       return fail(
-        s"Atomic field updater type does not match field $fieldName, expected $expectedType but got $fieldType"
+        s"Atomic field updater type does not match field $fieldName, expected ${expectedType.show} but got ${fieldType.show}"
       )
 
     val classTokenArgs =
@@ -479,20 +492,8 @@ class PostInlineNativeInterop extends PluginPhase with VarHandleInterop {
       (lhs <:< rhs)(using ctx.withPhase(ctx.base.erasurePhase.next))
     // Every reference field reads as Object, including one typed Any, AnyVal or
     // Int | String, which erases to Object without conforming to it.
-    // Arrays are invariant, so a class literal can only name the element type of
-    // a generic field with wildcards, e.g. classOf[Array[Node[?]]] for
-    // Array[Node[A]]. Compare the elements, unless a cast promises more.
-    def readsAs(field: Type, value: Type, usesCastToken: Boolean): Boolean =
-      value.typeSymbol == defn.ObjectClass || field <:< value ||
-        (!usesCastToken && ((field, value) match {
-          case (defn.ArrayOf(fieldElem), defn.ArrayOf(valueElem)) =>
-            readsAs(
-              boundsOf(fieldElem)._2,
-              boundsOf(valueElem)._2,
-              usesCastToken
-            )
-          case _ => false
-        }))
+    def readsAs(field: Type, value: Type): Boolean =
+      value.typeSymbol == defn.ObjectClass || field <:< value
     val promisedUpdaterType =
       stripNullType(app.tpe).baseType(stripNullType(app.tpe).typeSymbol)
     promisedUpdaterType match {
@@ -505,27 +506,33 @@ class PostInlineNativeInterop extends PluginPhase with VarHandleInterop {
           erasedConforms(core.TypeErasure.erasure(targetHi), erasedTargetType)
         if !targetLoOk || !targetHiOk then
           return fail(
-            s"Atomic field updater target type $promisedTarget does not conform to $targetType",
+            s"Atomic field updater target type ${promisedTarget.show} does not conform to ${targetType.show}",
             args.head
           )
-        if expectedPrimitiveType.isEmpty then
+        // An uncast class literal has the erasure of the field and the updater
+        // has exactly its type, like on the JVM. It often can not name the field
+        // type itself, e.g. classOf[Node[Any]] for Node[A] or classOf[Array[T]]
+        // for IArray[T]. Only casts can promise more than the literals, except
+        // for a cast of getClass, which names the receiver type.
+        val usesCastToken = expectedPrimitiveType.isEmpty &&
+          (hasClassCast(args(1)) ||
+          (hasClassCast(args.head) && !castsGetClass(args.head)))
+        if usesCastToken then
           rest match {
             case promisedValue :: _ =>
               val promisedFieldType =
                 fieldSym.info.resultType.asSeenFrom(targetHi, fieldSym.owner)
               val (fieldLo, fieldHi) = boundsOf(promisedFieldType)
               val (valueLo, valueHi) = boundsOf(promisedValue)
-              val usesCastToken = classTokenArgs.exists(hasClassCast)
               val writeOk =
                 valueLo.isNothingType ||
                   (erasedConforms(
                     core.TypeErasure.erasure(valueLo),
                     erasedFieldType
-                  ) && (!usesCastToken || (valueLo <:< fieldLo)))
-              val readOk = readsAs(fieldHi, valueHi, usesCastToken)
-              if !writeOk || !readOk then
+                  ) && valueLo <:< fieldLo)
+              if !writeOk || !readsAs(fieldHi, valueHi) then
                 return fail(
-                  s"Atomic field updater type does not match field $fieldName, expected $promisedValue but got $promisedFieldType",
+                  s"Atomic field updater type does not match field $fieldName, expected ${promisedValue.show} but got ${promisedFieldType.show}",
                   args(1)
                 )
             case Nil => ()

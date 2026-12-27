@@ -185,6 +185,77 @@ class AtomicFieldUpdaterTests {
        |"""
   )
 
+  // Like the JVM, an uncast class literal only has to name the class of the
+  // field, not its exact generic type.
+  @Test def acceptsUncastLiteralsOfTheFieldClass(): Unit = {
+    compile(
+      """|
+         |import java.lang.ref.WeakReference
+         |import java.util.concurrent.atomic.AtomicReferenceFieldUpdater
+         |
+         |class Node[A] {
+         |  @volatile var next: Node[A] = null
+         |  @volatile var ref: WeakReference[Option[A]] = null
+         |  @volatile var callback: A => Unit = null
+         |  @volatile var callbacks: List[A => Unit] = Nil
+         |  @volatile var lists: Array[List[String]] = null
+         |}
+         |object Node {
+         |  val next = AtomicReferenceFieldUpdater.newUpdater(
+         |    classOf[Node[?]], classOf[Node[Any]], "next"
+         |  )
+         |  val ref = AtomicReferenceFieldUpdater.newUpdater(
+         |    classOf[Node[?]], classOf[WeakReference[Option[?]]], "ref"
+         |  )
+         |  val callback = AtomicReferenceFieldUpdater.newUpdater(
+         |    classOf[Node[?]], classOf[Any => Unit], "callback"
+         |  )
+         |  val callbacks = AtomicReferenceFieldUpdater.newUpdater(
+         |    classOf[Node[?]], classOf[List[Any => Unit]], "callbacks"
+         |  )
+         |  val lists = AtomicReferenceFieldUpdater.newUpdater(
+         |    classOf[Node[?]], classOf[Array[List[Integer]]], "lists"
+         |  )
+         |}
+         |"""
+    )
+    if (scala.util.Properties.versionNumberString.startsWith("3."))
+      compile(
+        """|
+           |import java.util.concurrent.atomic.AtomicReferenceFieldUpdater
+           |
+           |object Types {
+           |  opaque type Name = String
+           |  def name(value: String): Name = value
+           |}
+           |class Target {
+           |  @volatile var name: Types.Name = Types.name("a")
+           |  @volatile var values: IArray[String] = IArray("a")
+           |  val names = AtomicReferenceFieldUpdater.newUpdater(
+           |    classOf[Target], classOf[String], "name"
+           |  )
+           |  val arrays = AtomicReferenceFieldUpdater.newUpdater(
+           |    classOf[Target], classOf[Array[String]], "values"
+           |  )
+           |}
+           |"""
+      )
+    else
+      compile(
+        """|
+           |import java.util.concurrent.atomic.AtomicReferenceFieldUpdater
+           |
+           |class Name(val value: String) extends AnyVal
+           |class Target {
+           |  @volatile var name: Name = new Name("a")
+           |  val names = AtomicReferenceFieldUpdater.newUpdater(
+           |    classOf[Target], classOf[String], "name"
+           |  )
+           |}
+           |"""
+      )
+  }
+
   @Test def acceptsCastClassLiteralsForGenericContainers(): Unit = compile(
     """|
        |import java.util.concurrent.atomic._
@@ -251,6 +322,12 @@ class AtomicFieldUpdaterTests {
        |    AtomicReferenceFieldUpdater.newUpdater(this.getClass, classOf[AnyRef], "elem")
        |  def fromThisNext =
        |    AtomicReferenceFieldUpdater.newUpdater(this.getClass, classOf[Node[?]], "next")
+       |  def fromCastThisElem = AtomicReferenceFieldUpdater.newUpdater(
+       |    getClass.asInstanceOf[Class[Node[A]]], classOf[AnyRef], "elem"
+       |  )
+       |  def fromCastThisNext = AtomicReferenceFieldUpdater.newUpdater(
+       |    getClass.asInstanceOf[Class[Node[A]]], classOf[Node[?]], "next"
+       |  )
        |}
        |object Node {
        |  def fromVariable(node: Node[?]) =
@@ -469,10 +546,6 @@ class AtomicFieldUpdaterTests {
       ) -> "type does not match field value",
       errorFor(
         "@volatile var value: Array[List[String]] = null",
-        "AtomicReferenceFieldUpdater.newUpdater(classOf[Target], classOf[Array[List[Integer]]], \"value\")"
-      ) -> "type does not match field value",
-      errorFor(
-        "@volatile var value: Array[List[String]] = null",
         "AtomicReferenceFieldUpdater.newUpdater(classOf[Target], classOf[Array[List[?]]].asInstanceOf[Class[? <: Array[List[?]]]], \"value\")"
       ) -> "type does not match field value",
       errorFor(
@@ -521,6 +594,26 @@ class AtomicFieldUpdaterTests {
         assertTrue(actual, actual.contains(expected))
     }
   }
+
+  // The field holds the underlying String, so an updater of the boxed value class
+  // would store an object of another class in it.
+  @Test def rejectsValueClassUpdaters(): Unit =
+    Seq("classOf[Name]", "classOf[String].asInstanceOf[Class[Name]]").foreach {
+      valueClass =>
+        val error = compilationError(
+          s"""|
+              |import java.util.concurrent.atomic.AtomicReferenceFieldUpdater
+              |class Name(val value: String) extends AnyVal
+              |class Target {
+              |  @volatile var name: Name = new Name("a")
+              |  val updater = AtomicReferenceFieldUpdater.newUpdater(
+              |    classOf[Target], $valueClass, "name"
+              |  )
+              |}
+              |"""
+        )
+        assertTrue(error, error.contains("field name"))
+    }
 
   // Issue #5586
   @Test def resolvesFieldsOfSeparatelyCompiledClass(): Unit = {

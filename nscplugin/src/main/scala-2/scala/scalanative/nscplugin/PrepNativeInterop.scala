@@ -685,6 +685,13 @@ abstract class PrepNativeInterop[G <: Global with Singleton](
         case Block(_, expr)  => hasClassCast(expr)
         case _               => false
       }
+      def castsGetClass(tree: Tree): Boolean = tree match {
+        case TypeApply(Select(inner, _), _) => castsGetClass(inner)
+        case Typed(inner, _)                => castsGetClass(inner)
+        case Apply(_, Nil)                  =>
+          tree.symbol == Object_getClass || tree.symbol == Any_getClass
+        case _ => false
+      }
       val fieldName = args.lastOption match {
         case Some(Literal(Constant(name: String))) => name
         case Some(tree)                            =>
@@ -745,6 +752,15 @@ abstract class PrepNativeInterop[G <: Global with Singleton](
           s"Atomic reference field updater requires a reference type for field $fieldName, got $expectedType",
           args(1)
         )
+      def isValueClass(tpe: Type) =
+        tpe.dealiasWiden.typeSymbol.isDerivedValueClass
+      // The field stores the underlying value, while the updater would read and
+      // write it boxed.
+      if (expectedPrimitiveType.isEmpty && isValueClass(expectedType))
+        return fail(
+          s"Atomic reference field updater can not use value class $expectedType for field $fieldName",
+          args(1)
+        )
       if (!(fieldType.erasure =:= expectedType.erasure))
         return fail(
           s"Atomic field updater type does not match field $fieldName, expected ${expectedType.erasure} but got ${fieldType.erasure}"
@@ -776,24 +792,10 @@ abstract class PrepNativeInterop[G <: Global with Singleton](
             (abstracted, abstracted)
           }
       }
-      def arrayElement(tpe: Type): Option[Type] = tpe.dealias match {
-        case ExistentialType(qsyms, underlying) =>
-          arrayElement(underlying).map(existentialAbstraction(qsyms, _))
-        case TypeRef(_, ArrayClass, List(elem)) => Some(elem)
-        case _                                  => None
-      }
       // Every reference field reads as Object, including one typed Any or
       // AnyVal, which erases to Object without conforming to it.
-      // Arrays are invariant, so a class literal can only name the element type
-      // of a generic field with wildcards, e.g. classOf[Array[Node[_]]] for
-      // Array[Node[A]]. Compare the elements, unless a cast promises more.
-      def readsAs(field: Type, value: Type, usesCastToken: Boolean): Boolean =
-        value.typeSymbol == ObjectClass || field <:< value ||
-          (!usesCastToken && ((arrayElement(field), arrayElement(value)) match {
-            case (Some(fieldElem), Some(valueElem)) =>
-              readsAs(fieldElem, valueElem, usesCastToken)
-            case _ => false
-          }))
+      def readsAs(field: Type, value: Type): Boolean =
+        value.typeSymbol == ObjectClass || field <:< value
       val updaterSym = underlyingAppTpe.dealiasWiden.typeSymbol
       underlyingAppTpe.dealiasWiden.baseType(updaterSym).typeArgs match {
         case promisedTarget :: rest =>
@@ -807,7 +809,15 @@ abstract class PrepNativeInterop[G <: Global with Singleton](
               s"Atomic field updater target type ${promisedTarget} does not conform to $targetType",
               args.head
             )
-          if (expectedPrimitiveType.isEmpty) {
+          // An uncast class literal has the erasure of the field and the updater
+          // has exactly its type, like on the JVM. It often can not name the
+          // field type itself, e.g. classOf[Node[Any]] for Node[A]. Only casts can
+          // promise more than the literals, except for a cast of getClass, which
+          // names the receiver type.
+          val usesCastToken = expectedPrimitiveType.isEmpty &&
+            (hasClassCast(args(1)) ||
+            (hasClassCast(args.head) && !castsGetClass(args.head)))
+          if (usesCastToken) {
             rest match {
               case promisedValue :: _ =>
                 val promisedFieldType =
@@ -817,12 +827,12 @@ abstract class PrepNativeInterop[G <: Global with Singleton](
                     .dealias
                 val (fieldLo, fieldHi) = boundsOf(promisedFieldType)
                 val (valueLo, valueHi) = boundsOf(promisedValue)
-                val usesCastToken = classTokenArgs.exists(hasClassCast)
                 val writeOk =
                   valueLo.typeSymbol == NothingClass ||
                     ((valueLo.erasure <:< fieldType.erasure) &&
-                    (!usesCastToken || (valueLo <:< fieldLo)))
-                val readOk = readsAs(fieldHi, valueHi, usesCastToken)
+                    (valueLo <:< fieldLo))
+                val readOk =
+                  readsAs(fieldHi, valueHi) && !isValueClass(valueHi)
                 if (!writeOk || !readOk)
                   return fail(
                     s"Atomic field updater type does not match field $fieldName, expected ${promisedValue} but got $promisedFieldType",
