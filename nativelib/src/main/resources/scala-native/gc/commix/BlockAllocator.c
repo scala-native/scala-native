@@ -413,7 +413,8 @@ BlockMeta *BlockAllocator_PollForRelease(BlockAllocator *blockAllocator,
              i--) {
             superblock = BlockList_Pop(&blockAllocator->freeSuperblocks[i],
                                        blockAllocator->blockMetaStart);
-            size = 1U << i;
+            if (superblock != NULL)
+                size = BlockMeta_SuperblockSize(superblock);
         }
         if (superblock == NULL) {
             // What allocation during the sweep left of the extent it took last
@@ -428,7 +429,8 @@ BlockMeta *BlockAllocator_PollForRelease(BlockAllocator *blockAllocator,
             blockAllocator->smallestSuperblock.limit = superblock;
         }
         if (size > max) {
-            BlockAllocator_splitAndAdd(blockAllocator, superblock, size - max);
+            BlockAllocator_addFreeExtent(blockAllocator, superblock,
+                                         size - max);
             superblock += size - max;
             size = max;
         }
@@ -456,7 +458,7 @@ BlockMeta *BlockAllocator_JoinTail(BlockAllocator *blockAllocator,
         blockAllocator->smallestSuperblock.limit ==
             BlockMeta_GetFromIndex(blockMetaStart, first)) {
         if (size > 0 && !isTail)
-            BlockAllocator_splitAndAdd(
+            BlockAllocator_addFreeExtent(
                 blockAllocator,
                 BlockMeta_GetFromIndex(blockMetaStart, BlockRange_First(range)),
                 size);
@@ -473,9 +475,18 @@ void BlockAllocator_KeepPolled(BlockAllocator *blockAllocator,
                                uint32_t count) {
     atomic_fetch_add_explicit(&blockAllocator->freeBlockCount, count,
                               memory_order_relaxed);
-    BlockAllocator_splitAndAddLocal(blockAllocator, kept, first, count);
     atomic_fetch_add_explicit(&blockAllocator->sweptFreeBlockCount, count,
                               memory_order_relaxed);
+    // None when all of the polled blocks were released
+    while (count > 0) {
+        assert(BlockMeta_IsFree(first));
+        uint32_t size = count < MAX_EXTENT_SIZE ? count : MAX_EXTENT_SIZE;
+        BlockMeta_SetSuperblockSize(first, size);
+        LocalBlockList_Push(&kept[BlockAllocator_sizeToLinkedListIndex(size)],
+                            blockAllocator->blockMetaStart, first);
+        first += size;
+        count -= size;
+    }
 }
 
 void BlockAllocator_ReturnKept(BlockAllocator *blockAllocator,
