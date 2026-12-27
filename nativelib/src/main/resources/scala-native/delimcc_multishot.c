@@ -381,9 +381,10 @@ struct Continuation {
      * (carrier stack overflow). Layout: [heap_stack_fragment,
      * +HEAP_FRAGMENT_SLACK, +size]; the copied fragment is at block+slack so
      * the resumed code can grow the stack into the slack.
-     * Allocated via continuation_alloc_fn(alloc_arg) so GC can reclaim it;
-     * no free. heap_fragment_alloc_size is the allocation size (0 if not
-     * heap). */
+     * Allocated via continuation_alloc_fn(alloc_arg), whose owner keeps it
+     * until the continuation is collected, so it is kept for every later
+     * resume on the heap. heap_fragment_alloc_size is the allocation size (0
+     * if not allocated yet). */
     void *heap_stack_fragment;
     size_t heap_fragment_alloc_size;
 
@@ -804,9 +805,9 @@ void __continuation_resume_impl(void *tail, Continuation *continuation,
     /* Use a heap-allocated fragment (reused from
      * continuation->heap_stack_fragment or newly allocated via
      * continuation_alloc_fn) if the stack has no room: the resumer has then
-     * not reserved any, so this frame overlaps the target. When we later resume
-     * on a carrier with enough stack, set heap_stack_fragment = NULL so the GC
-     * can reclaim it (no free; allocator is non-moving GC). */
+     * not reserved any, so this frame overlaps the target. The block stays
+     * cached across resumes on the carrier: its owner keeps every block it
+     * allocated, so a new one per heap resume would only add up. */
     {
         use_heap = resume_fragment_unreserved ||
                    (uintptr_t)_lh_get_sp() > (uintptr_t)target;
@@ -836,9 +837,6 @@ void __continuation_resume_impl(void *tail, Continuation *continuation,
                 target = (char *)block + HEAP_FRAGMENT_SLACK;
             }
             diff = continuation_address_diff(target, continuation->stack_top);
-        } else {
-            continuation->heap_stack_fragment = NULL;
-            continuation->heap_fragment_alloc_size = 0;
         }
     }
 
