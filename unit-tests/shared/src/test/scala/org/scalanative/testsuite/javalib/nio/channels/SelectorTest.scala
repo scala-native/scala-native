@@ -204,4 +204,20 @@ class SelectorTest {
       )
     }
   }
+
+  @Test def actionCannotStartANestedSelection(): Unit = withPair { (a, b) =>
+    withSelector { sel =>
+      a.configureBlocking(false)
+      a.register(sel, SelectionKey.OP_WRITE)
+      val calls = new AtomicInteger()
+      assertEquals(
+        1,
+        sel.selectNow(consumer { _ =>
+          calls.incrementAndGet()
+          assertThrows(classOf[IllegalStateException], sel.selectNow())
+        })
+      )
+      assertEquals(1, calls.get())
+    }
+  }
 }

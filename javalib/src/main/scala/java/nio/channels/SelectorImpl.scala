@@ -132,8 +132,9 @@ private[channels] final class SelectorImpl(selProvider: SelectorProvider)
   private[channels] def refreshInterest(key: SelectionKeyImpl): Unit =
     if (key.isValid()) {
       interestChanged(key)
-      // A selection that has not applied its updates yet sees this one.
-      if (selecting) wakeup()
+      // A selection that has not applied its updates yet sees this one; an
+      // action of the current selection leaves it to the next.
+      if (selecting && !Thread.holdsLock(this)) wakeup()
     }
 
   /** The channel of `key` is closing: removes its descriptor from the queue
@@ -187,6 +188,9 @@ private[channels] final class SelectorImpl(selProvider: SelectorProvider)
       timeoutNanos: Long
   ): Int = synchronized {
     ensureOpen()
+    // Only an action of this selection can get here while it is in progress.
+    if (selecting)
+      throw new IllegalStateException("A selection is already in progress")
     publicSelected.synchronized {
       processCancelled()
       selecting = true

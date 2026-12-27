@@ -6,7 +6,10 @@ import java.nio.channels._
 import java.util.concurrent.atomic.AtomicInteger
 
 import org.junit.Assert._
+import org.junit.Assume.assumeFalse
 import org.junit.Test
+
+import org.scalanative.testsuite.utils.Platform
 
 /* K1, K5, K7: selection results and readiness mapping. */
 class SelectorReadinessTest {
@@ -291,4 +294,41 @@ class SelectorReadinessTest {
       } finally pairs.foreach { case (c, s) => c.close(); s.close() }
     }
   }
+
+  /** A select with nothing ready waits out its timeout. The JDK returns 0 at
+   *  once here, so only Native checks it.
+   */
+  def assertSelectWaits(sel: Selector): Unit = {
+    assumeFalse("JDK returns early", Platform.executingInJVM)
+    val start = System.nanoTime()
+    assertEquals(0, sel.select(200))
+    val ms = (System.nanoTime() - start) / 1000000
+    assertTrue(s"select returned after $ms ms", ms >= 150)
+  }
+
+  @Test def connectInterestOfConnectedChannelDoesNotWakeSelect(): Unit =
+    withNonBlockingPair { (a, b) =>
+      withSelector { sel =>
+        a.register(sel, OP_READ | OP_CONNECT)
+        assertSelectWaits(sel)
+      }
+    }
+
+  @Test def connectInterestStopsWakingSelectOnceConnected(): Unit =
+    withServer { server =>
+      withSelector { sel =>
+        val ch = SocketChannel.open()
+        try {
+          ch.configureBlocking(false)
+          ch.connect(server.getLocalAddress())
+          val key = ch.register(sel, OP_READ | OP_CONNECT)
+          if (ch.isConnectionPending()) awaitReady(sel, key, OP_CONNECT)
+          assertTrue(ch.finishConnect())
+          sel.selectedKeys().clear()
+          val peer = server.accept()
+          try assertSelectWaits(sel)
+          finally if (peer != null) peer.close()
+        } finally ch.close()
+      }
+    }
 }

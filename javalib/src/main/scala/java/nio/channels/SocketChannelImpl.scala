@@ -128,10 +128,14 @@ private[channels] final class SocketChannelImpl private (
       }
   }
 
-  private def onConnected(): Unit = locked(stateLock) {
-    localAddr = Net.localAddress(nfd)
-    state = State.Connected
-    useBlockingModeIfPlatform()
+  private def onConnected(): Unit = {
+    locked(stateLock) {
+      localAddr = Net.localAddress(nfd)
+      state = State.Connected
+      useBlockingModeIfPlatform()
+    }
+    // OP_CONNECT stops arming write readiness (see eventInterest).
+    SelectorImpl.refreshInterest(this)
   }
 
   /* A blocking channel connected or accepted by a platform thread is likely
@@ -288,16 +292,21 @@ private[channels] final class SocketChannelImpl private (
   private[channels] def selectorFd: Int = nfd.fd
 
   /* An unconnected socket stays out of the queue: Linux reports it as hung
-   * up, which would make a level-triggered selection return at once.
+   * up, which would make a level-triggered selection return at once. Write
+   * readiness is armed only for the operation readyOps reports it as.
    */
-  private[channels] def eventInterest(ops: Int): Int =
-    if (state == State.Unconnected) 0
-    else {
-      import SelectionKey._
-      (if ((ops & OP_READ) != 0) SelectorWait.ReadInterest else 0) |
-        (if ((ops & (OP_WRITE | OP_CONNECT)) != 0) SelectorWait.WriteInterest
-         else 0)
+  private[channels] def eventInterest(ops: Int): Int = {
+    import SelectionKey._
+    val writeOp = state match {
+      case State.Pending   => OP_CONNECT
+      case State.Connected => OP_WRITE
+      case _         => 0
     }
+    if (writeOp == 0) 0
+    else
+      (if ((ops & OP_READ) != 0) SelectorWait.ReadInterest else 0) |
+        (if ((ops & writeOp) != 0) SelectorWait.WriteInterest else 0)
+  }
 
   /* While a connect is pending, write readiness, an error or a hangup
    * complete it (OP_CONNECT). Once connected, an error or hangup makes every
