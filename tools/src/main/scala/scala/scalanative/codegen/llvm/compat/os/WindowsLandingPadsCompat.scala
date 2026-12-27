@@ -12,6 +12,17 @@ private[codegen] class WindowsLandingPadsCompat(codegen: AbstractCodeGen)
 
   def personality: ir.Value = ir.Value.global(personalityFn)
 
+  // The landing pads receive no unwind header to resume
+  def supportsCleanupLandingPads: Boolean = false
+
+  def genCleanupLandingPad(
+      unwind: nir.Next.Unwind,
+      pos: nir.SourcePosition,
+      scopeId: nir.ScopeId
+  ): Unit = util.unsupported("cleanup landing pads")
+
+  def cleanupRethrow: ir.GlobalId = util.unsupported("cleanup landing pads")
+
   def genPrelude(): Unit =
     personalityFn =
       declare("scalanative_personality", types.i32, Nil, varargs = true)
