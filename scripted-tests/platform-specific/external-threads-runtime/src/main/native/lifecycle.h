@@ -154,3 +154,54 @@ static void handoff(void) {
     CHECK(external_local_get() == 73 && external_get_value() == 119);
 }
 static void idle_exit(void) { reclaim_cycles(); }
+
+static event host_exited = EVENT_INIT;
+static event priority_set = EVENT_INIT;
+static int64_t await_host_exit(void) {
+    event_wait(&host_exited);
+    return 0;
+}
+static int64_t signal_priority_set(void) {
+    event_set(&priority_set);
+    return 0;
+}
+static void *exiting_host(void *initialize) {
+    if (initialize)
+        CHECK(ScalaNativeInit() == 0);
+    external_test_set_priority_later(await_host_exit, signal_priority_set);
+    return NULL;
+}
+static int native_priority(void) {
+#ifdef _WIN32
+    return GetThreadPriority(GetCurrentThread());
+#else
+    int policy;
+    struct sched_param param;
+    CHECK(pthread_getschedparam(pthread_self(), &policy, &param) == 0);
+    return param.sched_priority;
+#endif
+}
+// Never enters Scala. Usually gets the pthread_t of the exited host thread.
+static void *unrelated_thread(void *unused) {
+    (void)unused;
+    int before = native_priority();
+    event_set(&host_exited);
+    event_wait(&priority_set);
+    CHECK(native_priority() == before);
+    return NULL;
+}
+static void set_priority_of_exited(void *initialize) {
+    worker_join(worker_start(exiting_host, initialize));
+    host_thread_t unrelated = worker_start(unrelated_thread, NULL);
+    worker_join(unrelated);
+    event_reset(&host_exited);
+    event_reset(&priority_set);
+}
+static void priority_of_exited_threads(void) {
+    int initialize = 1;
+    set_priority_of_exited(&initialize);
+    milestone("library-main-thread");
+    for (int i = 0; i < iterations; ++i)
+        set_priority_of_exited(NULL);
+    milestone("external-thread");
+}

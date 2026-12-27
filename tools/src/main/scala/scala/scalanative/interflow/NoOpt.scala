@@ -49,9 +49,9 @@ private[interflow] trait NoOpt { self: Interflow =>
     case nir.Op.Call(_, ptrv, argvs) =>
       noOptVal(ptrv)
       argvs.foreach(noOptVal)
-    case nir.Op.Load(_, ptrv, _) =>
+    case nir.Op.Load(_, ptrv, _, _) =>
       noOptVal(ptrv)
-    case nir.Op.Store(_, ptrv, v, _) =>
+    case nir.Op.Store(_, ptrv, v, _, _) =>
       noOptVal(ptrv)
       noOptVal(v)
     case nir.Op.Elem(_, ptrv, indexvs) =>

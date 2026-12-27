@@ -932,10 +932,10 @@ private[linker] class Reach(
       reachType(ty)
       reachVal(ptrv)
       argvs.foreach(reachVal)
-    case nir.Op.Load(ty, ptrv, _) =>
+    case nir.Op.Load(ty, ptrv, _, _) =>
       reachType(ty)
       reachVal(ptrv)
-    case nir.Op.Store(ty, ptrv, v, _) =>
+    case nir.Op.Store(ty, ptrv, v, _, _) =>
       reachType(ty)
       reachVal(ptrv)
       reachVal(v)

@@ -115,7 +115,17 @@ class InstructionBuilder(implicit fresh: Fresh) {
       ty: Type,
       ptr: Val,
       unwind: Next,
-      memoryOrder: Option[MemoryOrder] = None
+      memoryOrder: Option[MemoryOrder] = None,
+      access: MemoryAccess = MemoryAccess.Raw
+  )(implicit pos: SourcePosition, scope: ScopeId): Val.Local =
+    let(Op.Load(ty, ptr, memoryOrder, access), unwind)
+
+  // Without `access`, for code compiled against older 0.5.x versions
+  def load(
+      ty: Type,
+      ptr: Val,
+      unwind: Next,
+      memoryOrder: Option[MemoryOrder]
   )(implicit pos: SourcePosition, scope: ScopeId): Val.Local =
     let(Op.Load(ty, ptr, memoryOrder), unwind)
 
@@ -124,7 +134,18 @@ class InstructionBuilder(implicit fresh: Fresh) {
       ptr: Val,
       value: Val,
       unwind: Next,
-      memoryOrder: Option[MemoryOrder] = None
+      memoryOrder: Option[MemoryOrder] = None,
+      access: MemoryAccess = MemoryAccess.Raw
+  )(implicit pos: SourcePosition, scope: ScopeId): Val.Local =
+    let(Op.Store(ty, ptr, value, memoryOrder, access), unwind)
+
+  // Without `access`, for code compiled against older 0.5.x versions
+  def store(
+      ty: Type,
+      ptr: Val,
+      value: Val,
+      unwind: Next,
+      memoryOrder: Option[MemoryOrder]
   )(implicit pos: SourcePosition, scope: ScopeId): Val.Local =
     let(Op.Store(ty, ptr, value, memoryOrder), unwind)
 
