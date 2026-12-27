@@ -139,7 +139,10 @@ object Main {
       var i = 0
       while (i < live.length) {
         live(i) = new Array[Byte](MiB)
-        if (i < kept.length) kept(i) = live(i)
+        if (i < kept.length) {
+          java.util.Arrays.fill(live(i), (i + 1).toByte)
+          kept(i) = live(i)
+        }
         i += 1
       }
     }
@@ -157,7 +160,10 @@ object Main {
       val large = new Array[Byte](size.toInt * MiB)
       assert(large.forall(_ == 0), "large array not zeroed")
     }
-    assert(kept.forall(_.forall(_ == 0)), "kept arrays changed")
+    assert(
+      kept.indices.forall(i => kept(i).forall(_ == i + 1)),
+      "kept arrays changed"
+    )
   }
 
   def main(args: Array[String]): Unit =

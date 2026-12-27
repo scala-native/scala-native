@@ -44,6 +44,9 @@ def runBinary(binary: java.io.File, env: (String, String)*)(
     args: String*
 ): Unit = {
   val proc = new ProcessBuilder((binary.getAbsolutePath +: args): _*)
+  proc.environment().keySet().removeIf(_.startsWith("GC_"))
+  // The build compiles the one from its own environment in as the default
+  proc.environment().put("GC_MAX_FREE_RATIO", "0.8")
   env.foreach { case (key, value) => proc.environment().put(key, value) }
   proc.inheritIO()
 
