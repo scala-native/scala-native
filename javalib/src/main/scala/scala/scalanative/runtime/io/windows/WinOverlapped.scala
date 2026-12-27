@@ -24,6 +24,12 @@ object WinOverlapped {
   private final val RequestKey = 1L
   private final val MaxCompletions = 64 // dequeued at once
 
+  /** Result of an aborted [[read]] or [[write]]. */
+  final val Aborted = -2
+
+  /** From the native calls: the request completed at once. */
+  private final val Completed = -1
+
   private final class Waiter(val thread: Thread) {
     @volatile var done = false
     @volatile var bytes = 0
@@ -48,6 +54,7 @@ object WinOverlapped {
         0L,
         /* inheritThreadLocals = */ false
       )
+
       t.setDaemon(true)
       t.start()
       handle
@@ -107,8 +114,6 @@ object WinOverlapped {
   ): Int =
     run(handle, op, cancellation, len, isRead = false)
 
-  final val Aborted = -2
-
   /** Set by a closer before it calls [[cancel]]. */
   abstract class Cancellation {
     def isCancelled: Boolean
@@ -132,10 +137,12 @@ object WinOverlapped {
       w = new Waiter(Thread.currentThread())
       waiters.put(key, w)
     }
+
     val flag = if (inPlace) 1 else 0
     val err =
       if (isRead) Native.read(handle, op, len, flag, bytes)
       else Native.write(handle, op, len, flag, bytes)
+
     if (err != 0) {
       // Failed or completed at once: no completion is queued.
       if (w != null) waiters.remove(key)
@@ -152,8 +159,6 @@ object WinOverlapped {
     }
   }
 
-  private final val Completed = -1
-
   private def result(err: Int, bytes: Int): Int =
     if (err == 0) bytes
     else if (err == ERROR_OPERATION_ABORTED.toInt) Aborted
@@ -169,6 +174,7 @@ object WinOverlapped {
       LockSupport.park(this)
       if (Thread.interrupted()) interrupted = true
     }
+
     if (interrupted) w.thread.interrupt()
   }
 
@@ -287,6 +293,7 @@ object WinOverlapped {
         child
       )
     }
+
     if (err != 0) throw IocpQueue.winException("CreateNamedPipe", err)
     try associate(!parent)
     catch {
@@ -295,6 +302,7 @@ object WinOverlapped {
         WinIocp.closeHandle(!child)
         throw e
     }
+
     (!parent, !child)
   }
 }

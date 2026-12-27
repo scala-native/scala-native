@@ -65,6 +65,7 @@ private[scalanative] final class Wakeup {
       val rc = unistd.read(readFd, buf, 64.toUSize).toInt
       if (rc < 0) errno == EINTR else readFd != writeFd && rc == 64
     }
+
     while (readMore()) ()
   }
 

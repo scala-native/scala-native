@@ -29,6 +29,7 @@ private[io] final class KqueueQueue extends EventQueue {
       closeQuietly(fd)
       throw ioException(what, err)
     }
+
     if (!setFdFlags(fd, nonBlocking = false)) fail("fcntl", errno)
     val err = userEvent(fd, EV_ADD | EV_CLEAR, 0)
     if (err != 0) fail("kevent", err)
@@ -57,8 +58,10 @@ private[io] final class KqueueQueue extends EventQueue {
         failure.addSuppressed(ioException("kevent rollback", undoErr))
         close()
       }
+
       throw failure
     }
+
     next.isArmed
   }
 
@@ -66,6 +69,7 @@ private[io] final class KqueueQueue extends EventQueue {
     val max = events.capacity
     val buf = scratch.ensure(max, KeventSize)
     val ts = stackalloc[timespec]() // zeroed
+
     val n =
       if (timeoutNanos == 0L) NonBlocking.kevent(kq, null, 0, buf, max, ts)
       else if (timeoutNanos < 0) kevent(kq, null, 0, buf, max, null)
@@ -116,18 +120,11 @@ private[io] final class KqueueQueue extends EventQueue {
     val changes = stackalloc[Byte]((MaxChanges * KeventSize).toUSize)
     val receipts = stackalloc[Byte]((MaxChanges * KeventSize).toUSize)
     val zero = stackalloc[timespec]()
-    val readCount =
-      addChanges(changes, 0, fd, EVFILT_READ, Interest.Read, current, next)
-    val count =
-      addChanges(
-        changes,
-        readCount,
-        fd,
-        EVFILT_WRITE,
-        Interest.Write,
-        current,
-        next
-      )
+
+    def add(at: Int, filter: Int, direction: Interest): Int =
+      addChanges(changes, at, fd, filter, direction, current, next)
+    val readCount = add(0, EVFILT_READ, Interest.Read)
+    val count = add(readCount, EVFILT_WRITE, Interest.Write)
 
     if (count == 0) 0
     else {
@@ -165,34 +162,18 @@ private[io] final class KqueueQueue extends EventQueue {
       current: HandleState,
       next: HandleState
   ): Int = {
-    val inKernel = current.inKernel && current.wants(direction)
-    val recreate = inKernel && next.wants(direction) &&
-      current.mode != next.mode
-    val afterDelete =
-      if (recreate) {
-        setKevent(
-          buf,
-          at,
-          fd,
-          filter,
-          EV_DELETE | EV_RECEIPT,
-          0,
-          generation = 0
-        )
-        at + 1
-      } else at
+    def put(i: Int, flags: Int, generation: Int): Unit =
+      setKevent(buf, i, fd, filter, flags | EV_RECEIPT, 0, generation)
+
+    val recreate = current.inKernel && current.wants(direction) &&
+      next.wants(direction) && current.mode != next.mode
+    if (recreate) put(at, EV_DELETE, generation = 0)
+    val afterDelete = if (recreate) at + 1 else at
+
     val flags = changeFlags(direction, current, next)
     if (flags == 0) afterDelete
     else {
-      setKevent(
-        buf,
-        afterDelete,
-        fd,
-        filter,
-        flags | EV_RECEIPT,
-        0,
-        next.generation
-      )
+      put(afterDelete, flags, next.generation)
       afterDelete + 1
     }
   }

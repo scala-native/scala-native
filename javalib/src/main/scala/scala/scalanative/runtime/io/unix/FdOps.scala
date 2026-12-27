@@ -32,6 +32,7 @@ private[io] object FdOps {
       val flags = fcntl.fcntl(fd, get, 0)
       flags != -1 && fcntl.fcntl(fd, set, flags | flag) != -1
     }
+
     add(fcntl.F_GETFD, fcntl.F_SETFD, fcntl.FD_CLOEXEC) &&
       (!nonBlocking || add(fcntl.F_GETFL, fcntl.F_SETFL, fcntl.O_NONBLOCK))
   }

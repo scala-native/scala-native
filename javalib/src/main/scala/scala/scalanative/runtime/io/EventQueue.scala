@@ -37,6 +37,7 @@ abstract class EventQueue private[io] () extends AutoCloseable {
 
   // Not a monitor: a contended monitor parks a virtual thread's carrier.
   protected final val lock = new ReentrantLock()
+
   @inline protected final def locked[T](body: => T): T = {
     lock.lock()
     try body
@@ -47,6 +48,7 @@ abstract class EventQueue private[io] () extends AutoCloseable {
 
   @volatile private var closed = false
   private var released = false // guarded by `lock`
+
   private val polling = new AtomicBoolean(false)
   private val wakePending = new AtomicBoolean(false)
   private val signalled = new AtomicBoolean(false)
@@ -91,6 +93,7 @@ abstract class EventQueue private[io] () extends AutoCloseable {
       if (!polling.compareAndSet(false, true))
         throw new IllegalStateException("another thread is polling")
     }
+
     try {
       val deadline =
         if (timeoutNanos > 0) System.nanoTime() + timeoutNanos else 0L
@@ -113,6 +116,7 @@ abstract class EventQueue private[io] () extends AutoCloseable {
       closed = true
       wasOpen
     }
+
     if (first) {
       signal()
       if (!polling.get()) release()
@@ -199,8 +203,10 @@ abstract class EventQueue private[io] () extends AutoCloseable {
       if (wakePending.get() || closed) 0L
       else if (timeoutNanos <= 0) timeoutNanos
       else Math.max(0L, deadline - System.nanoTime())
+
     val n = waitKernel(events, remaining)
     val woken = wakePending.get() && wakePending.getAndSet(false)
+
     // n < 0 is EINTR: the check did not complete, so retry even a zero wait.
     if (n > 0 || woken || closed || (remaining == 0L && n == 0)) Math.max(n, 0)
     else if (timeoutNanos > 0 && deadline - System.nanoTime() <= 0) 0
@@ -237,6 +243,7 @@ abstract class EventQueue private[io] () extends AutoCloseable {
       // failed arm must not match its retry.
       val next = current.rearmed(interest, mode, table.nextGeneration(fd))
       val oldToken = table.token(fd)
+
       // Publish first: `poll` drops events of unregistered handles.
       table.set(fd, next.registered(current.inKernel), token)
       val inKernel =
@@ -298,6 +305,7 @@ object EventQueue {
   ) {
     override def toString(): String = name
   }
+
   object Backend {
     case object Epoll extends Backend("epoll", true)
     case object Kqueue extends Backend("kqueue", true)
@@ -355,6 +363,7 @@ object EventQueue {
     def unavailable() = throw new UnsupportedOperationException(
       s"EventQueue backend $backend is not available on this platform"
     )
+
     // Link-time conditions keep other platforms' syscalls out of the binary.
     if (isWindows) {
       if (backend == Backend.Iocp) new IocpQueue() else unavailable()

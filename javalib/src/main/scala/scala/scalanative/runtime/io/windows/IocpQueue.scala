@@ -59,6 +59,7 @@ private[io] final class IocpQueue extends EventQueue {
       WinIocp.closeHandle(port)
       throw winException("CreateEvent", err)
     }
+
     addWaitable(!p)
     !p
   }
@@ -67,13 +68,16 @@ private[io] final class IocpQueue extends EventQueue {
   // base socket it polls (`Waitable` for other objects).
   private var requests = new Array[Long](64)
   private var bases = new Array[Long](64)
+
   // Per waitable object: its wait packet (0 if none yet), the context of the
   // association in flight (0 if none) and the generation it was made for.
   private var packets = new Array[Long](0)
   private var waits = new Array[Long](0)
   private var waitGenerations = new Array[Int](0)
-  private var associations = 0
+  private var associations = 0 // made so far, makes contexts unique
+
   private var inFlight = 0 // requests whose completion has not been dequeued
+
   // Level-triggered handles to poll again when the next wait starts.
   private var repolls = new Array[Int](16)
   private var repollCount = 0
@@ -96,11 +100,13 @@ private[io] final class IocpQueue extends EventQueue {
       requests = Arrays.copyOf(requests, n)
       bases = Arrays.copyOf(bases, n)
     }
+
     if (!current.isRegistered || bases(fd) == 0L) {
       cancelRequest(fd)
       cancelWait(fd)
       bases(fd) = baseOf(fd)
     }
+
     if (bases(fd) == Waitable) {
       if (next.isArmed) associate(fd, next.generation) else cancelWait(fd)
     } else {
@@ -124,6 +130,7 @@ private[io] final class IocpQueue extends EventQueue {
             throw ex
         }
     }
+
     next.isArmed
   }
 
@@ -132,19 +139,23 @@ private[io] final class IocpQueue extends EventQueue {
     val entries = scratch.ensure(capacity, WinIocp.entrySize)
     val count = stackalloc[CInt]()
     WinIocp.resetEvent(ready)
+
     val failed = if (repollCount > 0) locked(submitRepolls(events)) else 0
     if (failed == capacity) {
       WinIocp.setEvent(ready) // more may be queued
       return failed
     }
+
     val max = capacity - failed
     val ms = if (failed > 0) 0 else timeoutMillis(timeoutNanos)
     val err =
       if (ms == 0) NonBlocking.await(port, entries, max, 0, count)
       else WinIocp.await(port, entries, max, ms, count)
+
     if (err != 0 && failed > 0) return failed // the next wait reports it
     if (err != 0) throw winException("GetQueuedCompletionStatusEx", err)
     if (!count == max) WinIocp.setEvent(ready) // more may be queued
+
     var written = failed
     var i = 0
     while (i < !count) {
@@ -173,16 +184,25 @@ private[io] final class IocpQueue extends EventQueue {
    */
   protected def releaseKernel(): Unit = {
     WinIocp.cancelAll(afd)
-    locked {
-      var fd = 0
-      while (fd < packets.length) {
-        if (packets(fd) != 0L) {
-          WinIocp.cancelWaitPacket(packets(fd))
-          WinIocp.closeHandle(packets(fd))
-        }
-        fd += 1
+    closeWaitPackets()
+    drainRequests()
+    WinIocp.closeHandle(afd)
+    WinIocp.closeHandle(port)
+    removeWaitable(ready)
+    WinIocp.closeHandle(ready)
+  }
+
+  private def closeWaitPackets(): Unit = locked {
+    for (fd <- 0 until packets.length) {
+      if (packets(fd) != 0L) {
+        WinIocp.cancelWaitPacket(packets(fd))
+        WinIocp.closeHandle(packets(fd))
       }
     }
+  }
+
+  /** Frees the cancelled requests as they complete, for up to `DrainNanos`. */
+  private def drainRequests(): Unit = {
     val entries = scratch.ensure(64, WinIocp.entrySize)
     val count = stackalloc[CInt]()
     val deadline = System.nanoTime() + DrainNanos
@@ -199,10 +219,6 @@ private[io] final class IocpQueue extends EventQueue {
         }
       }
     }
-    WinIocp.closeHandle(afd)
-    WinIocp.closeHandle(port)
-    removeWaitable(ready)
-    WinIocp.closeHandle(ready)
   }
 
   /** Under `lock`. */
@@ -220,6 +236,7 @@ private[io] final class IocpQueue extends EventQueue {
       failingSubmits -= 1
       throw new IOException("AFD poll failed for a test")
     }
+
     val op = WinIocp.newOp(fd, generation)
     if (op == null) throw new OutOfMemoryError("AFD poll request")
     val err = WinIocp.poll(afd, op, bases(fd), afdEvents(interest), ready)
@@ -227,6 +244,7 @@ private[io] final class IocpQueue extends EventQueue {
       WinIocp.freeOp(op)
       throw winException("AFD poll", err)
     }
+
     requests(fd) = addr(op)
     inFlight += 1
   }
@@ -282,6 +300,7 @@ private[io] final class IocpQueue extends EventQueue {
       waits = Arrays.copyOf(waits, n)
       waitGenerations = Arrays.copyOf(waitGenerations, n)
     }
+
     // A packet holds one association: replacing a live one takes a new packet.
     val current = packets(fd)
     val live = waits(fd) != 0L
@@ -293,6 +312,7 @@ private[io] final class IocpQueue extends EventQueue {
         if (err != 0) throw winException("NtCreateWaitCompletionPacket", err)
         !p
       }
+
     associations = (associations + 1) & Int.MaxValue
     val context = (fd.toLong << 32) | (associations.toLong + 1)
     val err = WinIocp.associateWaitPacket(
@@ -302,14 +322,17 @@ private[io] final class IocpQueue extends EventQueue {
       WaitKey,
       context
     )
+
     if (err != 0) {
       if (packet != current) WinIocp.closeHandle(packet)
       throw winException("NtAssociateWaitCompletionPacket", err)
     }
+
     if (live) {
       WinIocp.cancelWaitPacket(current)
       WinIocp.closeHandle(current)
     }
+
     packets(fd) = packet
     waits(fd) = context
     waitGenerations(fd) = generation
@@ -357,11 +380,12 @@ private[io] final class IocpQueue extends EventQueue {
       val idle =
         if (bases(fd) == Waitable) fd >= waits.length || waits(fd) == 0L
         else requests(fd) == 0L
-      if (state.isRegistered && state.inKernel && state.isArmed && idle)
-        if (!repoll(fd, state) && fail(events, written, fd, state))
-          written += 1
+      val due = state.isRegistered && state.inKernel && state.isArmed && idle
+      if (due && !repoll(fd, state) && fail(events, written, fd, state))
+        written += 1
       i += 1
     }
+
     System.arraycopy(repolls, i, repolls, 0, repollCount - i)
     repollCount -= i
     written
@@ -449,29 +473,22 @@ private[io] object IocpQueue {
   private final val AFD_POLL_ACCEPT = 0x0080
   private final val AFD_POLL_CONNECT_FAIL = 0x0100
 
-  private final val Always =
+  private final val ReadEvents =
+    AFD_POLL_RECEIVE | AFD_POLL_ACCEPT | AFD_POLL_DISCONNECT
+
+  /** Polled for whatever the interest is. */
+  private final val ErrorEvents =
     AFD_POLL_ABORT | AFD_POLL_LOCAL_CLOSE | AFD_POLL_CONNECT_FAIL
 
   def afdEvents(interest: Interest): Int =
-    Always |
-      flagIf(
-        interest.hasAny(Interest.Read),
-        AFD_POLL_RECEIVE | AFD_POLL_ACCEPT | AFD_POLL_DISCONNECT
-      ) |
+    ErrorEvents |
+      flagIf(interest.hasAny(Interest.Read), ReadEvents) |
       flagIf(interest.hasAny(Interest.Write), AFD_POLL_SEND)
 
   def eventFlags(afd: Int): Int =
-    flagIf(
-      afd.hasAny(AFD_POLL_RECEIVE | AFD_POLL_ACCEPT | AFD_POLL_DISCONNECT),
-      Readable
-    ) |
+    flagIf(afd.hasAny(ReadEvents), Readable) |
       flagIf(afd.hasAny(AFD_POLL_SEND), Writable) |
-      flagIf(
-        afd.hasAny(
-          AFD_POLL_ABORT | AFD_POLL_CONNECT_FAIL | AFD_POLL_LOCAL_CLOSE
-        ),
-        Error
-      ) |
+      flagIf(afd.hasAny(ErrorEvents), Error) |
       flagIf(afd.hasAny(AFD_POLL_ABORT), HangUp)
 
   def winException(what: String, err: Int): IOException =

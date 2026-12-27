@@ -5,7 +5,7 @@ import java.util.Arrays
 
 import scala.annotation.tailrec
 
-import scala.scalanative.posix.poll._
+import scala.scalanative.posix.poll.{poll => posixPoll, _}
 import scala.scalanative.posix.pollOps._
 import scala.scalanative.runtime.IOPoller.Interest
 import scala.scalanative.unsafe._
@@ -32,14 +32,14 @@ private[io] final class PollQueue extends EventQueue {
   private[scalanative] def readinessHandle: Int = -1
 
   private val armed = new FdSet // guarded by `lock`
-  @volatile private var dirty = true
+  @volatile private var dirty = true // `armed` changed since the snapshot
 
   // Owned by the polling thread.
   private var snapshotFds = new Array[Int](16)
   private var snapshotGenerations = new Array[Int](16)
   private var snapshotSize = 0
-  private var scanStart = 0 // where `collect` resumes; kept across rebuilds
   private var pollfds: Ptr[struct_pollfd] = _
+  private var scanStart = 0 // where `collect` resumes; kept across rebuilds
 
   protected def arm(
       fd: Int,
@@ -58,9 +58,7 @@ private[io] final class PollQueue extends EventQueue {
     val total = (snapshotSize + 1).toUSize
     val rc =
       if (timeoutNanos == 0L) NonBlocking.poll(pollfds, total, 0)
-      else
-        scala.scalanative.posix.poll
-          .poll(pollfds, total, timeoutMillis(timeoutNanos))
+      else posixPoll(pollfds, total, timeoutMillis(timeoutNanos))
     if (rc < 0) waitFailed("poll")
     else {
       val woken = pollfds.revents != 0
@@ -68,6 +66,7 @@ private[io] final class PollQueue extends EventQueue {
         wake.drain()
         wakeConsumed()
       }
+
       val ready = if (woken) rc - 1 else rc
       if (ready == 0) 0
       else {
@@ -95,6 +94,7 @@ private[io] final class PollQueue extends EventQueue {
     pollfds = scratch
       .ensure(size + 1, sizeOf[struct_pollfd].toInt)
       .asInstanceOf[Ptr[struct_pollfd]]
+
     if (size > snapshotFds.length) {
       val capacity = grownSize(snapshotFds.length, size)
       val fds = new Array[Int](capacity)
@@ -102,7 +102,9 @@ private[io] final class PollQueue extends EventQueue {
       snapshotFds = fds
       snapshotGenerations = generations
     }
+
     setPollfd(pollfds, wake.readFd, Interest.Read)
+
     val table = handles
     for (i <- 0 until size) {
       val fd = armed(i)
@@ -111,6 +113,7 @@ private[io] final class PollQueue extends EventQueue {
       snapshotGenerations(i) = state.generation
       setPollfd(pollfds + (i + 1), fd, state.interest)
     }
+
     snapshotSize = size
     dirty = false
   }
@@ -150,6 +153,7 @@ private[io] final class PollQueue extends EventQueue {
     val state = table.state(fd)
     val current = state.isRegistered && state.inKernel &&
       state.generation == snapshotGenerations(slot)
+
     current && {
       val emitted = emit(events, at, fd, state.generation, pollFlags(revents))
       if (!state.isLevelTriggered || revents.hasAny(POLLNVAL)) {
@@ -189,6 +193,7 @@ private final class FdSet {
       System.arraycopy(positions, 0, grown, 0, positions.length)
       positions = grown
     }
+
     if (positions(fd) < 0) {
       if (count == members.length)
         members = Arrays.copyOf(members, count * 2)

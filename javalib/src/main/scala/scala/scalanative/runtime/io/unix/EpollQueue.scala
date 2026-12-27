@@ -25,6 +25,7 @@ private[io] final class EpollQueue extends EventQueue {
     if (fd < 0) throw ioException("epoll_create1", errno)
     fd
   }
+
   private val wake =
     try new Wakeup()
     catch { case t: Throwable => closeQuietly(epfd); throw t }
@@ -48,6 +49,7 @@ private[io] final class EpollQueue extends EventQueue {
     } else {
       val events = epollEvents(next)
       val gen = next.generation
+
       val op = if (current.inKernel) EPOLL_CTL_MOD else EPOLL_CTL_ADD
       val err = ctl(op, fd, events, gen) match {
         // The kernel dropped a closed descriptor, or still has a duplicate.
@@ -57,6 +59,7 @@ private[io] final class EpollQueue extends EventQueue {
           ctl(EPOLL_CTL_MOD, fd, events, gen)
         case e => e
       }
+
       if (err != 0) throw ioException("epoll_ctl", err)
       true
     }
@@ -67,6 +70,7 @@ private[io] final class EpollQueue extends EventQueue {
     val n =
       if (timeoutNanos == 0L) NonBlocking.epoll_wait(epfd, buf, max, 0)
       else epoll_wait(epfd, buf, max, timeoutMillis(timeoutNanos))
+
     if (n < 0) waitFailed("epoll_wait")
     else {
       val ev = stackalloc[EpollEvent]()

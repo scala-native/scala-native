@@ -49,15 +49,18 @@ object IOWait {
     case _                                 => true
   }
 
-  /** Blocks the current (carrier) thread in `poll(2)`. Same argument checks as
-   *  [[await]].
+  /** Blocks the current (carrier) thread in `poll(2)` until `fd` may be ready
+   *  for `events` (returns true) or the deadline passes (returns false).
    */
   def blockingWait(fd: Int, events: Interest, deadlineNanos: Long): Boolean =
     blockingWait(fd, events, deadlineNanos, -1)
 
-  /** Like [[blockingWait]], but also returns `false` as soon as `cancelFd`
-   *  (when non-negative) is readable, so another thread can release the wait by
-   *  making it readable. `cancelFd` is never read.
+  /** Blocks the current (carrier) thread in `poll(2)` until `fd` may be ready
+   *  for `events` (returns true), or until the deadline passes or `cancelFd`
+   *  becomes readable (returns false). Another thread ends the wait by making
+   *  `cancelFd` readable; it is never read here, and a negative one is ignored.
+   *  On Windows the thread parks on [[BuiltinIOPoller]] and a `cancelFd` is not
+   *  supported.
    */
   def blockingWait(
       fd: Int,
@@ -74,6 +77,7 @@ object IOWait {
       val timed = deadlineNanos != IOPoller.NoDeadline
       val nfds = if (cancelFd >= 0) 2 else 1
       val pollfds = stackalloc[struct_pollfd](2)
+
       @tailrec def loop(): Boolean = {
         val remaining = if (timed) deadlineNanos - System.nanoTime() else -1L
         if (timed && remaining <= 0) false
@@ -81,6 +85,7 @@ object IOWait {
           setPollfd(pollfds, fd, events)
           if (cancelFd >= 0) setPollfd(pollfds + 1, cancelFd, Interest.Read)
           val rc = poll(pollfds, nfds.toUSize, timeoutMillis(remaining))
+
           if (rc > 0) cancelFd < 0 || (pollfds + 1).revents == 0
           else if (rc == 0) loop()
           else {
@@ -89,6 +94,7 @@ object IOWait {
           }
         }
       }
+
       loop()
     }
 
