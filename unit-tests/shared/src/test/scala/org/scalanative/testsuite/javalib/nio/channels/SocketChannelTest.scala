@@ -60,15 +60,18 @@ class SocketChannelTest {
     } finally ch.close()
   }
 
-  @Test def openWithProtocolFamily(): Unit = withServer { server =>
-    val ch = SocketChannel.open(StandardProtocolFamily.INET)
+  @Test def openWithProtocolFamily(): Unit = {
+    // An IPv4 listener: the default loopback may be ::1.
+    val server = ServerSocketChannel.open(StandardProtocolFamily.INET)
     try {
-      ch.connect(
-        new InetSocketAddress("127.0.0.1", serverAddress(server).getPort())
-      )
-      assertTrue(ch.isConnected())
-      server.accept().close()
-    } finally ch.close()
+      server.bind(new InetSocketAddress("127.0.0.1", 0))
+      val ch = SocketChannel.open(StandardProtocolFamily.INET)
+      try {
+        ch.connect(serverAddress(server))
+        assertTrue(ch.isConnected())
+        server.accept().close()
+      } finally ch.close()
+    } finally server.close()
   }
 
   @Test def openInet6IsSupportedOrUnsupported(): Unit = {
