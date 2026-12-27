@@ -18,22 +18,22 @@ import scala.scalanative.runtime.io.windows.IocpQueue
  *  IO completion port (Windows, sockets only).
  *
  *  Handles carry an interest set (`0` = disarmed), a mode and a token reported
- *  with their events. [[EventQueue.OneShot]] reports once (on kqueue once per
- *  direction), [[EventQueue.LevelTriggered]] on every [[poll]] while ready,
- *  [[EventQueue.EdgeTriggered]] when a direction becomes ready (and once at
- *  registration if it already is); the owner must then read or write until
- *  `EAGAIN` before relying on another event. `poll(2)` has no edge mode
+ *  with their events. [[EventQueue.Mode.OneShot]] reports once (on kqueue once
+ *  per direction), [[EventQueue.Mode.LevelTriggered]] on every [[poll]] while
+ *  ready, [[EventQueue.Mode.EdgeTriggered]] when a direction becomes ready (and
+ *  once at registration if it already is); the owner must then read or write
+ *  until `EAGAIN` before relying on another event. `poll(2)` has no edge mode
  *  ([[supportsEdgeTriggered]]), nor has the completion port. A registered
  *  handle that can no longer be watched (on `poll(2)`, a closed one) is
- *  reported once as [[EventQueue.Error]]. [[poll]] is single-consumer; the rest
- *  is thread-safe.
+ *  reported once as [[EventQueue.Readiness.Error]]. [[poll]] is
+ *  single-consumer; the rest is thread-safe.
  */
 abstract class EventQueue private[io] () extends AutoCloseable {
   import EventQueue._
 
   def backend: Backend
 
-  /** Whether [[EventQueue.EdgeTriggered]] is accepted. */
+  /** Whether [[EventQueue.Mode.EdgeTriggered]] is accepted. */
   final def supportsEdgeTriggered: Boolean = backend.supportsEdgeTriggered
 
   // Not a monitor: a contended monitor parks a virtual thread's carrier.
@@ -75,14 +75,14 @@ abstract class EventQueue private[io] () extends AutoCloseable {
   final def register(
       handle: Handle,
       interest: Interest,
-      mode: Int,
+      mode: Mode,
       token: Long
   ): Unit = update(handle, interest, mode, token, register = true)
 
   final def modify(
       handle: Handle,
       interest: Interest,
-      mode: Int,
+      mode: Mode,
       token: Long
   ): Unit = update(handle, interest, mode, token, register = false)
 
@@ -191,7 +191,7 @@ abstract class EventQueue private[io] () extends AutoCloseable {
       idx: Int,
       fd: Int,
       generation: Int,
-      flags: Int
+      flags: Readiness
   ): Boolean = {
     val table = handles
     val state = table.state(fd)
@@ -239,7 +239,7 @@ abstract class EventQueue private[io] () extends AutoCloseable {
   private def update(
       handle: Handle,
       interest: Interest,
-      mode: Int,
+      mode: Mode,
       token: Long,
       register: Boolean
   ): Unit = {
@@ -287,12 +287,12 @@ abstract class EventQueue private[io] () extends AutoCloseable {
     handle.toInt
   }
 
-  private def checkArgs(interest: Interest, mode: Int): Unit = {
+  private def checkArgs(interest: Interest, mode: Mode): Unit = {
     if (interest.hasAny(~Interest.ReadWrite))
       throw new IllegalArgumentException(s"invalid interest set: $interest")
-    if (mode != OneShot && mode != LevelTriggered && mode != EdgeTriggered)
+    if (!Mode.isValid(mode))
       throw new IllegalArgumentException(s"invalid mode: $mode")
-    if (mode == EdgeTriggered && !supportsEdgeTriggered)
+    if (mode == Mode.EdgeTriggered && !supportsEdgeTriggered)
       throw new UnsupportedOperationException(
         s"$backend does not support edge-triggered handles"
       )
@@ -304,16 +304,35 @@ object EventQueue {
   /** A POSIX file descriptor; wide enough for a Windows `SOCKET`. */
   type Handle = Long
 
-  // Modes
-  final val OneShot = 0
-  final val LevelTriggered = 1
-  final val EdgeTriggered = 2
+  /** When a registered handle reports events. */
+  type Mode = Int
+  object Mode {
 
-  // Event flags
-  final val Readable = 1
-  final val Writable = 2
-  final val Error = 4
-  final val HangUp = 8
+    /** Once, then the handle is disarmed until `modify`. */
+    final val OneShot = 0
+
+    /** On every `poll` while the handle is ready. */
+    final val LevelTriggered = 1
+
+    /** When a direction becomes ready. */
+    final val EdgeTriggered = 2
+
+    private[io] def isValid(mode: Mode): Boolean =
+      mode >= OneShot && mode <= EdgeTriggered
+  }
+
+  /** What an event reports: a set of the bits below. */
+  type Readiness = Int
+  object Readiness {
+    final val Readable = 1
+    final val Writable = 2
+
+    /** The handle failed, or can no longer be watched. */
+    final val Error = 4
+
+    /** The peer closed its end. */
+    final val HangUp = 8
+  }
 
   sealed abstract class Backend(
       val name: String,
@@ -337,13 +356,18 @@ object EventQueue {
       )
     private val tokens = new Array[Long](capacity)
     private val handles = new Array[Long](capacity)
-    private val flagsArray = new Array[Int](capacity)
+    private val flagsArray = new Array[Readiness](capacity)
 
     def token(i: Int): Long = tokens(i)
     def handle(i: Int): Handle = handles(i)
-    def flags(i: Int): Int = flagsArray(i)
+    def flags(i: Int): Readiness = flagsArray(i)
 
-    private[io] def set(i: Int, token: Long, fd: Int, flags: Int): Unit = {
+    private[io] def set(
+        i: Int,
+        token: Long,
+        fd: Int,
+        flags: Readiness
+    ): Unit = {
       tokens(i) = token
       handles(i) = fd.toLong
       flagsArray(i) = flags
@@ -381,15 +405,15 @@ object EventQueue {
     )
 
     // Link-time conditions keep other platforms' syscalls out of the binary.
-    if (isWindows) {
-      if (backend == Backend.Iocp) new IocpQueue() else unavailable()
-    } else
-      backend match {
-        case Backend.Poll   => new PollQueue()
-        case Backend.Epoll  => if (isLinux) new EpollQueue() else unavailable()
-        case Backend.Kqueue =>
-          if (isApple || isFreeBSD) new KqueueQueue() else unavailable()
-        case Backend.Iocp => unavailable()
-      }
+    backend match {
+      case Backend.Iocp =>
+        if (isWindows) new IocpQueue() else unavailable()
+      case Backend.Epoll =>
+        if (isLinux) new EpollQueue() else unavailable()
+      case Backend.Kqueue =>
+        if (isApple || isFreeBSD) new KqueueQueue() else unavailable()
+      case Backend.Poll =>
+        if (isWindows) unavailable() else new PollQueue()
+    }
   }
 }

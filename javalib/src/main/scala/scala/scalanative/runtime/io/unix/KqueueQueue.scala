@@ -199,6 +199,8 @@ private[io] final class KqueueQueue extends EventQueue {
 }
 
 private object KqueueQueue {
+  import EventQueue.Mode._
+  import EventQueue.Readiness._
   import EventQueue._
 
   /** `kevent` without `@blocking`, for calls that only change registrations or
@@ -251,7 +253,7 @@ private object KqueueQueue {
     else if (current.inKernel && current.wants(direction)) EV_DELETE
     else 0
 
-  def eventFlags(ev: Ptr[Kevent]): Int = {
+  def eventFlags(ev: Ptr[Kevent]): Readiness = {
     val direction =
       if (ev.flags.hasAny(EV_ERROR)) Error
       else if (ev.filter == EVFILT_READ) Readable

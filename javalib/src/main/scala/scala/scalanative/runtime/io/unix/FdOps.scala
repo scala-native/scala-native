@@ -9,7 +9,8 @@ import scala.scalanative.unsafe._
 
 /** File descriptor and `poll(2)` helpers. */
 private[io] object FdOps {
-  import EventQueue.{Error, HangUp, Readable, Writable}
+  import EventQueue.Readiness
+  import EventQueue.Readiness._
 
   def closeQuietly(fd: Int): Unit = if (fd >= 0) unistd.close(fd)
 
@@ -20,7 +21,7 @@ private[io] object FdOps {
     p.revents = 0.toShort
   }
 
-  def pollFlags(revents: Int): Int =
+  def pollFlags(revents: Int): Readiness =
     flagIf(revents.hasAny(POLLIN | POLLPRI), Readable) |
       flagIf(revents.hasAny(POLLOUT), Writable) |
       flagIf(revents.hasAny(POLLERR | POLLNVAL), Error) |

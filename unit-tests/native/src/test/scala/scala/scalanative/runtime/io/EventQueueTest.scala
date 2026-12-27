@@ -14,6 +14,8 @@ import scala.scalanative.runtime.IOPoller.Interest.{Read, ReadWrite, Write}
 import scala.scalanative.runtime.io.windows.IocpQueue
 import scala.scalanative.unsafe.CVoidPtr
 
+import EventQueue.Mode._
+import EventQueue.Readiness._
 import EventQueue._
 import IOTestUtils._
 

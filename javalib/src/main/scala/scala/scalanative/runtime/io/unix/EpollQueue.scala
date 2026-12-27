@@ -113,6 +113,8 @@ private[io] final class EpollQueue extends EventQueue {
 }
 
 private object EpollQueue {
+  import EventQueue.Mode._
+  import EventQueue.Readiness._
   import EventQueue._
 
   /** `epoll_wait` without `@blocking`, for zero timeouts: skips the GC state
@@ -146,7 +148,7 @@ private object EpollQueue {
       flagIf(state.mode == OneShot, EPOLLONESHOT) |
       flagIf(state.mode == EdgeTriggered, EPOLLET)
 
-  def eventFlags(events: Int): Int =
+  def eventFlags(events: Int): Readiness =
     flagIf(events.hasAny(EPOLLIN | EPOLLPRI), Readable) |
       flagIf(events.hasAny(EPOLLOUT), Writable) |
       flagIf(events.hasAny(EPOLLERR), Error) |

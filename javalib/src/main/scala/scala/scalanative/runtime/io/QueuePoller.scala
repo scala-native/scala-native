@@ -34,7 +34,8 @@ import scala.scalanative.runtime.{IOPoller, VirtualThread}
  */
 private[scalanative] class QueuePoller(openQueue: () => EventQueue)
     extends IOPoller {
-  import EventQueue.{EdgeTriggered, Error, HangUp, OneShot, Readable, Writable}
+  import EventQueue.Readiness._
+  import EventQueue.{Mode, Readiness}
   import IOPoller.Interest
   import IOPoller.Interest.{Read, ReadWrite, Write}
   import QueuePoller.ParkOutcome._
@@ -387,16 +388,12 @@ private[scalanative] class QueuePoller(openQueue: () => EventQueue)
         // Allocated here: a failure closes `q` and a later park retries.
         val batch = new Batch(256)
         // No inherited thread locals: the first parking thread is arbitrary.
-        val t = new Thread(
-          null,
-          () => pollLoop(q, batch),
-          "IOPoller-0",
-          0L,
-          /* inheritThreadLocals = */ false
-        )
-
-        t.setDaemon(true)
-        t.start()
+        Thread
+          .ofPlatform()
+          .name("IOPoller-0")
+          .daemon()
+          .inheritInheritableThreadLocals(false)
+          .start(() => pollLoop(q, batch))
         queue = q
         q
       } catch {
@@ -482,7 +479,7 @@ private[scalanative] class QueuePoller(openQueue: () => EventQueue)
         // A raw caller may not have seen EAGAIN: re-arm, which reports the
         // readiness the fd has now as a fresh edge.
         val want = e.edges | events
-        arm(fd, e, want, EdgeTriggered)
+        arm(fd, e, want, Mode.EdgeTriggered)
         e.edges = want
       } else if (owned && q.supportsEdgeTriggered &&
           (!e.persistent || (e.edges & events) != events)) {
@@ -491,7 +488,7 @@ private[scalanative] class QueuePoller(openQueue: () => EventQueue)
         // one-shot (and keeps any raw waiter's interest).
         val want = events | (if (e.persistent) e.edges else e.interest)
         try {
-          arm(fd, e, want, EdgeTriggered)
+          arm(fd, e, want, Mode.EdgeTriggered)
           e.edges = want
           e.persistent = true
         } catch { case _: IOException if !q.isClosed && !e.persistent => () }
@@ -504,7 +501,7 @@ private[scalanative] class QueuePoller(openQueue: () => EventQueue)
         r
       } else {
         e.add(waiter, events)
-        arm(fd, e, e.interest, OneShot)
+        arm(fd, e, e.interest, Mode.OneShot)
         Enqueued
       }
     } catch {
@@ -547,7 +544,7 @@ private[scalanative] class QueuePoller(openQueue: () => EventQueue)
   /** Registers or re-arms `e` under a new arm number, which `dispatch` accepts
    *  only once the kernel took the change. Under `lock`.
    */
-  private def arm(fd: Int, e: Entry, interest: Interest, mode: Int): Unit = {
+  private def arm(fd: Int, e: Entry, interest: Interest, mode: Mode): Unit = {
     nextArm += 1
     val next = nextArm
     val token = (next.toLong << 32) | (fd.toLong & 0xffffffffL)
@@ -565,7 +562,7 @@ private[scalanative] class QueuePoller(openQueue: () => EventQueue)
    */
   private def rearm(fd: Int, e: Entry): Boolean =
     try {
-      arm(fd, e, e.interest, OneShot)
+      arm(fd, e, e.interest, Mode.OneShot)
       true
     } catch { case _: IOException | _: IllegalStateException => false }
 
@@ -708,7 +705,7 @@ private[scalanative] class QueuePoller(openQueue: () => EventQueue)
    */
   private def edgeEvent(
       e: Entry,
-      flags: Int,
+      flags: Readiness,
       woken: Array[Waiter],
       count: Int
   ): Int = {
@@ -735,7 +732,7 @@ private[scalanative] class QueuePoller(openQueue: () => EventQueue)
    */
   private def resolveEvent(
       token: Long,
-      flags: Int,
+      flags: Readiness,
       woken: Array[Waiter],
       count: Int
   ): Int = {

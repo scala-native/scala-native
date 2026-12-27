@@ -47,16 +47,12 @@ object WinOverlapped {
       // Allocated here: a failure closes the port and a later use retries.
       val buffer = new ScratchBuffer()
       buffer.ensure(MaxCompletions, WinIocp.entrySize)
-      val t = new Thread(
-        null,
-        () => completionLoop(handle, buffer),
-        "IOCompletion-0",
-        0L,
-        /* inheritThreadLocals = */ false
-      )
-
-      t.setDaemon(true)
-      t.start()
+      Thread
+        .ofPlatform()
+        .name("IOCompletion-0")
+        .daemon()
+        .inheritInheritableThreadLocals(false)
+        .start(() => completionLoop(handle, buffer))
       handle
     } catch {
       case ex: Throwable =>

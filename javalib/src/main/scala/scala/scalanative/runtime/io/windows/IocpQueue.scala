@@ -43,7 +43,7 @@ private[io] class IocpQueue extends EventQueue {
 
   private val afd: Long = {
     val p = stackalloc[Long]()
-    val err = WinIocp.openAfd(port, AfdKey, p)
+    val err = WinIocp.openAfd(port, CompletionKey.Afd, p)
     if (err != 0) {
       WinIocp.closeHandle(port)
       throw winException("open \\Device\\Afd", err)
@@ -143,11 +143,11 @@ private[io] class IocpQueue extends EventQueue {
     var i = 0
     while (i < !count) {
       val key = WinIocp.entryKey(entries, i)
-      if (key == WakeKey) wakeConsumed()
-      else if (key == AfdKey) {
+      if (key == CompletionKey.Wake) wakeConsumed()
+      else if (key == CompletionKey.Afd) {
         val op = WinIocp.entryOverlapped(entries, i)
         if (completed(events, written, op)) written += 1
-      } else if (key == WaitKey) {
+      } else if (key == CompletionKey.Wait) {
         val context = WinIocp.entryOverlapped(entries, i).toLong
         if (signaled(events, written, context)) written += 1
       }
@@ -157,7 +157,7 @@ private[io] class IocpQueue extends EventQueue {
   }
 
   protected def signalKernel(): Unit = {
-    WinIocp.post(port, WakeKey)
+    WinIocp.post(port, CompletionKey.Wake)
     WinIocp.setEvent(ready)
   }
 
@@ -194,7 +194,7 @@ private[io] class IocpQueue extends EventQueue {
       else {
         var i = 0
         while (i < !count) {
-          if (WinIocp.entryKey(entries, i) == AfdKey) {
+          if (WinIocp.entryKey(entries, i) == CompletionKey.Afd) {
             WinIocp.freeOp(WinIocp.entryOverlapped(entries, i))
             inFlight -= 1
           }
@@ -255,7 +255,7 @@ private[io] class IocpQueue extends EventQueue {
         if (flags == 0) !repoll(fd, state) && fail(events, idx, fd, state)
         else {
           val emitted = emit(events, idx, fd, generation, flags)
-          if (!state.isLevelTriggered || result.hasAny(AFD_POLL_LOCAL_CLOSE))
+          if (!state.isLevelTriggered || result.hasAny(AfdEvents.LocalClose))
             table(fd) = state.disarmed
           else deferRepoll(fd)
           emitted
@@ -297,7 +297,7 @@ private[io] class IocpQueue extends EventQueue {
       packet,
       port,
       fd.toLong,
-      WaitKey,
+      CompletionKey.Wait,
       context
     )
 
@@ -330,7 +330,7 @@ private[io] class IocpQueue extends EventQueue {
         val state = table.state(fd)
         state.isRegistered && state.inKernel &&
           state.generation == generation && {
-            val emitted = emit(events, idx, fd, generation, Readable)
+            val emitted = emit(events, idx, fd, generation, Readiness.Readable)
             if (state.isLevelTriggered) deferRepoll(fd)
             else table(fd) = state.disarmed
             emitted
@@ -388,7 +388,7 @@ private[io] class IocpQueue extends EventQueue {
       fd: Int,
       state: HandleState
   ): Boolean = {
-    val emitted = emit(events, idx, fd, state.generation, Error)
+    val emitted = emit(events, idx, fd, state.generation, Readiness.Error)
     handles(fd) = state.disarmed
     emitted
   }
@@ -426,9 +426,20 @@ private[io] object IocpQueue {
     ): CInt = extern
   }
 
-  private final val AfdKey = 1L
-  private final val WakeKey = 2L
-  private final val WaitKey = 3L
+  /** Says what a completion packet on the port is. */
+  private type CompletionKey = Long
+  private object CompletionKey {
+
+    /** An AFD poll request finished. */
+    final val Afd = 1L
+
+    /** Posted by `wakeup`. */
+    final val Wake = 2L
+
+    /** A waitable object was signalled. */
+    final val Wait = 3L
+  }
+
   private final val Waitable = -1L
   private final val DrainNanos = 1000000000L
 
@@ -455,32 +466,33 @@ private[io] object IocpQueue {
   private[scalanative] def removeWaitable(handle: Long): Unit =
     waitables.remove(handle.toInt)
 
-  // AFD poll events.
-  private final val AFD_POLL_RECEIVE = 0x0001
-  private final val AFD_POLL_SEND = 0x0004
-  private final val AFD_POLL_DISCONNECT = 0x0008
-  private final val AFD_POLL_ABORT = 0x0010
-  private final val AFD_POLL_LOCAL_CLOSE = 0x0020
-  private final val AFD_POLL_ACCEPT = 0x0080
-  private final val AFD_POLL_CONNECT_FAIL = 0x0100
+  /** What an AFD poll request waits for and reports: a set of these bits. */
+  type AfdEvents = Int
+  object AfdEvents {
+    final val Receive = 0x0001
+    final val Send = 0x0004
+    final val Disconnect = 0x0008
+    final val Abort = 0x0010
+    final val LocalClose = 0x0020
+    final val Accept = 0x0080
+    final val ConnectFail = 0x0100
 
-  private final val ReadEvents =
-    AFD_POLL_RECEIVE | AFD_POLL_ACCEPT | AFD_POLL_DISCONNECT
+    final val AnyRead = Receive | Accept | Disconnect
 
-  /** Polled for whatever the interest is. */
-  private final val ErrorEvents =
-    AFD_POLL_ABORT | AFD_POLL_LOCAL_CLOSE | AFD_POLL_CONNECT_FAIL
+    /** Polled for whatever the interest is. */
+    final val AnyError = Abort | LocalClose | ConnectFail
+  }
 
-  def afdEvents(interest: Interest): Int =
-    ErrorEvents |
-      flagIf(interest.hasAny(Interest.Read), ReadEvents) |
-      flagIf(interest.hasAny(Interest.Write), AFD_POLL_SEND)
+  def afdEvents(interest: Interest): AfdEvents =
+    AfdEvents.AnyError |
+      flagIf(interest.hasAny(Interest.Read), AfdEvents.AnyRead) |
+      flagIf(interest.hasAny(Interest.Write), AfdEvents.Send)
 
-  def eventFlags(afd: Int): Int =
-    flagIf(afd.hasAny(ReadEvents), Readable) |
-      flagIf(afd.hasAny(AFD_POLL_SEND), Writable) |
-      flagIf(afd.hasAny(ErrorEvents), Error) |
-      flagIf(afd.hasAny(AFD_POLL_ABORT), HangUp)
+  def eventFlags(afd: AfdEvents): Readiness =
+    flagIf(afd.hasAny(AfdEvents.AnyRead), Readiness.Readable) |
+      flagIf(afd.hasAny(AfdEvents.Send), Readiness.Writable) |
+      flagIf(afd.hasAny(AfdEvents.AnyError), Readiness.Error) |
+      flagIf(afd.hasAny(AfdEvents.Abort), Readiness.HangUp)
 
   def winException(what: String, err: Int): IOException =
     new IOException(
