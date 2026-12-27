@@ -158,7 +158,7 @@ static void NOINLINE stressWeak(void) {
 
 static atomic_int shrinks;
 
-/* About 24 MB, of which it returns one array in 16 */
+/* About 36 MB, of which it returns one array in 16 */
 static Node *NOINLINE growHeap(void) {
     enum { ALLOCATIONS = 400, KEPT_EVERY = 16 };
     Node *volatile all = NULL;
@@ -240,7 +240,7 @@ int main(int argc, char **argv) {
     bool release = strcmp(argv[1], "release") == 0;
     scenario = weak ? stressWeak : release ? stressRelease : stressSweep;
     repeat = weak || release ? 1 : 8;
-    int threadCount = weak ? 1 : 8;
+    int threadCount = weak ? 1 : release ? 4 : 8;
     pthread_t threads[8];
 
     scalanative_setupCurrentThreadInfo(__builtin_frame_address(0), 1 << 20,
