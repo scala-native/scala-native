@@ -830,6 +830,58 @@ private[scalanative] object Lower {
           genArrayloadOp(buf, n, op)
         case op: nir.Op.Arraystore =>
           genArraystoreOp(buf, n, op)
+        case op: nir.Op.AtomicLoad =>
+          val ptr = genVal(buf, op.ptr)
+          val ty = atomicType(op.ty)
+          fromAtomic(buf, n, op.ty) { r =>
+            genAtomic(buf, r, ty, op.order, LoadOrder)(o => nir.Op.AtomicLoad(ty, ptr, o))
+          }
+        case op: nir.Op.AtomicStore =>
+          val ptr = genVal(buf, op.ptr)
+          val value = toAtomic(buf, op.value)
+          val ty = atomicType(op.ty)
+          genAtomic(buf, n, op.resty, op.order, StoreOrder)(o => nir.Op.AtomicStore(ty, ptr, value, o))
+        case op: nir.Op.AtomicUpdate =>
+          val ptr = genVal(buf, op.ptr)
+          val value = toAtomic(buf, op.value)
+          val ty = atomicType(op.ty)
+          fromAtomic(buf, n, op.ty) { r =>
+            genAtomic(buf, r, ty, op.order, AnyOrder)(o => op.copy(ty = ty, ptr = ptr, value = value, order = o))
+          }
+        case op: nir.Op.CmpXchg =>
+          val ty = atomicType(op.ty)
+          val cmpxchg = op.copy(
+            ty = ty,
+            ptr = genVal(buf, op.ptr),
+            expected = toAtomic(buf, op.expected),
+            desired = toAtomic(buf, op.desired)
+          )
+          val resty = cmpxchg.resty
+          def gen(r: nir.Local) =
+            genOrdered(buf, r, resty, op.success, AnyOrder) { (r, success) =>
+              genAtomic(buf, r, resty, op.failure, FailureOrder) { failure =>
+                cmpxchg.copy(success = success, failure = failure)
+              }
+            }
+          if (op.ty != nir.Type.Bool) gen(n)
+          else {
+            // The previous value as a bool
+            val r = fresh()
+            gen(r)
+            val result = nir.Val.Local(r, resty)
+            val old = buf.let(nir.Op.Extract(result, Seq(0)), nir.Next.None)
+            val stored = buf.let(nir.Op.Extract(result, Seq(1)), nir.Next.None)
+            val oldBool = fresh()
+            genConvOp(buf, oldBool, nir.Op.Conv(nir.Conv.Trunc, nir.Type.Bool, old))
+            val boolty = op.resty
+            val withOld = buf.let(
+              nir.Op.Insert(nir.Val.Zero(boolty), nir.Val.Local(oldBool, nir.Type.Bool), Seq(0)),
+              nir.Next.None
+            )
+            buf.let(n, nir.Op.Insert(withOld, stored, Seq(1)), nir.Next.None)
+          }
+        case op: nir.Op.AtomicFence =>
+          genAtomic(buf, n, op.resty, op.order, AnyOrder)(o => op.copy(order = o))
         case op: nir.Op.Arraylength =>
           genArraylengthOp(buf, n, op)
         case op: nir.Op.Stackalloc =>
@@ -841,6 +893,112 @@ private[scalanative] object Lower {
           buf.let(n, op, unwind)
       }
     }
+
+    import nir.MemoryOrder.{Value => Order}
+
+    // The order an atomic takes for each order: consume is acquire, any
+    // order not valid for it is seq_cst
+    private val LoadOrder: Int => Int = {
+      case Order.Relaxed                 => Order.Relaxed
+      case Order.Consume | Order.Acquire => Order.Acquire
+      case _                             => Order.SeqCst
+    }
+    private val StoreOrder: Int => Int = {
+      case Order.Relaxed => Order.Relaxed
+      case Order.Release => Order.Release
+      case _             => Order.SeqCst
+    }
+    private val AnyOrder: Int => Int = {
+      case Order.Consume                                                      => Order.Acquire
+      case o @ (Order.Relaxed | Order.Acquire | Order.Release | Order.AcqRel) => o
+      case _                                                                  => Order.SeqCst
+    }
+    // The failure order of a cmpxchg, which cannot release
+    private val FailureOrder: Int => Int = {
+      case Order.Relaxed | Order.Release                => Order.Relaxed
+      case Order.Consume | Order.Acquire | Order.AcqRel => Order.Acquire
+      case _                                            => Order.SeqCst
+    }
+
+    // LLVM has no atomic i1: a bool is a byte
+    private def atomicType(ty: nir.Type): nir.Type =
+      if (ty == nir.Type.Bool) nir.Type.Byte else ty
+
+    private def toAtomic(buf: nir.InstructionBuilder, value: nir.Val)(implicit
+        pos: nir.SourcePosition,
+        scope: nir.ScopeId
+    ): nir.Val = {
+      val v = genVal(buf, value)
+      if (v.ty != nir.Type.Bool) v
+      else {
+        val byte = fresh()
+        genConvOp(buf, byte, nir.Op.Conv(nir.Conv.Zext, nir.Type.Byte, v))
+        nir.Val.Local(byte, nir.Type.Byte)
+      }
+    }
+
+    private def fromAtomic(buf: nir.InstructionBuilder, n: nir.Local, ty: nir.Type)(
+        gen: nir.Local => Unit
+    )(implicit pos: nir.SourcePosition, scope: nir.ScopeId): Unit =
+      if (ty != nir.Type.Bool) gen(n)
+      else {
+        val byte = fresh()
+        gen(byte)
+        genConvOp(buf, n, nir.Op.Conv(nir.Conv.Trunc, nir.Type.Bool, nir.Val.Local(byte, nir.Type.Byte)))
+      }
+
+    private def constantOrder(order: nir.Val): Option[Int] = order match {
+      case nir.Val.Int(order) => Some(order)
+      case _                  => None
+    }
+
+    /** An atomic of a memory order, a switch on it when it is not constant. */
+    private def genAtomic(
+        buf: nir.InstructionBuilder,
+        n: nir.Local,
+        resty: nir.Type,
+        order: nir.Val,
+        valid: Int => Int
+    )(op: nir.Val.Int => nir.Op)(implicit pos: nir.SourcePosition, scope: nir.ScopeId): Unit =
+      genOrdered(buf, n, resty, order, valid) { (n, order) =>
+        op(order) match {
+          // A relaxed fence is none
+          case nir.Op.AtomicFence(nir.Val.Int(Order.Relaxed), _) => ()
+          case op                                                => buf.let(n, op, nir.Next.None)
+        }
+      }
+
+    /** Generates the result `n` for the order, or for each one it may be. */
+    private def genOrdered(
+        buf: nir.InstructionBuilder,
+        n: nir.Local,
+        resty: nir.Type,
+        order: nir.Val,
+        valid: Int => Int
+    )(gen: (nir.Local, nir.Val.Int) => Unit)(implicit pos: nir.SourcePosition, scope: nir.ScopeId): Unit =
+      constantOrder(order) match {
+        case Some(order) =>
+          gen(n, nir.Val.Int(valid(order)))
+        case None =>
+          val orders = (Order.Relaxed to Order.SeqCst).map(valid).distinct
+          val labels = orders.map(_ -> fresh()).toMap
+          val merge = fresh()
+          val cases = (Order.Relaxed until Order.SeqCst).collect {
+            case o if valid(o) != valid(Order.SeqCst) =>
+              nir.Next.Case(nir.Val.Int(o), nir.Next(labels(valid(o))))
+          }
+          buf.switch(genVal(buf, order), nir.Next(labels(valid(Order.SeqCst))), cases)
+          val isUnit = resty == nir.Type.Unit
+          orders.foreach { o =>
+            buf.label(labels(o))
+            val r = fresh()
+            gen(r, nir.Val.Int(o))
+            if (isUnit) buf.jump(nir.Next(merge))
+            else buf.jump(nir.Next.Label(merge, Seq(nir.Val.Local(r, resty))))
+          }
+          if (isUnit) buf.label(merge)
+          else buf.label(merge, Seq(nir.Val.Local(n, resty)))
+      }
 
     def genGuardNotNull(
         buf: nir.InstructionBuilder,

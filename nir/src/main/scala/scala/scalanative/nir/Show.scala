@@ -23,6 +23,9 @@ object Show {
   def apply(v: Bin): String = { val b = newBuilder; b.onBin(v); b.toString }
   def apply(v: Comp): String = { val b = newBuilder; b.onComp(v); b.toString }
   def apply(v: Conv): String = { val b = newBuilder; b.onConv(v); b.toString }
+  def apply(v: AtomicUpdate): String = {
+    val b = newBuilder; b.onAtomicUpdate(v); b.toString
+  }
   def apply(v: Defn): String = { val b = newBuilder; b.onDefn(v); b.toString }
   def apply(v: Global): String = {
     val b = newBuilder; b.onGlobal(v); b.toString
@@ -314,6 +317,49 @@ object Show {
       case Op.Fence(memoryOrder) =>
         str("fence ")
         onMemoryOrder(memoryOrder)
+      case Op.AtomicLoad(ty, ptr, order) =>
+        str("atomicload[")
+        onType(ty)
+        str("] ")
+        onVal(ptr)
+        str(" order ")
+        onVal(order)
+      case Op.AtomicStore(ty, ptr, value, order) =>
+        str("atomicstore[")
+        onType(ty)
+        str("] ")
+        onVal(ptr)
+        str(", ")
+        onVal(value)
+        str(" order ")
+        onVal(order)
+      case Op.AtomicUpdate(update, ty, ptr, value, order) =>
+        str("atomicupdate ")
+        onAtomicUpdate(update)
+        str("[")
+        onType(ty)
+        str("] ")
+        onVal(ptr)
+        str(", ")
+        onVal(value)
+        str(" order ")
+        onVal(order)
+      case Op.CmpXchg(ty, ptr, expected, desired, weak, success, failure) =>
+        str(if (weak) "cmpxchg weak[" else "cmpxchg[")
+        onType(ty)
+        str("] ")
+        onVal(ptr)
+        str(", ")
+        onVal(expected)
+        str(", ")
+        onVal(desired)
+        str(" order ")
+        onVal(success)
+        str(", ")
+        onVal(failure)
+      case Op.AtomicFence(order, singleThread) =>
+        str(if (singleThread) "signalfence order " else "atomicfence order ")
+        onVal(order)
 
       case Op.Classalloc(name, zone) =>
         str("classalloc ")
@@ -514,6 +560,15 @@ object Show {
       case MemoryAccess.ArrayElement => str("arrayelem")
       case MemoryAccess.ArrayLength  => str("arraylength")
     }
+
+    def onAtomicUpdate(v: AtomicUpdate): Unit = str(v match {
+      case AtomicUpdate.Exchange => "exchange"
+      case AtomicUpdate.Add      => "add"
+      case AtomicUpdate.Sub      => "sub"
+      case AtomicUpdate.And      => "and"
+      case AtomicUpdate.Or       => "or"
+      case AtomicUpdate.Xor      => "xor"
+    })
 
     def onMemoryOrder(v: MemoryOrder): Unit = v match {
       case MemoryOrder.Unordered => str("unordered")

@@ -72,7 +72,22 @@ private[interflow] trait NoOpt { self: Interflow =>
       noOptVal(rv)
     case nir.Op.Conv(conv, _, v) =>
       noOptVal(v)
-    case nir.Op.Fence(_) => ()
+    case nir.Op.Fence(_)                  => ()
+    case nir.Op.AtomicLoad(_, ptr, order) =>
+      noOptVal(ptr)
+      noOptVal(order)
+    case nir.Op.AtomicStore(_, ptr, value, order) =>
+      noOptVal(ptr)
+      noOptVal(value)
+      noOptVal(order)
+    case nir.Op.AtomicUpdate(_, _, ptr, value, order) =>
+      noOptVal(ptr)
+      noOptVal(value)
+      noOptVal(order)
+    case nir.Op.CmpXchg(_, ptr, expected, desired, _, success, failure) =>
+      Seq(ptr, expected, desired, success, failure).foreach(noOptVal)
+    case nir.Op.AtomicFence(order, _) =>
+      noOptVal(order)
 
     case nir.Op.Classalloc(n, zone) =>
       noOptGlobal(n)
