@@ -76,6 +76,26 @@ class MultiShotContinuationsTest extends ContinuationsApiTest:
       assertTrue(s"$result", result.isInstanceOf[StackOverflowError])
       assertEquals(depth + 2, onThread(large)(resume(2)))
 
+  private var nested: Int => Int = null
+
+  @noinline @nooptimize
+  private def resumeNested(depth: Int)(using BoundaryLabel[Int]): Int =
+    if depth == 0 then
+      val value = suspend[Int, Int] { k => nested = k; -1 }
+      if value == 1 then nested(2) + value else value
+    else resumeNested(depth - 1) + 1
+
+  // Too large for the stack of the thread, both resumes run on the heap
+  @Test def nestedResumesOnTheHeapDoNotShareFrames(): Unit =
+    if !isWindows && isMultiShotContinuationsSupported &&
+        isMultithreadingEnabled
+    then
+      val depth = 20000
+      assertEquals(-1, boundary[Int](resumeNested(depth)))
+      // Above the smallest stack pthreads accept
+      val result = onThread(256L * 1024)(nested(1))
+      assertEquals((2 + depth) + 1 + depth, result)
+
   @Test def cannotCaptureAcrossOneShotBoundary(): Unit =
     if isMultiShotContinuationsSupported then
       val result = boundary[Int] { label ?=>
