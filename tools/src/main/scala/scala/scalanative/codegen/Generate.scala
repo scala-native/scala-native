@@ -379,7 +379,7 @@ private[codegen] object Generate {
              *  else __scalanative_loadModule(slot, rtti, size, ctor)
              *
              *  Underlying C function implements the main logic of module initialization and synchronization.
-             *  Its fast path (`__scalanative_loadModule` in module_load.c) is duplicated here: without LTO
+             *  Its fast path (`__scalanative_loadModule` in module_load.c) is duplicated here:
              *  the C function is never inlined, so every module access would pay an out-of-line call.
              *  The tag bit rejects an in-progress InitializationContext, the rtti check rejects
              *  anything else that is not the initialized instance, exactly like the C fast path.
