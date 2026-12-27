@@ -23,19 +23,19 @@ private[codegen] abstract class OsCompat(
   ): Unit
 
   /** See [[CleanupLandingPads]]. */
-  def supportsCleanupLandingPads: Boolean = false
+  def supportsCleanupLandingPads: Boolean
 
   /** A landing pad that binds the unwind header next to the exception. */
   def genCleanupLandingPad(
       unwind: nir.Next.Unwind,
       pos: nir.SourcePosition,
       scopeId: nir.ScopeId
-  ): Unit = util.unsupported("cleanup landing pads")
+  ): Unit
 
   /** `void(ptr exc, ptr header)`: resumes the raise if still owned, else
    *  throws.
    */
-  def cleanupRethrow: ir.GlobalId = util.unsupported("cleanup landing pads")
+  def cleanupRethrow: ir.GlobalId
 
   def genBlockAlloca(block: nir.ControlFlow.Block): Unit
 

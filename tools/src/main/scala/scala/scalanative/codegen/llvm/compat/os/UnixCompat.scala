@@ -18,7 +18,7 @@ private[codegen] class UnixCompat(codegen: AbstractCodeGen)
       !codegen.meta.buildConfig.targetsApple
   }
 
-  override def supportsCleanupLandingPads: Boolean =
+  def supportsCleanupLandingPads: Boolean =
     !usingCppExceptions && !usingArmEHABI
 
   private var personalityFn: ir.GlobalId = _
@@ -29,7 +29,7 @@ private[codegen] class UnixCompat(codegen: AbstractCodeGen)
       scalanativeRethrow: ir.GlobalId = _
 
   def personality: ir.Value = ir.Value.global(personalityFn)
-  override def cleanupRethrow: ir.GlobalId = scalanativeRethrow
+  def cleanupRethrow: ir.GlobalId = scalanativeRethrow
 
   def genPrelude(): Unit = {
     val ptr = types.ptr
@@ -88,7 +88,7 @@ private[codegen] class UnixCompat(codegen: AbstractCodeGen)
         Nil
       )(pos, scopeId)
 
-  override def genCleanupLandingPad(
+  def genCleanupLandingPad(
       unwind: nir.Next.Unwind,
       pos: nir.SourcePosition,
       scopeId: nir.ScopeId
