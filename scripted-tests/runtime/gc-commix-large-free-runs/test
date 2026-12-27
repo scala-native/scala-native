@@ -1,0 +1,9 @@
+# =============================================================================
+# GC Commix Large Free Runs Test
+# =============================================================================
+# Fills the heap to its limit with arrays and drops 6 of every 7, then fills
+# the gaps with larger arrays. Commix split a gap into powers of two, so an
+# array that needs more than the largest of them threw OutOfMemoryError.
+
+> set nativeConfig ~= { _.withGC(scala.scalanative.build.GC.commix) }
+> runLargeArrays
