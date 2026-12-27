@@ -6,6 +6,7 @@ import java.nio.ByteBuffer
 import java.nio.channels.spi.SelectorProvider
 import java.util.concurrent.locks.ReentrantLock
 
+import scala.scalanative.nio.SelectorWait
 import scala.scalanative.nio.net.{Net, NetFd, NetOptions}
 import scala.scalanative.posix.sys.socket.{SHUT_RD, SHUT_WR}
 import scala.scalanative.runtime.io.EventQueue
@@ -293,8 +294,8 @@ private[channels] final class SocketChannelImpl private (
     if (state == State.Unconnected) 0
     else {
       import SelectionKey._
-      (if ((ops & OP_READ) != 0) EventQueue.Read else 0) |
-        (if ((ops & (OP_WRITE | OP_CONNECT)) != 0) EventQueue.Write else 0)
+      (if ((ops & OP_READ) != 0) SelectorWait.ReadInterest else 0) |
+        (if ((ops & (OP_WRITE | OP_CONNECT)) != 0) SelectorWait.WriteInterest else 0)
     }
 
   /* While a connect is pending, write readiness, an error or a hangup

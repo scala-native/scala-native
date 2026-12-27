@@ -19,6 +19,10 @@ import scala.scalanative.runtime.io.{EventQueue, IOWait}
  */
 object SelectorWait {
 
+  /** The queue interest bits, for the channel classes in java.nio.channels. */
+  final val ReadInterest = IOPoller.Interest.Read
+  final val WriteInterest = IOPoller.Interest.Write
+
   /** Waits for events until `timeoutNanos` (-1: no limit) passes, the queue is
    *  woken up, `stop` holds or the thread is interrupted; returns the events
    *  written to `events`. The caller checks `stop` before calling.
@@ -58,7 +62,7 @@ object SelectorWait {
     else if (deadline != IOPoller.NoDeadline &&
         deadline - System.nanoTime() <= 0) 0
     else {
-      poller.park(handle.toLong, IOPoller.Read, deadline, cancel)
+      poller.park(handle.toLong, IOPoller.Interest.Read, deadline, cancel)
       park(queue, events, poller, handle, deadline, cancel)
     }
   }

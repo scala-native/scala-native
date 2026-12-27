@@ -4,6 +4,7 @@ import java.net.{InetSocketAddress, ServerSocket, SocketAddress, SocketOption}
 import java.nio.channels.spi.SelectorProvider
 import java.util.concurrent.locks.ReentrantLock
 
+import scala.scalanative.nio.SelectorWait
 import scala.scalanative.nio.net.{Net, NetFd, NetOptions}
 import scala.scalanative.runtime.io.EventQueue
 
@@ -83,7 +84,7 @@ private[channels] final class ServerSocketChannelImpl private (
   private[channels] def selectorFd: Int = nfd.fd
 
   private[channels] def eventInterest(ops: Int): Int =
-    if ((ops & SelectionKey.OP_ACCEPT) != 0) EventQueue.Read else 0
+    if ((ops & SelectionKey.OP_ACCEPT) != 0) SelectorWait.ReadInterest else 0
 
   private[channels] def readyOps(flags: Int): Int = {
     import EventQueue.{Error, HangUp, Readable}
