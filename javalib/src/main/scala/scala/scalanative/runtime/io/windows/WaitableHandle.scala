@@ -43,7 +43,7 @@ object WaitableHandle {
    */
   def await(handle: Long, callback: ReadyCallback): Boolean = {
     val wait = new Wait(handle, callback)
-    waits.put(handle, wait)
+    val previous = waits.put(handle, wait)
 
     var queued = false
     try
@@ -52,7 +52,12 @@ object WaitableHandle {
         IOPoller.Interest.Read,
         wait
       )
-    finally if (!queued) wait.end()
+    finally
+      if (!queued) {
+        wait.end()
+        // Rejected because `previous` is still pending: release must end that.
+        if (previous != null) waits.replace(handle, wait, previous)
+      }
     queued
   }
 

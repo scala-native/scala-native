@@ -652,6 +652,11 @@ abstract class EventQueueSuite {
     try {
       // Its only user.
       await()
+      assertThrows(
+        "second wait",
+        classOf[IllegalStateException],
+        WaitableHandle.await(h, () => fail("rejected wait called back"))
+      )
       WaitableHandle.release(h)
       assertEquals("released", 1, calls.getAndSet(0))
       assertNotWaitable()
