@@ -1155,23 +1155,26 @@ class IOPollerTest {
     val interrupter = new Thread(() => parker.interrupt())
     Seq(closer, interrupter).foreach(_.setDaemon(true))
 
-    inner.lock()
     try {
-      parker.start()
-      assertTrue(opening.await(Bound, TimeUnit.MILLISECONDS))
-      while (!inner.hasQueuedThread(parker)) Thread.onSpinWait()
-      closer.start()
-      assertTrue(closing.await(Bound, TimeUnit.MILLISECONDS))
-      interrupter.start()
-      Thread.sleep(50) // for the interrupt to arrive
-    } finally inner.unlock()
+      inner.lock()
+      try {
+        started(parker)
+        assertTrue(opening.await(Bound, TimeUnit.MILLISECONDS))
+        while (!inner.hasQueuedThread(parker)) Thread.onSpinWait()
+        closer.start()
+        assertTrue(closing.await(Bound, TimeUnit.MILLISECONDS))
+        interrupter.start()
+        Thread.sleep(50) // for the interrupt to arrive
+      } finally inner.unlock()
 
-    closer.join(Bound)
-    assertFalse("closer is stuck", closer.isAlive())
-    assertTrue("parker is stuck", closed.await(Bound, TimeUnit.MILLISECONDS))
-    poller.release(a)
-    poller.close()
-    release(a, b)
+      closer.join(Bound)
+      assertFalse("closer is stuck", closer.isAlive())
+      assertTrue("parker is stuck", closed.await(Bound, TimeUnit.MILLISECONDS))
+    } finally {
+      poller.release(a)
+      poller.close()
+      release(a, b)
+    }
   }
 
   /** An interrupt held back while the parking thread is under the poller's lock
@@ -1217,25 +1220,28 @@ class IOPollerTest {
         } catch { case e: java.lang.Throwable => outcome.complete(e) }
       )
 
-    inner.lock()
     try {
-      parker.start()
-      assertTrue(
-        "parker did not open a queue",
-        eventually(Bound)(inner.hasQueuedThread(parker))
-      )
-      parker.interrupt()
-    } finally inner.unlock()
+      inner.lock()
+      try {
+        started(parker)
+        assertTrue(
+          "parker did not open a queue",
+          eventually(Bound)(inner.hasQueuedThread(parker))
+        )
+        parker.interrupt()
+      } finally inner.unlock()
 
-    val ended = outcome.get(Bound, TimeUnit.MILLISECONDS)
-    assertTrue(s"$ended", ended.isInstanceOf[ClosedByInterruptException])
-    assertFalse("waiter left", poller.hasWaiter(a, Interest.Read))
-    assertEquals(
-      "close failed",
-      reported.get(Bound, TimeUnit.MILLISECONDS).getMessage()
-    )
-    poller.release(a)
-    poller.close()
-    release(a, b)
+      val ended = outcome.get(Bound, TimeUnit.MILLISECONDS)
+      assertTrue(s"$ended", ended.isInstanceOf[ClosedByInterruptException])
+      assertFalse("waiter left", poller.hasWaiter(a, Interest.Read))
+      assertEquals(
+        "close failed",
+        reported.get(Bound, TimeUnit.MILLISECONDS).getMessage()
+      )
+    } finally {
+      poller.release(a)
+      poller.close()
+      release(a, b)
+    }
   }
 }

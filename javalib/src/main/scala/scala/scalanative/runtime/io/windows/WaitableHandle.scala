@@ -2,6 +2,7 @@ package scala.scalanative.runtime.io
 package windows
 
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 import scala.scalanative.runtime.IOPoller
 
@@ -15,23 +16,20 @@ object WaitableHandle {
 
   private final class Wait(handle: Long, callback: ReadyCallback)
       extends ReadyCallback {
+    private val ended = new AtomicBoolean(false)
+
+    IocpQueue.addWaitable(handle)
 
     def ready(): Unit = {
       end()
       callback.ready()
     }
 
-    /** Stops treating `handle` as a waitable object, unless it was released:
-     *  its value may already belong to another object.
+    /** Undoes this wait's `addWaitable`, once: after [[release]] the value of
+     *  `handle` may already belong to another object.
      */
     def end(): Unit =
-      waits.computeIfPresent(
-        handle,
-        (_, last) => {
-          if (last eq this) IocpQueue.removeWaitable(handle)
-          last
-        }
-      )
+      if (ended.compareAndSet(false, true)) IocpQueue.removeWaitable(handle)
   }
 
   /** Runs `callback` (see [[ReadyCallback]]) once `handle` may be signaled;
@@ -41,13 +39,7 @@ object WaitableHandle {
    */
   def await(handle: Long, callback: ReadyCallback): Boolean = {
     val wait = new Wait(handle, callback)
-    waits.compute(
-      handle,
-      (_, _) => {
-        IocpQueue.addWaitable(handle)
-        wait
-      }
-    )
+    waits.put(handle, wait)
 
     var queued = false
     try
@@ -64,9 +56,11 @@ object WaitableHandle {
    *  Call it before closing the handle: Windows reuses handle values, e.g. for
    *  sockets.
    */
-  def release(handle: Long): Unit =
-    if (waits.remove(handle) != null) {
+  def release(handle: Long): Unit = {
+    val wait = waits.remove(handle)
+    if (wait != null) {
       BuiltinIOPoller.release(handle)
-      IocpQueue.removeWaitable(handle)
+      wait.end()
     }
+  }
 }

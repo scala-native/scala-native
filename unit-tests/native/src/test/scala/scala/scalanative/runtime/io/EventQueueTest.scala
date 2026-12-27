@@ -549,6 +549,7 @@ abstract class EventQueueSuite {
     if (LinktimeInfo.isWindows) failPollerRearm()
 
   private def failPollerRearm(): Unit = {
+    requireThreads()
     assumeTrue(backend == Backend.Iocp)
     @volatile var failing = false
     val poller = new QueuePoller(() =>
@@ -632,6 +633,7 @@ abstract class EventQueueSuite {
     if (LinktimeInfo.isWindows) awaitWaitableHandle()
 
   private def awaitWaitableHandle(): Unit = {
+    requireThreads()
     assumeTrue(backend == Backend.Iocp)
     import scala.scalanative.windows.HandleApi.CloseHandle
     import scala.scalanative.windows.SynchApi._
@@ -641,6 +643,7 @@ abstract class EventQueueSuite {
     val calls = new AtomicInteger()
     def await(): Unit =
       assertTrue(WaitableHandle.await(h, () => { calls.incrementAndGet(); () }))
+    IocpQueue.addWaitable(h) // as another user of the same object
     try {
       for (round <- 1 to 3) {
         await()
@@ -652,8 +655,12 @@ abstract class EventQueueSuite {
       await()
       WaitableHandle.release(h)
       assertEquals("released", 4, calls.get())
+      // The other user can still register it.
+      queue.register(h, Read, OneShot, 1L)
+      queue.unregister(h)
     } finally {
       WaitableHandle.release(h)
+      IocpQueue.removeWaitable(h)
       CloseHandle(ev)
     }
   }

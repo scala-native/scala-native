@@ -399,7 +399,7 @@ private[io] class IocpQueue extends EventQueue {
 
   // A waitable handle is checked first: the socket queries would all fail.
   private def baseOf(fd: Int): Long =
-    if (waitables.contains(fd)) Waitable
+    if (waitables.containsKey(fd)) Waitable
     else {
       val p = stackalloc[Long]()
       val err = WinIocp.socketBase(fd.toLong, p)
@@ -458,17 +458,21 @@ private[io] object IocpQueue {
     var associationGeneration = 0 // the arm it was made for
   }
 
-  private val waitables =
-    ConcurrentHashMap.newKeySet[Integer]
+  /** How many `addWaitable` calls are in effect for a handle. */
+  private val waitables = new ConcurrentHashMap[Integer, Integer]()
 
-  /** Lets waitable object `handle` be registered with any queue; undo it with
-   *  [[removeWaitable]] before closing the handle.
+  /** Lets waitable object `handle` be registered with any queue. Undo each call
+   *  with one [[removeWaitable]] before closing the handle.
    */
   private[scalanative] def addWaitable(handle: Long): Unit =
-    waitables.add(handle.toInt)
+    waitables.merge(handle.toInt, 1, (n, _) => n + 1)
 
+  /** Undoes one [[addWaitable]]; other users of `handle` keep theirs. */
   private[scalanative] def removeWaitable(handle: Long): Unit =
-    waitables.remove(handle.toInt)
+    waitables.computeIfPresent(
+      handle.toInt,
+      (_, n) => if (n > 1) n - 1 else null
+    )
 
   /** What an AFD poll request waits for and reports: a set of these bits. */
   type AfdEvents = Int
