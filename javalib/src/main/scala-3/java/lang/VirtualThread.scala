@@ -323,14 +323,16 @@ private[java] final class VirtualThread(
 
   /** Blocks for Object.wait() without consuming the LockSupport permit. For indefinite wait (nanos == 0) we do not park
    *  the carrier so many VTs can wait. For timed wait we schedule a delayed unblock, so the carrier is not pinned. Uses
-   *  Blocked/TimedBlocked states so unblock() is the single entry point for notify.
+   *  Blocked/TimedBlocked states, which `submitUnblocked` ends for the monitor, a timeout and an interrupt alike.
    */
   override protected def doParkCarrierForMonitorWait(
       nanos: scala.Long
   ): Unit = {
+    // Both may block and so use up the unpark that should end this wait: return for the monitor to look again.
+    if (clearForeignCarrierInterrupt() || signalDeferredWork()) return
     val previous = state
     // Pinned states let unpark and interrupt wake the carrier.
-    pinForCarrierPark(if (nanos == 0) State.Pinned else State.TimedPinned)
+    state = if (nanos == 0) State.Pinned else State.TimedPinned
     try
       if (!interruptedState) {
         if (nanos == 0) NativeThread.currentNativeThread.park()
@@ -355,7 +357,7 @@ private[java] final class VirtualThread(
           currentWaitResume = resume
           currentWaitResumeGeneration = generation
           if (nanos == 0) {
-            // Do not park the carrier; notify will call unblock(resume).
+            // Do not park the carrier; the monitor will call scheduleWithResume.
           } else {
             deferTimeout(nanos, TimeUnit.NANOSECONDS, generation) {
               // Timeout wakeup follows the same path as notify wakeup.
@@ -564,6 +566,17 @@ private[java] final class VirtualThread(
     }
     value
   }
+
+  /** Clears an interrupt of the carrier itself, e.g. by `shutdownNow` of its pool, as `mount` does: with it the carrier
+   *  cannot park. Returns whether the carrier was interrupted, for this thread or not.
+   */
+  private def clearForeignCarrierInterrupt(): scala.Boolean =
+    carrierThread.isInterrupted() && pinned {
+      interruptLock.synchronized {
+        if (!interruptedState) carrierThread.clearInterrupt()
+      }
+      true
+    }
 
   /** If invoked from another thread: sets interrupt flag, interrupts the carrier, wakes `Object.wait` if applicable,
    *  and `unpark`s. If invoked on self: sets flag, clears carrier interrupt wiring for parking, and posts a park
@@ -1120,10 +1133,10 @@ private[java] final class VirtualThread(
   }
 
   /** Before this thread stops running without unmounting: makes up for a wake-up its unpark skipped. */
-  private def signalDeferredWork(): Unit =
+  private def signalDeferredWork(): scala.Boolean =
     carrierThread match {
       case carrier: VirtualThreadCarrier => carrier.signalDeferredWork()
-      case _                             => ()
+      case _                             => false
     }
 
   /** Enters a state in which this thread parks on its carrier. */

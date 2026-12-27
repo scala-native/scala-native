@@ -657,6 +657,111 @@ class VirtualThreadMonitorLivenessTest {
     } finally scheduler.shutdown()
   }
 
+  /** A pinned thread keeps its carrier while it waits. Notified, it has to look
+   *  for the monitor on its own: the next owner might need that carrier.
+   */
+  @Test def notifiedPinnedThreadDoesNotWaitForItsCarrier(): Unit = {
+    AssumesHelper.assumeSupportsVirtualThreads()
+
+    val lock = new Object
+    val scheduler = new SingleCarrierScheduler
+    var notified = false // guarded by lock
+
+    try {
+      val waiter = scheduler.newThread { () =>
+        val scope = ManagedScopeTestHelper.enterManagedAutomatic()
+        try lock.synchronized { while (!notified) lock.wait() }
+        finally ManagedScopeTestHelper.leaveManaged(scope)
+      }
+      val entrant = scheduler.newThread(() => lock.synchronized {})
+      lock.synchronized {
+        inflate(lock)
+        entrant.start()
+        awaitState(entrant, Thread.State.BLOCKED)
+        scheduler.awaitUnmounted()
+        waiter.start()
+        awaitState(waiter, Thread.State.BLOCKED)
+      }
+      // Has the only carrier, so `entrant` cannot run although it is older
+      awaitState(waiter, Thread.State.WAITING)
+      lock.synchronized {
+        notified = true
+        lock.notify()
+      }
+      join(waiter)
+      join(entrant)
+    } finally scheduler.shutdown()
+  }
+
+  /** The permits of a pinned thread and of its carrier do not end its wait. */
+  @Test def unparkDoesNotEndWaitOfPinnedThread(): Unit = {
+    AssumesHelper.assumeSupportsVirtualThreads()
+
+    val lock = new Object
+    val scheduler = new SingleCarrierScheduler
+    val woken = new AtomicInteger(0)
+    val keptPermit = new AtomicBoolean(false)
+
+    try {
+      val waiter = scheduler.newThread { () =>
+        val scope = ManagedScopeTestHelper.enterManagedAutomatic()
+        try {
+          lock.synchronized { lock.wait() }
+          woken.incrementAndGet()
+          val start = System.nanoTime()
+          LockSupport.parkNanos(TimeUnit.SECONDS.toNanos(Timeout))
+          keptPermit.set(
+            System.nanoTime() - start < TimeUnit.SECONDS.toNanos(Timeout / 2)
+          )
+        } finally ManagedScopeTestHelper.leaveManaged(scope)
+      }
+      waiter.start()
+      awaitState(waiter, Thread.State.WAITING)
+      LockSupport.unpark(waiter)
+      scheduler.settle()
+      assertEquals(0, woken.get())
+      lock.synchronized { lock.notify() }
+      join(waiter)
+      assertTrue(keptPermit.get())
+    } finally scheduler.shutdown()
+  }
+
+  /** An interrupt of the carrier itself, e.g. by `shutdownNow` of its pool, is
+   *  none of the thread waiting on it and must not keep the carrier from
+   *  parking.
+   */
+  @Test def carrierInterruptDoesNotEndWaitOfPinnedThread(): Unit = {
+    AssumesHelper.assumeSupportsVirtualThreads()
+
+    val lock = new Object
+    val scheduler = new SingleCarrierScheduler
+    val carrier = new AtomicReference[Thread]
+    val woken = new AtomicInteger(0)
+
+    try {
+      val waiter = scheduler.newThread { () =>
+        val scope = ManagedScopeTestHelper.enterManagedAutomatic()
+        try {
+          carrier.set(NativeThread.currentNativeThread.thread)
+          lock.synchronized { lock.wait() }
+          woken.incrementAndGet()
+        } finally ManagedScopeTestHelper.leaveManaged(scope)
+      }
+      waiter.start()
+      awaitState(waiter, Thread.State.WAITING)
+      carrier.get().interrupt()
+      scheduler.settle()
+      assertEquals(0, woken.get())
+      assertFalse(
+        "carrier cannot park while interrupted",
+        carrier.get().isInterrupted()
+      )
+      lock.synchronized { lock.notify() }
+      join(waiter)
+      assertFalse(waiter.isInterrupted())
+    } finally scheduler.shutdown()
+  }
+
   /** `notifyAll` cancels the timers of the threads it moves. A scheduler which
    *  fails there must not keep it from the remaining threads.
    */

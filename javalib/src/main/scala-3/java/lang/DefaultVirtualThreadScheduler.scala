@@ -161,11 +161,16 @@ class VirtualThreadCarrier(scheduler: ForkJoinPool)
     CompensationMonitor.wakeup()
   }
 
-  /** Makes up for a skipped wake-up, unless this carrier took the task itself. Called on this carrier. */
-  private[lang] def signalDeferredWork(): Unit =
-    if (deferredSignal.get() != NoDeferredSignal) {
+  /** Makes up for a skipped wake-up, unless this carrier took the task itself. Called on this carrier.
+   *
+   *  @return
+   *    whether there was one; the signal may have blocked and so used up a pending unpark of this carrier
+   */
+  private[lang] def signalDeferredWork(): scala.Boolean =
+    deferredSignal.get() != NoDeferredSignal && {
       deferredSignal.set(NoDeferredSignal)
       if (getQueuedTaskCount() != 0) getPool().signalWork()
+      true
     }
 
   /** Monitor side of `signalDeferredWork`, for a wake-up skipped at or before `tick`; returns whether one is pending.
