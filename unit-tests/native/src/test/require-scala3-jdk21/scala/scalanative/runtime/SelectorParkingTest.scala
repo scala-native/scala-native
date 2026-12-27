@@ -18,6 +18,10 @@ import scala.scalanative.runtime.io.IOTestUtils.raiseFdLimit
 object SelectorParkingTest {
   @BeforeClass def checkRuntime(): Unit = {
     AssumesHelper.assumeSupportsVirtualThreads()
+    // poll(2) queues have no descriptor to park on: select pins the carrier.
+    val q = io.EventQueue.open()
+    try assumeTrue("queue without readiness handle", q.readinessHandle >= 0)
+    finally q.close()
   }
 
   final val Bound = 60000L // ms

@@ -159,6 +159,19 @@ class SelectionKeyTest {
       }
     }
 
+  @Test def configureBlockingWithOnlyCancelledKeys(): Unit =
+    withNonBlockingPair { (a, _) =>
+      withSelector { sel =>
+        a.register(sel, OP_READ).cancel()
+        // Still registered, but no valid key is left: blocking is allowed.
+        assertTrue(a.isRegistered())
+        a.configureBlocking(true)
+        assertTrue(a.isBlocking())
+        sel.selectNow()
+        assertFalse(a.isRegistered())
+      }
+    }
+
   @Test def cancelledKeyThrows(): Unit = withNonBlockingPair { (a, _) =>
     withSelector { sel =>
       val key = a.register(sel, OP_READ)

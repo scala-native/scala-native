@@ -29,11 +29,13 @@ abstract class AbstractSelector protected (selectorProvider: SelectorProvider)
       att: Object
   ): SelectionKey
 
-  protected final def deregister(key: AbstractSelectionKey): Unit =
+  protected final def deregister(key: AbstractSelectionKey): Unit = {
+    key.invalidate()
     key.channel() match {
       case ch: AbstractSelectableChannel => ch.removeKey(key)
       case _                             => ()
     }
+  }
 
   // Until end(), Thread.interrupt() wakes this selector up.
   protected final def begin(): Unit = beginInterruptible()

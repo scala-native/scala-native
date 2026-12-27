@@ -195,6 +195,7 @@ class SelectorSpiTest {
     sel.close()
     assertFalse(ch.isRegistered())
     assertNull(ch.keyFor(sel))
+    assertFalse("deregistration invalidates the key", key.isValid())
     // Whether a closed selector refuses registrations is up to its own
     // register method (the default selector's is tested elsewhere).
     assertNotNull(key)

@@ -237,17 +237,30 @@ private[channels] final class SelectorImpl(selProvider: SelectorProvider)
         val ops = k.currentInterest
         k.selectInterest = ops
         val wanted = k.chan.eventInterest(ops)
-        if (k.armed < 0) {
-          queue.register(
-            k.fd.toLong,
-            wanted,
-            EventQueue.LevelTriggered,
-            k.token
-          )
-          k.armed = wanted
-        } else if (wanted != k.armed) {
-          queue.modify(k.fd.toLong, wanted, EventQueue.LevelTriggered, k.token)
-          k.armed = wanted
+        try {
+          if (k.armed < 0) {
+            queue.register(
+              k.fd.toLong,
+              wanted,
+              EventQueue.LevelTriggered,
+              k.token
+            )
+            k.armed = wanted
+          } else if (wanted != k.armed) {
+            queue.modify(
+              k.fd.toLong,
+              wanted,
+              EventQueue.LevelTriggered,
+              k.token
+            )
+            k.armed = wanted
+          }
+        } catch {
+          case t: Throwable =>
+            // Kept for the next selection, which retries it.
+            k.updatePending = true
+            updates.addFirst(k)
+            throw t
         }
       }
       k = updates.poll()

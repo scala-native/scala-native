@@ -26,6 +26,13 @@ abstract class AbstractSelectableChannel protected (
 
   final def keyFor(sel: Selector): SelectionKey = withKeys(findKey(sel))
 
+  // Like the JDK: a key cancelled before the next selection does not count.
+  private def hasValidKey(): Boolean = withKeys {
+    var i = 0
+    while (i < keyCount && !keys(i).isValid()) i += 1
+    i < keyCount
+  }
+
   private def findKey(sel: Selector): SelectionKey = {
     var i = 0
     while (i < keyCount) {
@@ -114,7 +121,7 @@ abstract class AbstractSelectableChannel protected (
     regLock.synchronized {
       if (!isOpen()) throw new ClosedChannelException()
       if (blocking != block) {
-        if (block && isRegistered()) throw new IllegalBlockingModeException()
+        if (block && hasValidKey()) throw new IllegalBlockingModeException()
         implConfigureBlocking(block)
         blocking = block
       }
