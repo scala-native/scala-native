@@ -13,11 +13,7 @@ import java.util.concurrent.ThreadLocalRandom
 import java.util.function.{DoubleBinaryOperator, LongBinaryOperator}
 
 import scala.scalanative.annotation._
-import scala.scalanative.libc.stdatomic.{
-  AtomicInt, AtomicLongLong, memory_order
-}
-import scala.scalanative.runtime.{Intrinsics, fromRawPtr}
-import scala.scalanative.unsafe._
+import scala.scalanative.concurrent.atomic._
 
 @SuppressWarnings(Array("serial"))
 private[atomic] object Striped64 {
@@ -26,40 +22,27 @@ private[atomic] object Striped64 {
       @volatile private[atomic] var value: Long
   ) {
 
-    @alwaysinline def valueAtomic() = new AtomicLongLong(
-      fromRawPtr(Intrinsics.classFieldRawPtr(this, "value"))
-    )
-
     private[atomic] final def cas(cmp: Long, `val`: Long) =
-      valueAtomic().compareExchangeWeak(
+      value.atomic.weakCompareAndSet(
         cmp,
         `val`,
-        memory_order.memory_order_release
+        MemoryOrder.Release
       )
 
     private[atomic] final def reset(): Unit =
-      valueAtomic().store(0L, memory_order.memory_order_seq_cst)
+      value.atomic.store(0L, MemoryOrder.SeqCst)
 
     private[atomic] final def reset(identity: Long): Unit =
-      valueAtomic().store(identity, memory_order.memory_order_seq_cst)
+      value.atomic.store(identity, MemoryOrder.SeqCst)
 
     private[atomic] final def getAndSet(`val`: Long) =
-      valueAtomic().exchange(`val`).asInstanceOf[Long]
+      value.atomic.exchange(`val`).asInstanceOf[Long]
   }
 
   private[atomic] val NCPU: Int = Runtime.getRuntime().availableProcessors()
 
-  @alwaysinline private[atomic] def threadProbeAtomic() = new AtomicInt(
-    fromRawPtr(
-      Intrinsics.classFieldRawPtr(
-        Thread.currentThread(),
-        "threadLocalRandomProbe"
-      )
-    )
-  )
-
   private[atomic] def getProbe(): Int =
-    threadProbeAtomic().load()
+    Thread.currentThread().threadLocalRandomProbe.atomic.load()
 
   private[atomic] def advanceProbe(probe: Int) = {
     var _probe = probe
@@ -67,7 +50,7 @@ private[atomic] object Striped64 {
 
     _probe = _probe ^ (_probe >>> 17)
     _probe = _probe ^ (_probe << 5)
-    threadProbeAtomic().store(_probe)
+    Thread.currentThread().threadLocalRandomProbe.atomic.store(_probe)
     _probe
   }
 
@@ -90,26 +73,18 @@ private[atomic] abstract class Striped64 private[atomic] () extends Number {
 
   @transient @volatile private[atomic] var cellsBusy: Int = 0
 
-  @alwaysinline private def baseAtomic() = new AtomicLongLong(
-    fromRawPtr(Intrinsics.classFieldRawPtr(this, "base"))
-  )
-
-  @alwaysinline private def cellsBusyAtomic() = new AtomicInt(
-    fromRawPtr(Intrinsics.classFieldRawPtr(this, "cellsBusy"))
-  )
-
   private[atomic] final def casBase(cmp: Long, `val`: Long) =
-    baseAtomic().compareExchangeWeak(
+    base.atomic.weakCompareAndSet(
       cmp,
       `val`,
-      memory_order.memory_order_release
+      MemoryOrder.Release
     )
 
   private[atomic] final def getAndSetBase(`val`: Long) =
-    baseAtomic().exchange(`val`)
+    base.atomic.exchange(`val`)
 
   private[atomic] final def casCellsBusy() =
-    cellsBusyAtomic().compareExchangeWeak(0, 1)
+    cellsBusy.atomic.weakCompareAndSet(0, 1)
 
   private[atomic] final def longAccumulate(
       x: Long,

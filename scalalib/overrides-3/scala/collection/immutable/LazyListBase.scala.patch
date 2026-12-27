@@ -10,7 +10,7 @@
  /**
   * Base class for [[LazyList]] to split out code that uses concurrency utilities that are not available
   * on Scala.js. This way, Scala.js does not need to override all of LazyList.
-@@ -34,10 +37,28 @@
+@@ -34,10 +37,27 @@
    private[immutable] def setRawTail(value: AnyRef): Unit = _tail = value
  
    @noinline private[immutable] def makeTailUpdater: LazyListBase.TailUpdater =
@@ -21,20 +21,19 @@
  private[immutable] object LazyListBase {
 +  // ScalaNative specific implementaiton of atomic reference field updater
 +  import scala.scalanative.annotation.alwaysinline
-+  import scala.scalanative.libc.stdatomic.AtomicRef
-+  import scala.scalanative.libc.stdatomic.memory_order.memory_order_release
++  import scala.scalanative.concurrent.atomic._
 +  import scala.scalanative.unsafe.Ptr
 +
 +  private[immutable] class IntrinsicAtomicReferenceFieldUpdater[
 +      T <: AnyRef,
 +      V <: AnyRef
 +  ](@alwaysinline selector: T => Ptr[V]) extends AtomicReferenceFieldUpdater[T, V]() {
-+    @alwaysinline private def atomicRef(obj: T) = new AtomicRef(selector(obj))
-+    @alwaysinline def compareAndSet(obj: T, expect: V, update: V): Boolean = atomicRef(obj).compareExchangeStrong(expect, update)
-+    @alwaysinline def weakCompareAndSet(obj: T, expect: V, update: V): Boolean = atomicRef(obj).compareExchangeWeak(expect, update)
-+    @alwaysinline def set(obj: T, newValue: V): Unit = atomicRef(obj).store(newValue)
-+    @alwaysinline def lazySet(obj: T, newValue: V): Unit = atomicRef(obj).store(newValue, memory_order_release)
-+    @alwaysinline def get(obj: T): V = atomicRef(obj).load()
++    @alwaysinline private def pointer(obj: T): Ptr[AnyRef] = selector(obj).asInstanceOf[Ptr[AnyRef]]
++    @alwaysinline def compareAndSet(obj: T, expect: V, update: V): Boolean = (!pointer(obj)).atomic.compareAndSet(expect, update)
++    @alwaysinline def weakCompareAndSet(obj: T, expect: V, update: V): Boolean = (!pointer(obj)).atomic.weakCompareAndSet(expect, update)
++    @alwaysinline def set(obj: T, newValue: V): Unit = (!pointer(obj)).atomic.store(newValue)
++    @alwaysinline def lazySet(obj: T, newValue: V): Unit = (!pointer(obj)).atomic.store(newValue, MemoryOrder.Release)
++    @alwaysinline def get(obj: T): V = (!pointer(obj)).atomic.load().asInstanceOf[V]
 +  }
 +
    final class TailUpdater(u: AtomicReferenceFieldUpdater[LazyListBase[?], AnyRef]) {

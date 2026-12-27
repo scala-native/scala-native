@@ -2,9 +2,8 @@ package scala.scalanative.runtime
 package monitor
 
 import scala.scalanative.annotation.{alwaysinline, nospecialize}
+import scala.scalanative.concurrent.atomic._
 import scala.scalanative.runtime.Intrinsics._
-import scala.scalanative.runtime.ffi.stdatomic._
-import scala.scalanative.runtime.ffi.stdatomic.memory_order._
 
 import LockWord._
 
@@ -123,13 +122,16 @@ private[runtime] final class BasicMonitor(val lockWordRef: RawPtr)
     loadInt(lockWordRef) & StateMask
 
   @alwaysinline private def storeState(state: Int): Unit =
-    atomic_store_int(lockWordRef, state, memory_order_release)
+    atomicStore(lockWordRef, state, MemoryOrder.Release)
 
-  @alwaysinline private def casState(expected: Int, state: Int): Boolean = {
-    val expectedPtr = stackalloc[Int]()
-    storeInt(expectedPtr, expected)
-    atomic_compare_exchange_int(lockWordRef, expectedPtr, state)
-  }
+  @alwaysinline private def casState(expected: Int, state: Int): Boolean =
+    atomicCompareAndSet(
+      lockWordRef,
+      expected,
+      state,
+      MemoryOrder.SeqCst,
+      MemoryOrder.SeqCst
+    )
 
   @nospecialize @noinline private def enterSlowPath(
       obj: Object,

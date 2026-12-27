@@ -13,11 +13,7 @@ import java.util.{
   Spliterator, Spliterators, function
 }
 
-import scala.scalanative.libc.stdatomic.AtomicRef
-import scala.scalanative.libc.stdatomic.memory_order.{
-  memory_order_relaxed, memory_order_release
-}
-import scala.scalanative.runtime.{Intrinsics, fromRawPtr}
+import scala.scalanative.concurrent.atomic._
 
 @SerialVersionUID(-3223113410248163686L) class LinkedTransferQueue[E <: AnyRef]
     extends AbstractQueue[E]
@@ -323,17 +319,10 @@ import scala.scalanative.runtime.{Intrinsics, fromRawPtr}
   /** The number of apparent failures to unsplice cancelled nodes */
   @volatile private[concurrent] var needSweep: Boolean = _
 
-  private val tailAtomic = new AtomicRef[Node](
-    fromRawPtr(Intrinsics.classFieldRawPtr(this, "tail"))
-  )
-  private val headAtomic = new AtomicRef[Node](
-    fromRawPtr(Intrinsics.classFieldRawPtr(this, "head"))
-  )
-
   private def casTail(cmp: Node, `val`: Node) =
-    tailAtomic.compareExchangeStrong(cmp, `val`)
+    tail.atomic.compareAndSet(cmp, `val`)
   private def casHead(cmp: Node, `val`: Node) =
-    headAtomic.compareExchangeStrong(cmp, `val`)
+    head.atomic.compareAndSet(cmp, `val`)
 
   /** Tries to CAS pred.next (or head, if pred is null) from c to p. Caller must
    *  ensure that we're not unlinking the trailing node.
@@ -477,9 +466,9 @@ import scala.scalanative.runtime.{Intrinsics, fromRawPtr}
       item = s.item
     }
     if (stat == 1)
-      s.waiterAtomic.store(null, memory_order_relaxed)
+      s.waiter.atomic.store(null, MemoryOrder.Relaxed)
     if (!isData)
-      s.itemAtomic.store(s, memory_order_relaxed) // self-link to avoid garbage
+      s.item.atomic.store(s, MemoryOrder.Relaxed) // self-link to avoid garbage
     item.asInstanceOf[E]
   }
 
@@ -1423,23 +1412,13 @@ import scala.scalanative.runtime.{Intrinsics, fromRawPtr}
     @volatile var next: Node = null
     @volatile var waiter: Thread = _ // null when not waiting for a match
 
-    val nextAtomic = new AtomicRef[Node](
-      fromRawPtr(Intrinsics.classFieldRawPtr(this, "next"))
-    )
-    val itemAtomic = new AtomicRef[Object](
-      fromRawPtr(Intrinsics.classFieldRawPtr(this, "item"))
-    )
-    val waiterAtomic = new AtomicRef[Object](
-      fromRawPtr(Intrinsics.classFieldRawPtr(this, "waiter"))
-    )
-
     /** Constructs a data node holding item if item is non-null, else a request
      *  node. Uses relaxed write because item can only be seen after
      *  piggy-backing publication via CAS.
      */
     def this(item: Object) = {
       this(item != null)
-      itemAtomic.store(item, memory_order_relaxed)
+      this.item.atomic.store(item, MemoryOrder.Relaxed)
     }
 
     /** Constructs a (matched data) dummy node. */
@@ -1448,18 +1427,18 @@ import scala.scalanative.runtime.{Intrinsics, fromRawPtr}
     }
 
     def casNext(cmp: Node, `val`: Node) =
-      nextAtomic.compareExchangeStrong(cmp, `val`)
+      next.atomic.compareAndSet(cmp, `val`)
     def casItem(cmp: Object, `val`: Object) =
-      itemAtomic.compareExchangeStrong(cmp, `val`)
+      item.atomic.compareAndSet(cmp, `val`)
 
     /** Links node to itself to avoid garbage retention. Called only after
      *  CASing head field, so uses relaxed write.
      */
     def selfLink(): Unit =
-      nextAtomic.store(this, memory_order_release)
+      next.atomic.store(this, MemoryOrder.Release)
 
     def appendRelaxed(next: Node): Unit =
-      nextAtomic.store(next, memory_order_relaxed)
+      this.next.atomic.store(next, MemoryOrder.Relaxed)
 
     /** Returns true if this node has been matched, including the case of
      *  artificial matches due to cancellation.

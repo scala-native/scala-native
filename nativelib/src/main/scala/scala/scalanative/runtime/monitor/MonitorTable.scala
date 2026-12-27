@@ -2,10 +2,9 @@ package scala.scalanative.runtime
 package monitor
 
 import scala.scalanative.annotation.{alwaysinline, nospecialize}
+import scala.scalanative.concurrent.atomic._
 import scala.scalanative.meta.LinktimeInfo.isWeakReferenceSupported
 import scala.scalanative.runtime.Intrinsics._
-import scala.scalanative.runtime.ffi.stdatomic._
-import scala.scalanative.runtime.ffi.stdatomic.memory_order._
 
 /** Finds the ObjectMonitor of an object whose lock word says it has one.
  *
@@ -106,7 +105,7 @@ private[monitor] object MonitorTable {
           lock()
           if (buckets eq table) {
             rehashLocked(table, resized)
-            atomic_thread_fence(memory_order_seq_cst)
+            Fence.thread()
             buckets = resized
           }
           unlock()
@@ -117,15 +116,8 @@ private[monitor] object MonitorTable {
 
   @alwaysinline def lock(): Unit = if (!tryLock()) lockSlow()
 
-  @alwaysinline private def tryLock(): Boolean = {
-    val expected = stackalloc[Byte]()
-    storeByte(expected, 0)
-    atomic_compare_exchange_byte(
-      classFieldRawPtr(this, "lockState"),
-      expected,
-      1: Byte
-    )
-  }
+  @alwaysinline private def tryLock(): Boolean =
+    lockState.atomic.compareAndSet(0: Byte, 1: Byte)
 
   @noinline private def lockSlow(): Unit = {
     var spins = 0
@@ -152,7 +144,7 @@ private[monitor] object MonitorTable {
     monitor.tableNext = head(bucket)
     // Readers take no lock: the monitor has to be initialized before they
     // can reach it.
-    atomic_thread_fence(memory_order_seq_cst)
+    Fence.thread()
     storeObject(bucket, monitor)
     count = count - removed + 1
   }

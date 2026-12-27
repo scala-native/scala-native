@@ -11,9 +11,7 @@ import java.util._
 import java.util.concurrent.locks._
 
 import scala.scalanative.annotation.safePublish
-import scala.scalanative.libc.stdatomic.AtomicRef
-import scala.scalanative.libc.stdatomic.memory_order._
-import scala.scalanative.runtime.{Intrinsics, fromRawPtr}
+import scala.scalanative.concurrent.atomic._
 
 /** A {@linkplain BlockingQueue blocking queue} in which each insert operation
  *  must wait for a corresponding remove operation by another thread, and vice
@@ -81,26 +79,16 @@ object SynchronousQueue {
       @volatile var `match`: SNode = _ // the node matched to this
       @volatile var waiter: Thread = _ // to control park/unpark
 
-      val atomicMatch = new AtomicRef[SNode](
-        fromRawPtr(Intrinsics.classFieldRawPtr(this, "match"))
-      )
-      val atomicNext = new AtomicRef[SNode](
-        fromRawPtr(Intrinsics.classFieldRawPtr(this, "next"))
-      )
-      val atomicWaiter = new AtomicRef[Thread](
-        fromRawPtr(Intrinsics.classFieldRawPtr(this, "waiter"))
-      )
-
       private[concurrent] var mode = 0
       private[concurrent] def casNext(
           cmp: TransferStack.SNode,
           `val`: TransferStack.SNode
-      ): Boolean = (cmp eq next) && atomicNext.compareExchangeStrong(cmp, `val`)
+      ): Boolean = (cmp eq next) && next.atomic.compareAndSet(cmp, `val`)
 
       private[concurrent] def tryMatch(s: TransferStack.SNode): Boolean = {
         val m = `match`
         if (m == null)
-          if (atomicMatch.compareExchangeStrong(null: SNode, s)) {
+          if (`match`.atomic.compareAndSet(null: SNode, s)) {
             val w = waiter
             if (w != null) LockSupport.unpark(w)
             true
@@ -109,7 +97,7 @@ object SynchronousQueue {
       }
 
       private[concurrent] def tryCancel() =
-        atomicMatch.compareExchangeStrong(null: SNode, this)
+        `match`.atomic.compareAndSet(null: SNode, this)
 
       private[concurrent] def isCancelled() = `match` eq this
 
@@ -122,7 +110,7 @@ object SynchronousQueue {
       }
 
       private[concurrent] def forgetWaiter(): Unit =
-        atomicWaiter.store(null: Thread, memory_order_relaxed)
+        waiter.atomic.store(null: Thread, MemoryOrder.Relaxed)
     }
 
     private[concurrent] def snode(
@@ -145,14 +133,11 @@ object SynchronousQueue {
     import TransferStack._
 
     @volatile private[concurrent] var head: SNode = _
-    private val atomicHead = new AtomicRef[SNode](
-      fromRawPtr(Intrinsics.classFieldRawPtr(this, "head"))
-    )
 
     private[concurrent] def casHead(
         h: TransferStack.SNode,
         nh: TransferStack.SNode
-    ): Boolean = (h eq head) && atomicHead.compareExchangeStrong(h, nh)
+    ): Boolean = (h eq head) && head.atomic.compareAndSet(h, nh)
 
     override private[concurrent] def transfer(
         e: E,
@@ -315,29 +300,19 @@ object SynchronousQueue {
       @volatile private[concurrent] var next: QNode = _ // next node in queue
       @volatile private[concurrent] var waiter: Thread = _
 
-      private val atomicItem = new AtomicRef[Object](
-        fromRawPtr(Intrinsics.classFieldRawPtr(this, "item"))
-      )
-      private val atomicNext = new AtomicRef[QNode](
-        fromRawPtr(Intrinsics.classFieldRawPtr(this, "next"))
-      )
-      private val atomicWaiter = new AtomicRef[Thread](
-        fromRawPtr(Intrinsics.classFieldRawPtr(this, "waiter"))
-      )
-
       private[concurrent] def casNext(cmp: QNode, `val`: QNode): Boolean =
-        (next eq cmp) && atomicNext.compareExchangeStrong(cmp, `val`)
+        (next eq cmp) && next.atomic.compareAndSet(cmp, `val`)
 
       private[concurrent] def casItem(cmp: Object, `val`: Object): Boolean =
-        (item eq cmp) && atomicItem.compareExchangeStrong(cmp, `val`)
+        (item eq cmp) && item.atomic.compareAndSet(cmp, `val`)
 
       private[concurrent] def tryCancel(cmp: Object): Boolean =
-        atomicItem.compareExchangeStrong(cmp, this)
+        item.atomic.compareAndSet(cmp, this)
       private[concurrent] def isCancelled() = item eq this
 
       private[concurrent] def isOffList = next eq this
       private[concurrent] def forgetWaiter(): Unit =
-        atomicWaiter.store(null: Thread, memory_order_relaxed)
+        waiter.atomic.store(null: Thread, MemoryOrder.Relaxed)
       private[concurrent] def isFulfilled() = {
         val x = item
         isData == (x == null) || (x eq this)
@@ -367,26 +342,16 @@ object SynchronousQueue {
 
     @volatile private[concurrent] var cleanMe: QNode = _
 
-    private val atomicHead = new AtomicRef[QNode](
-      fromRawPtr(Intrinsics.classFieldRawPtr(this, "head"))
-    )
-    private val atomicTail = new AtomicRef[QNode](
-      fromRawPtr(Intrinsics.classFieldRawPtr(this, "tail"))
-    )
-    private val atomicCleanMe = new AtomicRef[QNode](
-      fromRawPtr(Intrinsics.classFieldRawPtr(this, "cleanMe"))
-    )
-
     private[concurrent] def advanceHead(h: QNode, nh: QNode): Unit =
-      if ((h eq head) && atomicHead.compareExchangeStrong(h, nh)) {
+      if ((h eq head) && head.atomic.compareAndSet(h, nh)) {
         h.next = h // forget old next
       }
 
     private[concurrent] def advanceTail(t: QNode, nt: QNode): Unit =
-      if (tail eq t) atomicTail.compareExchangeStrong(t, nt)
+      if (tail eq t) tail.atomic.compareAndSet(t, nt)
 
     private[concurrent] def casCleanMe(cmp: QNode, `val`: QNode) =
-      (cleanMe eq cmp) && atomicCleanMe.compareExchangeStrong(cmp, `val`)
+      (cleanMe eq cmp) && cleanMe.atomic.compareAndSet(cmp, `val`)
 
     override private[concurrent] def transfer(
         e: E,

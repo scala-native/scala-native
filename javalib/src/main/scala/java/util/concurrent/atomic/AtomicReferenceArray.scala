@@ -10,25 +10,12 @@ import java.util.Arrays
 import java.util.function.{BinaryOperator, UnaryOperator}
 
 import scala.annotation.tailrec
-import scala.language.implicitConversions
 
-import scala.scalanative.annotation.alwaysinline
-import scala.scalanative.libc.stdatomic.AtomicRef
-import scala.scalanative.libc.stdatomic.memory_order._
-import scala.scalanative.runtime.ObjectArray
-import scala.scalanative.unsafe._
+import scala.scalanative.concurrent.atomic._
 
 class AtomicReferenceArray[E <: AnyRef] extends Serializable {
 
   private final var array: Array[E] = null
-
-  @alwaysinline
-  private[concurrent] def nativeArray: ObjectArray =
-    array.asInstanceOf[ObjectArray]
-
-  @alwaysinline
-  private implicit def ptrRefToAtomicRef(ptr: Ptr[Object]): AtomicRef[E] =
-    new AtomicRef[E](ptr.asInstanceOf[Ptr[E]])
 
   /** Creates a new AtomicReferenceArray of the given length, with all elements
    *  initially null.
@@ -69,7 +56,7 @@ class AtomicReferenceArray[E <: AnyRef] extends Serializable {
    *  @return
    *    the current value
    */
-  final def get(i: Int): E = nativeArray.at(i).load()
+  final def get(i: Int): E = array(i).atomic.load()
 
   /** Sets the element at index {@code i} to {@code newValue}, with memory
    *  effects as specified by `VarHandle#setVolatile`.
@@ -80,7 +67,7 @@ class AtomicReferenceArray[E <: AnyRef] extends Serializable {
    *    the new value
    */
   final def set(i: Int, newValue: E): Unit = {
-    nativeArray.at(i).store(newValue)
+    array(i).atomic.store(newValue)
   }
 
   /** Sets the element at index {@code i} to {@code newValue}, with memory
@@ -93,7 +80,7 @@ class AtomicReferenceArray[E <: AnyRef] extends Serializable {
    *  @since 1.6
    */
   final def lazySet(i: Int, newValue: E): Unit = {
-    nativeArray.at(i).store(newValue, memory_order_release)
+    array(i).atomic.store(newValue, MemoryOrder.Release)
   }
 
   /** Atomically sets the element at index {@code i} to {@code newValue} and
@@ -108,7 +95,7 @@ class AtomicReferenceArray[E <: AnyRef] extends Serializable {
    *    the previous value
    */
   final def getAndSet(i: Int, newValue: E): E =
-    nativeArray.at(i).exchange(newValue)
+    array(i).atomic.exchange(newValue)
 
   /** Atomically sets the element at index {@code i} to {@code newValue} if the
    *  element's current value {@code == expectedValue}, with memory effects as
@@ -125,7 +112,7 @@ class AtomicReferenceArray[E <: AnyRef] extends Serializable {
    *    was not equal to the expected value.
    */
   final def compareAndSet(i: Int, expectedValue: E, newValue: E): Boolean =
-    nativeArray.at(i).compareExchangeStrong(expectedValue, newValue)
+    array(i).atomic.compareAndSet(expectedValue, newValue)
 
   /** Possibly atomically sets the element at index {@code i} to {@code
    *  newValue} if the element's current value {@code == expectedValue}, with
@@ -172,9 +159,8 @@ class AtomicReferenceArray[E <: AnyRef] extends Serializable {
       expectedValue: E,
       newValue: E
   ): Boolean = {
-    nativeArray
-      .at(i)
-      .compareExchangeWeak(expectedValue, newValue, memory_order_relaxed)
+    array(i).atomic
+      .weakCompareAndSet(expectedValue, newValue, MemoryOrder.Relaxed)
   }
 
   /** Atomically updates (with memory effects as specified by
@@ -359,7 +345,7 @@ class AtomicReferenceArray[E <: AnyRef] extends Serializable {
    *    the value
    *  @since 9
    */
-  final def getOpaque(i: Int): E = nativeArray.at(i).load(memory_order_relaxed)
+  final def getOpaque(i: Int): E = array(i).atomic.load(MemoryOrder.Relaxed)
 
   /** Sets the element at index {@code i} to {@code newValue}, with memory
    *  effects as specified by `VarHandle#setOpaque`.
@@ -371,7 +357,7 @@ class AtomicReferenceArray[E <: AnyRef] extends Serializable {
    *  @since 9
    */
   final def setOpaque(i: Int, newValue: E): Unit =
-    nativeArray.at(i).store(newValue, memory_order_relaxed)
+    array(i).atomic.store(newValue, MemoryOrder.Relaxed)
 
   /** Returns the current value of the element at index {@code i}, with memory
    *  effects as specified by `VarHandle#getAcquire`.
@@ -382,7 +368,7 @@ class AtomicReferenceArray[E <: AnyRef] extends Serializable {
    *    the value
    *  @since 9
    */
-  final def getAcquire(i: Int): E = nativeArray.at(i).load(memory_order_acquire)
+  final def getAcquire(i: Int): E = array(i).atomic.load(MemoryOrder.Acquire)
 
   /** Sets the element at index {@code i} to {@code newValue}, with memory
    *  effects as specified by `VarHandle#setRelease`.
@@ -394,7 +380,7 @@ class AtomicReferenceArray[E <: AnyRef] extends Serializable {
    *  @since 9
    */
   final def setRelease(i: Int, newValue: E): Unit = {
-    nativeArray.at(i).store(newValue, memory_order_release)
+    array(i).atomic.store(newValue, MemoryOrder.Release)
   }
 
   /** Atomically sets the element at index {@code i} to {@code newValue} if the
@@ -414,12 +400,8 @@ class AtomicReferenceArray[E <: AnyRef] extends Serializable {
    *  @since 9
    */
   final def compareAndExchange(i: Int, expectedValue: E, newValue: E): E = {
-    val expected = stackalloc[AnyRef]()
-    !expected = expectedValue
-    nativeArray
-      .at(i)
-      .compareExchangeStrong(expected.asInstanceOf[Ptr[E]], newValue)
-    (!expected).asInstanceOf[E]
+    array(i).atomic
+      .compareAndExchange(expectedValue, newValue)
   }
 
   /** Atomically sets the element at index {@code i} to {@code newValue} if the
@@ -443,16 +425,8 @@ class AtomicReferenceArray[E <: AnyRef] extends Serializable {
       expectedValue: E,
       newValue: E
   ): E = {
-    val expected = stackalloc[AnyRef]()
-    !expected = expectedValue
-    nativeArray
-      .at(i)
-      .compareExchangeStrong(
-        expected.asInstanceOf[Ptr[E]],
-        newValue,
-        memory_order_acquire
-      )
-    (!expected).asInstanceOf[E]
+    array(i).atomic
+      .compareAndExchange(expectedValue, newValue, MemoryOrder.Acquire)
   }
 
   /** Atomically sets the element at index {@code i} to {@code newValue} if the
@@ -476,16 +450,8 @@ class AtomicReferenceArray[E <: AnyRef] extends Serializable {
       expectedValue: E,
       newValue: E
   ): E = {
-    val expectedAny = stackalloc[AnyRef]()
-    !expectedAny = expectedValue
-    nativeArray
-      .at(i)
-      .compareExchangeStrong(
-        expectedAny.asInstanceOf[Ptr[E]],
-        newValue,
-        memory_order_release
-      )
-    (!expectedAny).asInstanceOf[E]
+    array(i).atomic
+      .compareAndExchange(expectedValue, newValue, MemoryOrder.Release)
   }
 
   /** Possibly atomically sets the element at index {@code i} to {@code
@@ -507,9 +473,8 @@ class AtomicReferenceArray[E <: AnyRef] extends Serializable {
       expectedValue: E,
       newValue: E
   ): Boolean = {
-    nativeArray
-      .at(i)
-      .compareExchangeWeak(expectedValue, newValue)
+    array(i).atomic
+      .weakCompareAndSet(expectedValue, newValue)
   }
 
   /** Possibly atomically sets the element at index {@code i} to {@code
@@ -531,15 +496,8 @@ class AtomicReferenceArray[E <: AnyRef] extends Serializable {
       expectedValue: E,
       newValue: E
   ): Boolean = {
-    val expected = stackalloc[AnyRef]()
-    !expected = expectedValue
-    nativeArray
-      .at(i)
-      .compareExchangeWeak(
-        expected.asInstanceOf[Ptr[E]],
-        newValue,
-        memory_order_acquire
-      )
+    array(i).atomic
+      .weakCompareAndSet(expectedValue, newValue, MemoryOrder.Acquire)
   }
 
   /** Possibly atomically sets the element at index {@code i} to {@code
@@ -561,14 +519,7 @@ class AtomicReferenceArray[E <: AnyRef] extends Serializable {
       expectedValue: E,
       newValue: E
   ): Boolean = {
-    val expected = stackalloc[Object]()
-    !expected = expectedValue
-    nativeArray
-      .at(i)
-      .compareExchangeWeak(
-        expected.asInstanceOf[Ptr[E]],
-        newValue,
-        memory_order_release
-      )
+    array(i).atomic
+      .weakCompareAndSet(expectedValue, newValue, MemoryOrder.Release)
   }
 }

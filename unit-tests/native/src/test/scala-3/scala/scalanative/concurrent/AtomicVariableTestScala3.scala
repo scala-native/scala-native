@@ -51,4 +51,11 @@ class AtomicVariableTestScala3 {
     assertEquals(5, increment(array(0)))
     assertEquals(6, array(0))
   }
+
+  // The tail of LazyList is updated atomically
+  @Test def lazyListTail(): Unit = {
+    val list = LazyList.from(1).take(1000)
+    assertEquals(500500, list.sum)
+    assertEquals(500500, list.sum)
+  }
 }

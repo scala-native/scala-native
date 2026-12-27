@@ -3,9 +3,7 @@ package scala.scalanative.runtime
 import scala.annotation.switch
 
 import scala.scalanative.annotation.alwaysinline
-import scala.scalanative.libc.stdatomic._
-import scala.scalanative.libc.stdatomic.memory_order._
-import scala.scalanative.unsafe._
+import scala.scalanative.concurrent._
 import scala.scalanative.unsigned._
 
 // scalafmt: { maxColumn = 160}
@@ -94,22 +92,21 @@ object VarHandle {
         else name
       throw new java.lang.invoke.WrongMethodTypeException(s"cannot perform $operation on a field of type $fieldType; unsupported type conversion")
     }
-    @alwaysinline protected def pointer(receiver: AnyRef): Ptr[T] = fromRawPtr[T](binding.pointer(receiver))
   }
-  @alwaysinline private def order(mode: MemoryOrder): memory_order = (mode: @switch) match {
-    case Plain    => memory_order_relaxed
-    case Volatile => memory_order_seq_cst
-    case Acquire  => memory_order_acquire
-    case Release  => memory_order_release
-    case _        => memory_order_relaxed
+  @alwaysinline private def order(mode: MemoryOrder): atomic.MemoryOrder = (mode: @switch) match {
+    case Plain    => atomic.MemoryOrder.Relaxed
+    case Volatile => atomic.MemoryOrder.SeqCst
+    case Acquire  => atomic.MemoryOrder.Acquire
+    case Release  => atomic.MemoryOrder.Release
+    case _        => atomic.MemoryOrder.Relaxed
   }
 
-  @alwaysinline private def failureOrder(mode: MemoryOrder): memory_order = (mode: @switch) match {
-    case Plain    => memory_order_relaxed
-    case Volatile => memory_order_seq_cst
-    case Acquire  => memory_order_acquire
-    case Release  => memory_order_relaxed
-    case _        => memory_order_relaxed
+  @alwaysinline private def failureOrder(mode: MemoryOrder): atomic.MemoryOrder = (mode: @switch) match {
+    case Plain    => atomic.MemoryOrder.Relaxed
+    case Volatile => atomic.MemoryOrder.SeqCst
+    case Acquire  => atomic.MemoryOrder.Acquire
+    case Release  => atomic.MemoryOrder.Relaxed
+    case _        => atomic.MemoryOrder.Relaxed
   }
 
   // Boolean fields
@@ -133,23 +130,20 @@ object VarHandle {
       "getAndAdd is unsupported for boolean VarHandles"
     )
 
-    @alwaysinline private def atomic(receiver: AnyRef) = pointer(receiver).atomic
+    @alwaysinline private def atomic(receiver: AnyRef) = new AtomicBoolean(binding.pointer(receiver))
     @alwaysinline override def getBoolean(receiver: AnyRef, mode: MemoryOrder): Boolean =
       (if (mode == Volatile) atomic(receiver).load() else atomic(receiver).load(order(mode)))
     @alwaysinline override def setBoolean(receiver: AnyRef, value: Boolean, mode: MemoryOrder): Unit =
       (if (mode == Volatile) atomic(receiver).store(value) else atomic(receiver).store(value, order(mode)))
     @alwaysinline override def compareBoolean(receiver: AnyRef, expected: Boolean, desired: Boolean, mode: MemoryOrder): Boolean =
-      if (mode == Volatile) atomic(receiver).compareExchangeStrong(expected, desired)
-      else atomic(receiver).compareExchangeStrong(expected, desired, order(mode), failureOrder(mode))
+      if (mode == Volatile) atomic(receiver).compareAndSet(expected, desired)
+      else atomic(receiver).compareAndSet(expected, desired, order(mode), failureOrder(mode))
     @alwaysinline override def weakCompareBoolean(receiver: AnyRef, expected: Boolean, desired: Boolean, mode: MemoryOrder): Boolean =
-      if (mode == Volatile) atomic(receiver).compareExchangeWeak(expected, desired)
-      else atomic(receiver).compareExchangeWeak(expected, desired, order(mode), failureOrder(mode))
+      if (mode == Volatile) atomic(receiver).weakCompareAndSet(expected, desired)
+      else atomic(receiver).weakCompareAndSet(expected, desired, order(mode), failureOrder(mode))
     @alwaysinline override def compareExchangeBoolean(receiver: AnyRef, expected: Boolean, desired: Boolean, mode: MemoryOrder): Boolean = {
-      val witness = stackalloc[Boolean]()
-      !witness = expected
-      if (mode == Volatile) atomic(receiver).compareExchangeStrong(witness, desired)
-      else atomic(receiver).compareExchangeStrong(witness, desired, order(mode), failureOrder(mode))
-      !witness
+      if (mode == Volatile) atomic(receiver).compareAndExchange(expected, desired)
+      else atomic(receiver).compareAndExchange(expected, desired, order(mode), failureOrder(mode))
     }
     @alwaysinline override def exchangeBoolean(receiver: AnyRef, value: Boolean, mode: MemoryOrder): Boolean =
       (if (mode == Volatile) atomic(receiver).exchange(value) else atomic(receiver).exchange(value, order(mode)))
@@ -189,23 +183,20 @@ object VarHandle {
     @alwaysinline override def getLong(receiver: AnyRef, mode: MemoryOrder): Long = getByte(receiver, mode).toLong
     @alwaysinline override def getFloat(receiver: AnyRef, mode: MemoryOrder): Float = getByte(receiver, mode).toFloat
     @alwaysinline override def getDouble(receiver: AnyRef, mode: MemoryOrder): Double = getByte(receiver, mode).toDouble
-    @alwaysinline private def atomic(receiver: AnyRef) = pointer(receiver).atomic
+    @alwaysinline private def atomic(receiver: AnyRef) = new AtomicByte(binding.pointer(receiver))
     @alwaysinline override def getByte(receiver: AnyRef, mode: MemoryOrder): Byte =
       (if (mode == Volatile) atomic(receiver).load() else atomic(receiver).load(order(mode)))
     @alwaysinline override def setByte(receiver: AnyRef, value: Byte, mode: MemoryOrder): Unit =
       (if (mode == Volatile) atomic(receiver).store(value) else atomic(receiver).store(value, order(mode)))
     @alwaysinline override def compareByte(receiver: AnyRef, expected: Byte, desired: Byte, mode: MemoryOrder): Boolean =
-      if (mode == Volatile) atomic(receiver).compareExchangeStrong(expected, desired)
-      else atomic(receiver).compareExchangeStrong(expected, desired, order(mode), failureOrder(mode))
+      if (mode == Volatile) atomic(receiver).compareAndSet(expected, desired)
+      else atomic(receiver).compareAndSet(expected, desired, order(mode), failureOrder(mode))
     @alwaysinline override def weakCompareByte(receiver: AnyRef, expected: Byte, desired: Byte, mode: MemoryOrder): Boolean =
-      if (mode == Volatile) atomic(receiver).compareExchangeWeak(expected, desired)
-      else atomic(receiver).compareExchangeWeak(expected, desired, order(mode), failureOrder(mode))
+      if (mode == Volatile) atomic(receiver).weakCompareAndSet(expected, desired)
+      else atomic(receiver).weakCompareAndSet(expected, desired, order(mode), failureOrder(mode))
     @alwaysinline override def compareExchangeByte(receiver: AnyRef, expected: Byte, desired: Byte, mode: MemoryOrder): Byte = {
-      val witness = stackalloc[Byte]()
-      !witness = expected
-      if (mode == Volatile) atomic(receiver).compareExchangeStrong(witness, desired)
-      else atomic(receiver).compareExchangeStrong(witness, desired, order(mode), failureOrder(mode))
-      !witness
+      if (mode == Volatile) atomic(receiver).compareAndExchange(expected, desired)
+      else atomic(receiver).compareAndExchange(expected, desired, order(mode), failureOrder(mode))
     }
     @alwaysinline override def exchangeByte(receiver: AnyRef, value: Byte, mode: MemoryOrder): Byte =
       (if (mode == Volatile) atomic(receiver).exchange(value) else atomic(receiver).exchange(value, order(mode)))
@@ -246,23 +237,20 @@ object VarHandle {
     @alwaysinline override def getLong(receiver: AnyRef, mode: MemoryOrder): Long = getShort(receiver, mode).toLong
     @alwaysinline override def getFloat(receiver: AnyRef, mode: MemoryOrder): Float = getShort(receiver, mode).toFloat
     @alwaysinline override def getDouble(receiver: AnyRef, mode: MemoryOrder): Double = getShort(receiver, mode).toDouble
-    @alwaysinline private def atomic(receiver: AnyRef) = pointer(receiver).atomic
+    @alwaysinline private def atomic(receiver: AnyRef) = new AtomicShort(binding.pointer(receiver))
     @alwaysinline override def getShort(receiver: AnyRef, mode: MemoryOrder): Short =
       (if (mode == Volatile) atomic(receiver).load() else atomic(receiver).load(order(mode)))
     @alwaysinline override def setShort(receiver: AnyRef, value: Short, mode: MemoryOrder): Unit =
       (if (mode == Volatile) atomic(receiver).store(value) else atomic(receiver).store(value, order(mode)))
     @alwaysinline override def compareShort(receiver: AnyRef, expected: Short, desired: Short, mode: MemoryOrder): Boolean =
-      if (mode == Volatile) atomic(receiver).compareExchangeStrong(expected, desired)
-      else atomic(receiver).compareExchangeStrong(expected, desired, order(mode), failureOrder(mode))
+      if (mode == Volatile) atomic(receiver).compareAndSet(expected, desired)
+      else atomic(receiver).compareAndSet(expected, desired, order(mode), failureOrder(mode))
     @alwaysinline override def weakCompareShort(receiver: AnyRef, expected: Short, desired: Short, mode: MemoryOrder): Boolean =
-      if (mode == Volatile) atomic(receiver).compareExchangeWeak(expected, desired)
-      else atomic(receiver).compareExchangeWeak(expected, desired, order(mode), failureOrder(mode))
+      if (mode == Volatile) atomic(receiver).weakCompareAndSet(expected, desired)
+      else atomic(receiver).weakCompareAndSet(expected, desired, order(mode), failureOrder(mode))
     @alwaysinline override def compareExchangeShort(receiver: AnyRef, expected: Short, desired: Short, mode: MemoryOrder): Short = {
-      val witness = stackalloc[Short]()
-      !witness = expected
-      if (mode == Volatile) atomic(receiver).compareExchangeStrong(witness, desired)
-      else atomic(receiver).compareExchangeStrong(witness, desired, order(mode), failureOrder(mode))
-      !witness
+      if (mode == Volatile) atomic(receiver).compareAndExchange(expected, desired)
+      else atomic(receiver).compareAndExchange(expected, desired, order(mode), failureOrder(mode))
     }
     @alwaysinline override def exchangeShort(receiver: AnyRef, value: Short, mode: MemoryOrder): Short =
       (if (mode == Volatile) atomic(receiver).exchange(value) else atomic(receiver).exchange(value, order(mode)))
@@ -303,34 +291,32 @@ object VarHandle {
     @alwaysinline override def getLong(receiver: AnyRef, mode: MemoryOrder): Long = getChar(receiver, mode).toLong
     @alwaysinline override def getFloat(receiver: AnyRef, mode: MemoryOrder): Float = getChar(receiver, mode).toFloat
     @alwaysinline override def getDouble(receiver: AnyRef, mode: MemoryOrder): Double = getChar(receiver, mode).toDouble
-    // Reinterpret the field address using its unsigned atomic storage type.
-    @alwaysinline private def atomic(receiver: AnyRef) = pointer(receiver).asInstanceOf[Ptr[UShort]].atomic
+    @alwaysinline private def atomic(receiver: AnyRef) = new AtomicChar(binding.pointer(receiver))
+    // Arithmetic is the one of the unsigned type
+    @alwaysinline private def atomicBits(receiver: AnyRef) = new AtomicUShort(binding.pointer(receiver))
     @alwaysinline override def getChar(receiver: AnyRef, mode: MemoryOrder): Char =
-      ((if (mode == Volatile) atomic(receiver).load() else atomic(receiver).load(order(mode)))).toInt.toChar
+      ((if (mode == Volatile) atomic(receiver).load() else atomic(receiver).load(order(mode))))
     @alwaysinline override def setChar(receiver: AnyRef, value: Char, mode: MemoryOrder): Unit =
-      (if (mode == Volatile) atomic(receiver).store((value).toInt.toUShort) else atomic(receiver).store((value).toInt.toUShort, order(mode)))
+      (if (mode == Volatile) atomic(receiver).store(value) else atomic(receiver).store(value, order(mode)))
     @alwaysinline override def compareChar(receiver: AnyRef, expected: Char, desired: Char, mode: MemoryOrder): Boolean =
-      (if (mode == Volatile) atomic(receiver).compareExchangeStrong((expected).toInt.toUShort, (desired).toInt.toUShort)
-       else atomic(receiver).compareExchangeStrong((expected).toInt.toUShort, (desired).toInt.toUShort, order(mode), failureOrder(mode)))
+      (if (mode == Volatile) atomic(receiver).compareAndSet(expected, desired)
+       else atomic(receiver).compareAndSet(expected, desired, order(mode), failureOrder(mode)))
     @alwaysinline override def weakCompareChar(receiver: AnyRef, expected: Char, desired: Char, mode: MemoryOrder): Boolean =
-      (if (mode == Volatile) atomic(receiver).compareExchangeWeak((expected).toInt.toUShort, (desired).toInt.toUShort)
-       else atomic(receiver).compareExchangeWeak((expected).toInt.toUShort, (desired).toInt.toUShort, order(mode), failureOrder(mode)))
+      (if (mode == Volatile) atomic(receiver).weakCompareAndSet(expected, desired)
+       else atomic(receiver).weakCompareAndSet(expected, desired, order(mode), failureOrder(mode)))
     @alwaysinline override def compareExchangeChar(receiver: AnyRef, expected: Char, desired: Char, mode: MemoryOrder): Char = {
-      val witness = stackalloc[UShort]()
-      !witness = (expected).toInt.toUShort
-      (if (mode == Volatile) atomic(receiver).compareExchangeStrong(witness, (desired).toInt.toUShort)
-       else atomic(receiver).compareExchangeStrong(witness, (desired).toInt.toUShort, order(mode), failureOrder(mode)))
-      (!witness).toInt.toChar
+      if (mode == Volatile) atomic(receiver).compareAndExchange(expected, desired)
+      else atomic(receiver).compareAndExchange(expected, desired, order(mode), failureOrder(mode))
     }
     @alwaysinline override def exchangeChar(receiver: AnyRef, value: Char, mode: MemoryOrder): Char =
-      ((if (mode == Volatile) atomic(receiver).exchange((value).toInt.toUShort)
-        else atomic(receiver).exchange((value).toInt.toUShort, order(mode)))).toInt.toChar
+      ((if (mode == Volatile) atomic(receiver).exchange(value)
+        else atomic(receiver).exchange(value, order(mode))))
     @alwaysinline override def addChar(receiver: AnyRef, value: Char, mode: MemoryOrder): Char =
-      ((if (mode == Volatile) atomic(receiver).fetchAdd((value).toInt.toUShort)
-        else atomic(receiver).fetchAdd((value).toInt.toUShort, order(mode)))).toInt.toChar
+      ((if (mode == Volatile) atomicBits(receiver).fetchAdd(value.toInt.toUShort)
+        else atomicBits(receiver).fetchAdd(value.toInt.toUShort, order(mode)))).toInt.toChar
     @alwaysinline override def bitwiseChar(receiver: AnyRef, value: Char, operation: BitwiseOperation, mode: MemoryOrder): Char = {
-      val a = atomic(receiver)
-      val v = (value).toInt.toUShort
+      val a = atomicBits(receiver)
+      val v = value.toInt.toUShort
       val result = (operation: @switch) match {
         case BitwiseOperation.Or  => (if (mode == Volatile) a.fetchOr(v) else a.fetchOr(v, order(mode)))
         case BitwiseOperation.And => (if (mode == Volatile) a.fetchAnd(v) else a.fetchAnd(v, order(mode)))
@@ -362,23 +348,20 @@ object VarHandle {
     @alwaysinline override def getLong(receiver: AnyRef, mode: MemoryOrder): Long = getInt(receiver, mode).toLong
     @alwaysinline override def getFloat(receiver: AnyRef, mode: MemoryOrder): Float = getInt(receiver, mode).toFloat
     @alwaysinline override def getDouble(receiver: AnyRef, mode: MemoryOrder): Double = getInt(receiver, mode).toDouble
-    @alwaysinline private def atomic(receiver: AnyRef) = pointer(receiver).atomic
+    @alwaysinline private def atomic(receiver: AnyRef) = new AtomicInt(binding.pointer(receiver))
     @alwaysinline override def getInt(receiver: AnyRef, mode: MemoryOrder): Int =
       (if (mode == Volatile) atomic(receiver).load() else atomic(receiver).load(order(mode)))
     @alwaysinline override def setInt(receiver: AnyRef, value: Int, mode: MemoryOrder): Unit =
       (if (mode == Volatile) atomic(receiver).store(value) else atomic(receiver).store(value, order(mode)))
     @alwaysinline override def compareInt(receiver: AnyRef, expected: Int, desired: Int, mode: MemoryOrder): Boolean =
-      if (mode == Volatile) atomic(receiver).compareExchangeStrong(expected, desired)
-      else atomic(receiver).compareExchangeStrong(expected, desired, order(mode), failureOrder(mode))
+      if (mode == Volatile) atomic(receiver).compareAndSet(expected, desired)
+      else atomic(receiver).compareAndSet(expected, desired, order(mode), failureOrder(mode))
     @alwaysinline override def weakCompareInt(receiver: AnyRef, expected: Int, desired: Int, mode: MemoryOrder): Boolean =
-      if (mode == Volatile) atomic(receiver).compareExchangeWeak(expected, desired)
-      else atomic(receiver).compareExchangeWeak(expected, desired, order(mode), failureOrder(mode))
+      if (mode == Volatile) atomic(receiver).weakCompareAndSet(expected, desired)
+      else atomic(receiver).weakCompareAndSet(expected, desired, order(mode), failureOrder(mode))
     @alwaysinline override def compareExchangeInt(receiver: AnyRef, expected: Int, desired: Int, mode: MemoryOrder): Int = {
-      val witness = stackalloc[Int]()
-      !witness = expected
-      if (mode == Volatile) atomic(receiver).compareExchangeStrong(witness, desired)
-      else atomic(receiver).compareExchangeStrong(witness, desired, order(mode), failureOrder(mode))
-      !witness
+      if (mode == Volatile) atomic(receiver).compareAndExchange(expected, desired)
+      else atomic(receiver).compareAndExchange(expected, desired, order(mode), failureOrder(mode))
     }
     @alwaysinline override def exchangeInt(receiver: AnyRef, value: Int, mode: MemoryOrder): Int =
       (if (mode == Volatile) atomic(receiver).exchange(value) else atomic(receiver).exchange(value, order(mode)))
@@ -417,23 +400,20 @@ object VarHandle {
     @alwaysinline override def getReference(receiver: AnyRef, mode: MemoryOrder): AnyRef = scala.runtime.BoxesRunTime.boxToLong(getLong(receiver, mode))
     @alwaysinline override def getFloat(receiver: AnyRef, mode: MemoryOrder): Float = getLong(receiver, mode).toFloat
     @alwaysinline override def getDouble(receiver: AnyRef, mode: MemoryOrder): Double = getLong(receiver, mode).toDouble
-    @alwaysinline private def atomic(receiver: AnyRef) = pointer(receiver).atomic
+    @alwaysinline private def atomic(receiver: AnyRef) = new AtomicLong(binding.pointer(receiver))
     @alwaysinline override def getLong(receiver: AnyRef, mode: MemoryOrder): Long =
       (if (mode == Volatile) atomic(receiver).load() else atomic(receiver).load(order(mode)))
     @alwaysinline override def setLong(receiver: AnyRef, value: Long, mode: MemoryOrder): Unit =
       (if (mode == Volatile) atomic(receiver).store(value) else atomic(receiver).store(value, order(mode)))
     @alwaysinline override def compareLong(receiver: AnyRef, expected: Long, desired: Long, mode: MemoryOrder): Boolean =
-      if (mode == Volatile) atomic(receiver).compareExchangeStrong(expected, desired)
-      else atomic(receiver).compareExchangeStrong(expected, desired, order(mode), failureOrder(mode))
+      if (mode == Volatile) atomic(receiver).compareAndSet(expected, desired)
+      else atomic(receiver).compareAndSet(expected, desired, order(mode), failureOrder(mode))
     @alwaysinline override def weakCompareLong(receiver: AnyRef, expected: Long, desired: Long, mode: MemoryOrder): Boolean =
-      if (mode == Volatile) atomic(receiver).compareExchangeWeak(expected, desired)
-      else atomic(receiver).compareExchangeWeak(expected, desired, order(mode), failureOrder(mode))
+      if (mode == Volatile) atomic(receiver).weakCompareAndSet(expected, desired)
+      else atomic(receiver).weakCompareAndSet(expected, desired, order(mode), failureOrder(mode))
     @alwaysinline override def compareExchangeLong(receiver: AnyRef, expected: Long, desired: Long, mode: MemoryOrder): Long = {
-      val witness = stackalloc[Long]()
-      !witness = expected
-      if (mode == Volatile) atomic(receiver).compareExchangeStrong(witness, desired)
-      else atomic(receiver).compareExchangeStrong(witness, desired, order(mode), failureOrder(mode))
-      !witness
+      if (mode == Volatile) atomic(receiver).compareAndExchange(expected, desired)
+      else atomic(receiver).compareAndExchange(expected, desired, order(mode), failureOrder(mode))
     }
     @alwaysinline override def exchangeLong(receiver: AnyRef, value: Long, mode: MemoryOrder): Long =
       (if (mode == Volatile) atomic(receiver).exchange(value) else atomic(receiver).exchange(value, order(mode)))
@@ -477,36 +457,37 @@ object VarHandle {
       )
 
     // Atomic operations work on the raw floating-point bits, not numeric conversions.
-    @alwaysinline private def atomic(receiver: AnyRef) = pointer(receiver).asInstanceOf[Ptr[Int]].atomic
+    @alwaysinline private def atomic(receiver: AnyRef) = new AtomicInt(binding.pointer(receiver))
     @alwaysinline override def getFloat(receiver: AnyRef, mode: MemoryOrder): Float =
       java.lang.Float.intBitsToFloat((if (mode == Volatile) atomic(receiver).load() else atomic(receiver).load(order(mode))))
     @alwaysinline override def setFloat(receiver: AnyRef, value: Float, mode: MemoryOrder): Unit =
       (if (mode == Volatile) atomic(receiver).store(java.lang.Float.floatToRawIntBits(value))
        else atomic(receiver).store(java.lang.Float.floatToRawIntBits(value), order(mode)))
     @alwaysinline override def compareFloat(receiver: AnyRef, expected: Float, desired: Float, mode: MemoryOrder): Boolean =
-      (if (mode == Volatile) atomic(receiver).compareExchangeStrong(java.lang.Float.floatToRawIntBits(expected), java.lang.Float.floatToRawIntBits(desired))
+      (if (mode == Volatile) atomic(receiver).compareAndSet(java.lang.Float.floatToRawIntBits(expected), java.lang.Float.floatToRawIntBits(desired))
        else
-         atomic(receiver).compareExchangeStrong(
+         atomic(receiver).compareAndSet(
            java.lang.Float.floatToRawIntBits(expected),
            java.lang.Float.floatToRawIntBits(desired),
            order(mode),
            failureOrder(mode)
          ))
     @alwaysinline override def weakCompareFloat(receiver: AnyRef, expected: Float, desired: Float, mode: MemoryOrder): Boolean =
-      (if (mode == Volatile) atomic(receiver).compareExchangeWeak(java.lang.Float.floatToRawIntBits(expected), java.lang.Float.floatToRawIntBits(desired))
+      (if (mode == Volatile) atomic(receiver).weakCompareAndSet(java.lang.Float.floatToRawIntBits(expected), java.lang.Float.floatToRawIntBits(desired))
        else
-         atomic(receiver).compareExchangeWeak(
+         atomic(receiver).weakCompareAndSet(
            java.lang.Float.floatToRawIntBits(expected),
            java.lang.Float.floatToRawIntBits(desired),
            order(mode),
            failureOrder(mode)
          ))
     @alwaysinline override def compareExchangeFloat(receiver: AnyRef, expected: Float, desired: Float, mode: MemoryOrder): Float = {
-      val witness = stackalloc[Int]()
-      !witness = java.lang.Float.floatToRawIntBits(expected)
-      (if (mode == Volatile) atomic(receiver).compareExchangeStrong(witness, java.lang.Float.floatToRawIntBits(desired))
-       else atomic(receiver).compareExchangeStrong(witness, java.lang.Float.floatToRawIntBits(desired), order(mode), failureOrder(mode)))
-      java.lang.Float.intBitsToFloat(!witness)
+      val expectedBits = java.lang.Float.floatToRawIntBits(expected)
+      val desiredBits = java.lang.Float.floatToRawIntBits(desired)
+      java.lang.Float.intBitsToFloat(
+        if (mode == Volatile) atomic(receiver).compareAndExchange(expectedBits, desiredBits)
+        else atomic(receiver).compareAndExchange(expectedBits, desiredBits, order(mode), failureOrder(mode))
+      )
     }
     @alwaysinline override def exchangeFloat(receiver: AnyRef, value: Float, mode: MemoryOrder): Float =
       java.lang.Float.intBitsToFloat(
@@ -515,21 +496,15 @@ object VarHandle {
       )
     @alwaysinline override def addFloat(receiver: AnyRef, value: Float, mode: MemoryOrder): Float = {
       val a = atomic(receiver)
-      val witness = stackalloc[Int]()
-      !witness = a.load(failureOrder(mode))
-      var previous = !witness
+      var previous = a.load(failureOrder(mode))
       var done = false
       while (!done) {
-        previous = !witness
-        done =
-          (if (mode == Volatile) a.compareExchangeStrong(witness, java.lang.Float.floatToRawIntBits(java.lang.Float.intBitsToFloat(previous) + value))
-           else
-             a.compareExchangeStrong(
-               witness,
-               java.lang.Float.floatToRawIntBits(java.lang.Float.intBitsToFloat(previous) + value),
-               order(mode),
-               failureOrder(mode)
-             ))
+        val updated = java.lang.Float.floatToRawIntBits(java.lang.Float.intBitsToFloat(previous) + value)
+        val found =
+          if (mode == Volatile) a.compareAndExchange(previous, updated)
+          else a.compareAndExchange(previous, updated, order(mode), failureOrder(mode))
+        if (found == previous) done = true
+        else previous = found
       }
       java.lang.Float.intBitsToFloat(previous)
     }
@@ -556,7 +531,7 @@ object VarHandle {
       throw new UnsupportedOperationException("bitwise operations are unsupported for double VarHandles")
 
     // Atomic operations work on the raw floating-point bits, not numeric conversions.
-    @alwaysinline private def atomic(receiver: AnyRef) = pointer(receiver).asInstanceOf[Ptr[Long]].atomic
+    @alwaysinline private def atomic(receiver: AnyRef) = new AtomicLong(binding.pointer(receiver))
     @alwaysinline override def getDouble(receiver: AnyRef, mode: MemoryOrder): Double =
       java.lang.Double.longBitsToDouble((if (mode == Volatile) atomic(receiver).load() else atomic(receiver).load(order(mode))))
     @alwaysinline override def setDouble(receiver: AnyRef, value: Double, mode: MemoryOrder): Unit =
@@ -564,29 +539,30 @@ object VarHandle {
        else atomic(receiver).store(java.lang.Double.doubleToRawLongBits(value), order(mode)))
     @alwaysinline override def compareDouble(receiver: AnyRef, expected: Double, desired: Double, mode: MemoryOrder): Boolean =
       (if (mode == Volatile)
-         atomic(receiver).compareExchangeStrong(java.lang.Double.doubleToRawLongBits(expected), java.lang.Double.doubleToRawLongBits(desired))
+         atomic(receiver).compareAndSet(java.lang.Double.doubleToRawLongBits(expected), java.lang.Double.doubleToRawLongBits(desired))
        else
-         atomic(receiver).compareExchangeStrong(
+         atomic(receiver).compareAndSet(
            java.lang.Double.doubleToRawLongBits(expected),
            java.lang.Double.doubleToRawLongBits(desired),
            order(mode),
            failureOrder(mode)
          ))
     @alwaysinline override def weakCompareDouble(receiver: AnyRef, expected: Double, desired: Double, mode: MemoryOrder): Boolean =
-      (if (mode == Volatile) atomic(receiver).compareExchangeWeak(java.lang.Double.doubleToRawLongBits(expected), java.lang.Double.doubleToRawLongBits(desired))
+      (if (mode == Volatile) atomic(receiver).weakCompareAndSet(java.lang.Double.doubleToRawLongBits(expected), java.lang.Double.doubleToRawLongBits(desired))
        else
-         atomic(receiver).compareExchangeWeak(
+         atomic(receiver).weakCompareAndSet(
            java.lang.Double.doubleToRawLongBits(expected),
            java.lang.Double.doubleToRawLongBits(desired),
            order(mode),
            failureOrder(mode)
          ))
     @alwaysinline override def compareExchangeDouble(receiver: AnyRef, expected: Double, desired: Double, mode: MemoryOrder): Double = {
-      val witness = stackalloc[Long]()
-      !witness = java.lang.Double.doubleToRawLongBits(expected)
-      (if (mode == Volatile) atomic(receiver).compareExchangeStrong(witness, java.lang.Double.doubleToRawLongBits(desired))
-       else atomic(receiver).compareExchangeStrong(witness, java.lang.Double.doubleToRawLongBits(desired), order(mode), failureOrder(mode)))
-      java.lang.Double.longBitsToDouble(!witness)
+      val expectedBits = java.lang.Double.doubleToRawLongBits(expected)
+      val desiredBits = java.lang.Double.doubleToRawLongBits(desired)
+      java.lang.Double.longBitsToDouble(
+        if (mode == Volatile) atomic(receiver).compareAndExchange(expectedBits, desiredBits)
+        else atomic(receiver).compareAndExchange(expectedBits, desiredBits, order(mode), failureOrder(mode))
+      )
     }
     @alwaysinline override def exchangeDouble(receiver: AnyRef, value: Double, mode: MemoryOrder): Double =
       java.lang.Double.longBitsToDouble(
@@ -595,21 +571,15 @@ object VarHandle {
       )
     @alwaysinline override def addDouble(receiver: AnyRef, value: Double, mode: MemoryOrder): Double = {
       val a = atomic(receiver)
-      val witness = stackalloc[Long]()
-      !witness = a.load(failureOrder(mode))
-      var previous = !witness
+      var previous = a.load(failureOrder(mode))
       var done = false
       while (!done) {
-        previous = !witness
-        done =
-          (if (mode == Volatile) a.compareExchangeStrong(witness, java.lang.Double.doubleToRawLongBits(java.lang.Double.longBitsToDouble(previous) + value))
-           else
-             a.compareExchangeStrong(
-               witness,
-               java.lang.Double.doubleToRawLongBits(java.lang.Double.longBitsToDouble(previous) + value),
-               order(mode),
-               failureOrder(mode)
-             ))
+        val updated = java.lang.Double.doubleToRawLongBits(java.lang.Double.longBitsToDouble(previous) + value)
+        val found =
+          if (mode == Volatile) a.compareAndExchange(previous, updated)
+          else a.compareAndExchange(previous, updated, order(mode), failureOrder(mode))
+        if (found == previous) done = true
+        else previous = found
       }
       java.lang.Double.longBitsToDouble(previous)
     }
@@ -658,23 +628,20 @@ object VarHandle {
     override def bitwiseReference(receiver: AnyRef, value: AnyRef, operation: BitwiseOperation, mode: MemoryOrder): AnyRef =
       throw new UnsupportedOperationException("bitwise operations are unsupported for reference VarHandles")
 
-    @alwaysinline private def atomic(receiver: AnyRef) = pointer(receiver).atomic
+    @alwaysinline private def atomic(receiver: AnyRef) = new AtomicRef[AnyRef](binding.pointer(receiver))
     @alwaysinline override def getReference(receiver: AnyRef, mode: MemoryOrder): AnyRef =
       (if (mode == Volatile) atomic(receiver).load() else atomic(receiver).load(order(mode)))
     @alwaysinline override def setReference(receiver: AnyRef, value: AnyRef, mode: MemoryOrder): Unit =
       (if (mode == Volatile) atomic(receiver).store(value) else atomic(receiver).store(value, order(mode)))
     @alwaysinline override def compareReference(receiver: AnyRef, expected: AnyRef, desired: AnyRef, mode: MemoryOrder): Boolean =
-      if (mode == Volatile) atomic(receiver).compareExchangeStrong(expected, desired)
-      else atomic(receiver).compareExchangeStrong(expected, desired, order(mode), failureOrder(mode))
+      if (mode == Volatile) atomic(receiver).compareAndSet(expected, desired)
+      else atomic(receiver).compareAndSet(expected, desired, order(mode), failureOrder(mode))
     @alwaysinline override def weakCompareReference(receiver: AnyRef, expected: AnyRef, desired: AnyRef, mode: MemoryOrder): Boolean =
-      if (mode == Volatile) atomic(receiver).compareExchangeWeak(expected, desired)
-      else atomic(receiver).compareExchangeWeak(expected, desired, order(mode), failureOrder(mode))
+      if (mode == Volatile) atomic(receiver).weakCompareAndSet(expected, desired)
+      else atomic(receiver).weakCompareAndSet(expected, desired, order(mode), failureOrder(mode))
     @alwaysinline override def compareExchangeReference(receiver: AnyRef, expected: AnyRef, desired: AnyRef, mode: MemoryOrder): AnyRef = {
-      val witness = stackalloc[AnyRef]()
-      !witness = expected
-      if (mode == Volatile) atomic(receiver).compareExchangeStrong(witness, desired)
-      else atomic(receiver).compareExchangeStrong(witness, desired, order(mode), failureOrder(mode))
-      !witness
+      if (mode == Volatile) atomic(receiver).compareAndExchange(expected, desired)
+      else atomic(receiver).compareAndExchange(expected, desired, order(mode), failureOrder(mode))
     }
     @alwaysinline override def exchangeReference(receiver: AnyRef, value: AnyRef, mode: MemoryOrder): AnyRef =
       (if (mode == Volatile) atomic(receiver).exchange(value) else atomic(receiver).exchange(value, order(mode)))
