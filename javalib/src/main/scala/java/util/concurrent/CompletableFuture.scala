@@ -92,7 +92,7 @@ object CompletableFuture {
   private[concurrent] final class ThreadPerTaskExecutor extends Executor {
     override def execute(r: Runnable): Unit = {
       Objects.requireNonNull(r)
-      if (LinktimeInfo.isMultithreadingEnabled) new Thread(r).start()
+      if (LinktimeInfo.isMultithreadingEnabled) Thread.ofPlatform().start(r)
       else NativeExecutionContext.queue.execute(r)
     }
   }
@@ -917,12 +917,12 @@ object CompletableFuture {
       return delayer.schedule(command, delay, unit)
 
     private[concurrent] final class DaemonThreadFactory extends ThreadFactory {
-      override def newThread(r: Runnable): Thread = {
-        val t: Thread = new Thread(r)
-        t.setDaemon(true)
-        t.setName("CompletableFutureDelayScheduler")
-        t
-      }
+      override def newThread(r: Runnable): Thread =
+        Thread
+          .ofPlatform()
+          .name("CompletableFutureDelayScheduler")
+          .daemon()
+          .unstarted(r)
     }
 
     private[concurrent] val delayer: ScheduledThreadPoolExecutor =

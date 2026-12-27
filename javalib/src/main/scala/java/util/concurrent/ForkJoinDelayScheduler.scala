@@ -53,10 +53,11 @@ private[concurrent] final class ForkJoinDelayScheduler(
   private def ensureThread(): Boolean =
     thread != null || {
       try {
-        val th = new Thread(this, "ForkJoinPool-delayScheduler")
-        th.setDaemon(true)
-        th.start()
-        thread = th
+        thread = Thread
+          .ofPlatform()
+          .name("ForkJoinPool-delayScheduler")
+          .daemon()
+          .start(this)
         true
       } catch { case _: Throwable => false }
     }
