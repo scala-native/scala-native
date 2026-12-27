@@ -26,8 +26,7 @@ class ScalaNativeSBTRunner(
     javacCmd: File,
     scalacArgs: Array[String],
     args: Array[String],
-    val options: ScalaNativePartestOptions,
-    val scalaVersion: String
+    val options: ScalaNativePartestOptions
 ) extends SBTRunner(
       RunnerSpec.forArgs(args),
       partestFingerprint,
@@ -124,8 +123,7 @@ class ScalaNativeSBTRunner(
     super.runTestsForFiles(kindFiles.filter(testFilter), kind)
   }
 
-  private lazy val listDir =
-    s"/scala/tools/partest/scalanative/$scalaVersion"
+  private final val listDir = "/scala/tools/partest/scalanative/2.13"
 
   private lazy val denylistedTests = {
     val source = scala.io.Source

@@ -224,6 +224,9 @@ run/i14198.scala
 run/i4659b.scala
 run/instanceof-serializable.scala
 
+# Line numbers in stack traces, partests are built without debug metadata
+run-macros/splice-position
+
 # Names of Enumeration values are resolved using reflection
 run/t3719.scala
 
@@ -231,49 +234,23 @@ run/t3719.scala
 run/t4536.scala
 
 # Excluded by the compiler when using TASTy of the standard library, see neg-scala2-library-tasty.excludelist
-neg/f-interpolator-neg.scala
 neg/i8752.scala
 
 # Does not compile using JDK 25 or newer, its class IO is ambiguous with java.lang.IO
 pos-custom-args/captures/fill-cbn.scala
 
-## Bugs or missing features of Scala Native, to be enabled when fixed
+# Bug of the Scala compiler: LambdaLift passes a strict local val to its own initializer, VerifyError on the JVM
+pos/i17135.scala
 
-# Thread.getStackTrace returns an empty array
-run/i2738.scala
-run/i3006.scala
-run/i3006b.scala
-run/inline-trait-non-inline-blocks-inlining.scala
-run/specialized-trait-all-general-raw.scala
-run/specialized-trait-call-method-in-other-file
-run/specialized-trait-check-specialized-method-called.scala
-run/specialized-trait-diamond
-run/specialized-trait-erasure-impl-classes.scala
-run/specialized-trait-inline-specialization-macro
-run/specialized-trait-inline-specialized-instance
-run/specialized-trait-inline-specialized-instance-hidden
-run/specialized-trait-inline-specialized-instance-with-specialization
-run/specialized-trait-list-of-specialized-trait.scala
-run/specialized-trait-masked-inline-specialization-via-inlining.scala
-run/specialized-trait-masked-inline-specialized.scala
-run/specialized-trait-multiple-package-same-file-nested.scala
-run/specialized-trait-multiple-package-same-file.scala
-run/specialized-trait-package
-run/specialized-trait-package-contains-object-multi-file
-run/specialized-trait-package-contains-object.scala
-run/t8199.scala
+## Bugs or missing features of Scala Native, to be enabled when fixed
 
 # Compiler plugin crash, structural call with an Array argument
 pos/i25947.scala
 run/i11043.scala
 run/i25947.scala
 
-# Stack trace of an exception starts with its constructor
-run-macros/splice-position
-
-# key not found, crash of the compiler plugin
+# Macro creates an instance of a Java annotation, crash of the compiler plugin
 neg/27078
-pos/i17135.scala
 
 # Compiler bug, -Ycheck reports a class defined twice if any plugin adds a phase
 # after moveStatic, even an empty one. Both classes are generated correctly

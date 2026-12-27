@@ -2,7 +2,7 @@ package tools
 
 import org.junit.Assert.assertEquals
 
-/** Replacement of the helper used by the tests of the Scala 3 standard library.
+/** Replacement of the helper used by the tests of the Scala standard library.
  *
  *  The original one measures allocated memory using JVM management beans. Scala
  *  Native has no equivalent of it, so only the results are checked here. It

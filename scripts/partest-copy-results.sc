@@ -14,18 +14,17 @@ val kinds = List("neg", "run", "pos")
   Allows to create diff files based on expected result"""
 )
 def main(
-    @arg(doc = "Scala version used for fetching sources")
-    scalaVersion: String,
     createDiff: Boolean = true,
     outputDir: os.Path = pwd / "scala-partest-results"
 ) = {
   implicit val wd: os.Path = pwd
 
-  val resultsDir = outputDir / scalaVersion
-
   val partestTestsDir = pwd / "scala-partest-tests" /
     RelPath("src/test/resources") /
-    RelPath("scala/tools/partest/scalanative") / scalaVersion
+    RelPath("scala/tools/partest/scalanative/2.13")
+  val scalaVersion = read(partestTestsDir / "scala-version.txt").trim
+
+  val resultsDir = outputDir / scalaVersion
 
   val partestSourcesDir =
     pwd / "scala-partest" / "fetchedSources" / scalaVersion

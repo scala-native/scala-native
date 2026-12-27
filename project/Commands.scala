@@ -247,10 +247,13 @@ object Commands {
           .map(command => (command +: args).mkString(" ")) ::: state
     }
 
+  // Skips projects not defined for the given version, e.g. partests for Scala 2.12
   private def tasks(version: String, task: String)(
       projects: MultiScalaProject*
   ): List[String] =
-    projects.toList.map(p => s"${p.forBinaryVersion(version).id}/$task")
+    projects.toList
+      .flatMap(_.forBinaryVersionIfDefined(version))
+      .map(p => s"${p.id}/$task")
 
   private def allTasks(task: String, projects: Seq[Project]): String =
     projects.map(p => s"${p.id}/$task").mkString("all ", " ", "")

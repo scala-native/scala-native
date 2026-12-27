@@ -3,7 +3,7 @@
 # Compiled as a part of the main sources
 tools/AssertUtil.scala
 
-# Replaced with the Scala Native implementation in src/test/scala-3
+# Replaced with the Scala Native implementation in src/test/scala
 tools/AllocationTest.scala
 
 # Java serialization

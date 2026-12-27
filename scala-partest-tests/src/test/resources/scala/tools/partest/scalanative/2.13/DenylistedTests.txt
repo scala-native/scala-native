@@ -1,12 +1,4 @@
-# Ported from Scala.js, might not be exhaustive enough (some Denylisted tests may actually work in SN)
-
-#
-# POS
-#
-
-# Spuriously fails too often, and causes other subsequent tests to fail too
-# Note that this test, by design, stress-tests type checking
-pos/t6367.scala
+# Ported from Scala.js
 
 #
 # NEG
@@ -21,9 +13,17 @@ neg/t8755
 neg/t8755b
 neg/t8755c
 neg/t7494-right-after-before
+neg/macro-bundle-need-qualifier.scala
+neg/t11952b.scala
+neg/t12494.scala
+neg/t6446-additional
+neg/t6446-list
+neg/t6446-missing
+neg/t6446-show-phases.scala
+neg/t7494-no-options
 
 # Not deterministic order of warnings
-neg/case-collision.scala 
+neg/case-collision.scala
 
 #
 # RUN
@@ -41,18 +41,86 @@ run/t13307b
 run/pr11021
 run/t12301b
 run/t13110
+run/t9714
+run/t12523
+run/t4317
+run/t4238
+run/t2296c
+run/t4119
+run/t4283
+run/t4891
+run/t6168
+run/t6168b
+run/t6240a
+run/t6240b
+run/t6548
+run/t6989
+run/t7008
+run/t7246
+run/t7246b
+run/t7359
+run/t7439
+run/t7455
+run/t7510
+run/t7582-private-within
+run/t7582
+run/t7582b
+run/t3897
+run/t7374
+run/t3452e
+run/t3452g
+run/t3452d
+run/t3452b
+run/t3452a
+run/t1430
+run/t4729
+run/t8442
+run/t8601e
+run/t9298
+run/t9298b
+run/t9359
+run/t7741a
+run/t7741b
+run/bcodeInlinerMixed
+run/t9268
+run/t9489
+run/t9915
+run/t10059
+run/t1459
+run/t1459generic
+run/t3236
+run/t9013
+run/t10231
+run/t10067
+run/t10249
+run/sd143
+run/t4283b
+run/t7936
+run/t7936b
+run/t9937
+run/t10368
+run/t10334b
+run/sd304
+run/t10450
+run/t10042
+run/t10699
+run/t9529
+run/t9529-types
+run/t10490
+run/t10490-2
+run/t10889
+run/t3899
+run/t11373
+run/t8928
 
 ## Uses testkit java files
 run/small-seq-apply.scala
 
-# Using parts of the javalib we don't plan to support
-
+# Java serialization
 run/t5018.scala
 run/t3667.scala
 run/t3038d.scala
-run/shutdownhooks.scala
 run/t5590.scala
-run/t3895b.scala
 run/t5974.scala
 run/t5262.scala
 run/serialize-stream.scala
@@ -60,48 +128,7 @@ run/lambda-serialization-gc.scala
 run/t9390.scala
 run/t9390b.scala
 run/t9390c.scala
-run/t2849.scala
-run/t10488.scala
-run/various-flat-classpath-types.scala
-
-# Uses j.l.Class stubs
-run/t9437a.scala
-run/t12002.scala
-run/BoxUnboxTest.scala
-run/module-serialization-proxy-class-unload.scala
-run/t12481.scala
-
-# Uses java.math.BigDecimal / BigInteger : but failures not due to them
-run/is-valid-num.scala
-
-# Documented semantic difference on String.split(x: Array[Char])
-run/t0325.scala
-
-# Uses java.security
-run/t2318.scala
-
-# Tries to catch java.lang.StackOverflowError
-run/t6154.scala
-
-# Using java.util.Locale
-run/f-interpolator-unit.scala
-
-# Using java.util.concurrent.ConcurrentSkipListMap() + java.util.Timer
-run/t12572.scala
-
-# Using java.util.concurrent.CompletionStage + java.util.concurrent.CompletableFuture
-run/t12918.scala
-
-# Taking too much time >60sec
-run/t2417.scala
-run/t3989.scala
-
-# Using IO
-
-run/t6488.scala
 run/t6988.scala
-
-# Object{Output|Input}Streams
 run/t12774.scala
 run/defaults-serizaliable-no-forwarders.scala
 run/defaults-serizaliable-with-forwarders.scala
@@ -118,24 +145,46 @@ run/t10244.scala
 run/t10522.scala
 run/t11255
 run/transient-object.scala
+run/enums.scala
 
-# Using System.getProperties
-
+# Use the compiler or scala-reflect
+run/t3895b.scala
+run/various-flat-classpath-types.scala
+run/t6488.scala
 run/t4426.scala
-
-# Using Await
-
-run/t7336.scala
 run/t7775.scala
+run/inferred-structural-3.scala
+run/repeatedHKtoString.scala
+run/sd884.scala
+run/sd884b
+run/t10240.scala
+run/t12074-norange.scala
+run/t13038.scala
+run/t13087
+run/t13115.scala
+run/t13140.scala
+run/t8859.scala
+run/t9152
 
-# Using detailed stack trace
-run/t6308.scala
+# Not implemented parts of JDK: java.text formatting, javax.script, SecurityManager
+run/t10488.scala
+run/t2318.scala
+run/f-interpolator-unit.scala
+
+# Never exits, the Timer is not cancelled
+run/t12572.scala
+
+# Stack trace misses the static forwarders of trait methods, specific to the JVM
 run/t10277.scala
 run/t10277b.scala
 
 # Using reflection
-##java.lang.SuppressWarnings + java.lang.Deprecated
+run/t9437a.scala
+run/t12002.scala
+run/BoxUnboxTest.scala
+run/module-serialization-proxy-class-unload.scala
 run/t9400.scala
+run/t8946.scala
 
 run/t12799
 run/reflection-package-name-conflict
@@ -271,7 +320,6 @@ run/macro-reify-typetag-typeparams-tags
 run/macro-reify-typetag-notypeparams
 run/macro-undetparams-implicitval
 run/manifests-new.scala
-run/manifests-old.scala
 run/no-pickle-skolems
 run/position-val-def.scala
 run/reflect-priv-ctor.scala
@@ -614,10 +662,6 @@ run/dotty-i11332b.scala
 run/dotty-t12348.scala
 run/t12348.scala
 
-# Uses reflection indirectly through
-# scala.runtime.ScalaRunTime.replStringOf
-run/t6634.scala
-
 # Using reflection to invoke macros. These tests actually don't require
 # or test reflection, but use it to separate compilation units nicely.
 # It's a pity we cannot use them
@@ -635,10 +679,10 @@ run/macro-reflective-mamd-normal-mi
 # Using macros, but indirectly creating calls to reflection
 run/macro-reify-unreify
 
-# Using Enumeration in a way we cannot fix
-
-run/enums.scala
+# Names of Enumeration values are resolved using reflection
 run/t3719.scala
+
+# Warnings of the compiler plugin about Enumeration are errors with -Xfatal-warnings
 run/t8611b.scala
 
 # Playing with classfile format
@@ -686,7 +730,6 @@ run/repl-paste-raw.scala
 run/repl-paste-4.scala
 run/t7801.scala
 run/repl-backticks.scala
-run/t6633.scala
 run/repl-inline.scala
 run/repl-class-based-term-macros.scala
 run/repl-always-use-instance.scala
@@ -987,80 +1030,6 @@ run/t8935-object.scala
 # partest.JavapTest
 run/t8608-no-format.scala
 
-# Using .java source files
-run/t9714
-run/t12523
-run/t4317
-run/t4238
-run/t2296c
-run/t4119
-run/t4283
-run/t4891
-run/t6168
-run/t6168b
-run/t6240a
-run/t6240b
-run/t6548
-run/t6989
-run/t7008
-run/t7246
-run/t7246b
-run/t7359
-run/t7439
-run/t7455
-run/t7510
-run/t7582-private-within
-run/t7582
-run/t7582b
-run/t3897
-run/t7374
-run/t3452e
-run/t3452g
-run/t3452d
-run/t3452b
-run/t3452a
-run/t1430
-run/t4729
-run/t8442
-run/t8601e
-run/t9298
-run/t9298b
-run/t9359
-run/t7741a
-run/t7741b
-run/bcodeInlinerMixed
-run/t9268
-run/t9489
-run/t9915
-run/t10059
-run/t1459
-run/t1459generic
-run/t3236
-run/t9013
-run/t10231
-run/t10067
-run/t10249
-run/sd143
-run/t4283b
-run/t7936
-run/t7936b
-run/t9937
-run/t10368
-run/t10334b
-run/sd304
-run/t10450
-run/t10042
-run/t10699
-run/t9529
-run/t9529-types
-run/t10490
-run/t10490-2
-run/t10889
-run/t3899
-run/t11373
-run/t8928
-
-
 # Using partest.Properties (nest.Runner)
 run/t4294.scala
 run/tailcalls.scala
@@ -1074,78 +1043,9 @@ run/scalapInvokedynamic.scala
 # Not a valid main method
 run/t7448.scala
 
-# Using Manifests (which use Class.getInterfaces)
-run/valueclasses-manifest-existential.scala
-run/existentials3-old.scala
-run/t2236-old.scala
-run/interop_manifests_are_classtags.scala
-run/valueclasses-manifest-generic.scala
-run/valueclasses-manifest-basic.scala
-run/t1195-old.scala
-run/t3758-old.scala
-run/t4110-old.scala
-run/t6246.scala
-
-
-# Using ScalaRunTime.stringOf
-run/value-class-extractor-seq.scala
-
 # Custom invoke dynamic node + uses .java sources
 run/indy-via-macro
 run/indy-via-macro-with-dynamic-args
-run/indy-via-macro-class-constant-bsa 
+run/indy-via-macro-class-constant-bsa
 run/indy-via-macro-method-type-bsa
 run/indy-via-macro-reflector
-
-# TODO:
-### Bugs
-## Compiler
-run/anyval-box-types.scala
-run/t11665.scala
-
-## Uses the compiler at runtime (DirectTest, ReplTest, ToolBox, nsc.Global)
-run/inferred-structural-3.scala
-run/repeatedHKtoString.scala
-run/sd884.scala
-run/sd884b
-run/t10240.scala
-run/t12074-norange.scala
-run/t13038.scala
-run/t13087
-run/t13115.scala
-run/t13140.scala
-run/t8859.scala
-run/t9152
-
-## Uses scala.tools.testkit.ReflectUtil
-run/t8946.scala
-
-## JVM compliance
-run/t5680.scala
-run/t2755.scala
-
-
-## Fails
-run/classtags-cached.scala
-run/sip23-cast-1.scala
-
-# Infinite loop
-run/stream-gc.scala
-
-## Check not passing
-run/t266.scala
-run/t4300.scala
-run/t8334.scala
-run/t8803.scala
-run/t9697.scala
-
-
-# Checks compiler phases
-neg/macro-bundle-need-qualifier.scala
-neg/t11952b.scala
-neg/t12494.scala
-neg/t6446-additional
-neg/t6446-list
-neg/t6446-missing
-neg/t6446-show-phases.scala
-neg/t7494-no-options
