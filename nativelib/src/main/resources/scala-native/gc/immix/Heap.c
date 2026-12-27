@@ -463,7 +463,11 @@ static void Heap_releaseFreeBlocks(Heap *heap, uint32_t count) {
             continue;
         }
         BlockMeta *first = current;
-        count -= Heap_ReleaseBlocks(heap, &first, size);
+        if (Heap_AlignToPages(heap, &first, &size)) {
+            if (!Heap_ReleaseBlocks(heap, first, size))
+                break;
+            count -= size;
+        }
     }
     Heap_TrimReleasedTail(heap);
     Heap_rebuildFreeLists(heap);

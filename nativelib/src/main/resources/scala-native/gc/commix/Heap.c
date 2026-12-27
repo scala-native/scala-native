@@ -377,25 +377,35 @@ void Heap_ReleaseIfNeeded(Heap *heap, bool explicitCollection) {
     mutex_lock(&heap->sweep.growMutex);
     uint32_t count = Heap_ReleasableBlocks(
         heap, (uint32_t)blockAllocator.freeBlockCount, explicitCollection);
-    while (count > 0) {
+    // Blocks that share a page with others stay out until the end, or they
+    // would be polled again
+    LocalBlockList kept[SUPERBLOCK_LIST_SIZE];
+    for (int i = 0; i < SUPERBLOCK_LIST_SIZE; i++)
+        LocalBlockList_Clear(&kept[i]);
+    uint32_t minCount = Heap_MinReleasedBlocks();
+    bool accepted = true;
+    while (accepted && count >= minCount) {
         uint32_t size;
         BlockMeta *first =
             BlockAllocator_PollForRelease(&blockAllocator, count, &size);
         if (first == NULL)
             break;
         BlockMeta *released = first;
-        uint32_t releasedCount = Heap_ReleaseBlocks(heap, &released, size);
-        if (releasedCount == 0) {
-            BlockAllocator_ReturnPolled(&blockAllocator, first, size);
-            break;
-        }
+        uint32_t releasedCount = size;
+        if (Heap_AlignToPages(heap, &released, &releasedCount))
+            accepted = Heap_ReleaseBlocks(heap, released, releasedCount);
+        else
+            releasedCount = 0;
+        if (!accepted)
+            releasedCount = 0;
         BlockMeta *rest = released + releasedCount;
-        BlockAllocator_ReturnPolled(&blockAllocator, first,
-                                    (uint32_t)(released - first));
-        BlockAllocator_ReturnPolled(&blockAllocator, rest,
-                                    (uint32_t)(first + size - rest));
+        BlockAllocator_KeepPolled(&blockAllocator, kept, first,
+                                  (uint32_t)(released - first));
+        BlockAllocator_KeepPolled(&blockAllocator, kept, rest,
+                                  (uint32_t)(first + size - rest));
         count -= releasedCount;
     }
+    BlockAllocator_ReturnKept(&blockAllocator, kept);
     Heap_TrimReleasedTail(heap);
     BlockAllocator_Release(&blockAllocator);
     mutex_unlock(&heap->sweep.growMutex);

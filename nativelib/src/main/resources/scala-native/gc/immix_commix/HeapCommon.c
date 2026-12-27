@@ -103,33 +103,46 @@ static bool Heap_decommitInner(void *start, size_t size) {
     return from < to && memoryDecommit((void *)from, to - from);
 }
 
+/** The fewest blocks in a row that hold a whole page, wherever they start. */
+uint32_t Heap_MinReleasedBlocks(void) {
+    size_t page = memoryPageSize();
+    return page <= BLOCK_TOTAL_SIZE
+               ? 1
+               : (uint32_t)(2 * (page / BLOCK_TOTAL_SIZE) - 1);
+}
+
+/**
+ * Narrows [*first, *first + *count) to the blocks that share no page with a
+ * block outside of the range, false if there are none.
+ */
+bool Heap_AlignToPages(Heap *heap, BlockMeta **first, uint32_t *count) {
+    size_t page = memoryPageSize();
+    if (page <= BLOCK_TOTAL_SIZE)
+        return *count > 0;
+    uint32_t pageBlocks = (uint32_t)(page / BLOCK_TOTAL_SIZE);
+    uintptr_t address = (uintptr_t)BlockMeta_GetBlockStart(
+        heap->blockMetaStart, heap->heapStart, *first);
+    uint32_t skipped =
+        (uint32_t)((page - address % page) % page / BLOCK_TOTAL_SIZE);
+    if (skipped >= *count)
+        return false;
+    *first += skipped;
+    *count = (*count - skipped) / pageBlocks * pageBlocks;
+    return *count > 0;
+}
+
 /**
  * Gives the memory of the free blocks [*first, *first + count) back to the OS
- * and takes them out of the heap size. The caller keeps them out of the block
- * allocator. Leaves out blocks that share a page with a block outside of the
- * range: sets `first` to the first block released, and returns their number, 0
- * if the OS took none.
+ * and takes them out of the heap size, false if the OS refuses. The range is
+ * from Heap_AlignToPages, the caller keeps it out of the block allocator.
  */
-uint32_t Heap_ReleaseBlocks(Heap *heap, BlockMeta **first, uint32_t count) {
-    uint32_t index = BlockMeta_GetBlockIndex(heap->blockMetaStart, *first);
-    size_t page = memoryPageSize();
-    if (page > BLOCK_TOTAL_SIZE) {
-        uint32_t pageBlocks = (uint32_t)(page / BLOCK_TOTAL_SIZE);
-        uintptr_t address =
-            (uintptr_t)Block_GetStartFromIndex(heap->heapStart, index);
-        uint32_t skipped =
-            (uint32_t)((page - address % page) % page / BLOCK_TOTAL_SIZE);
-        if (skipped >= count)
-            return 0;
-        index += skipped;
-        count = (count - skipped) / pageBlocks * pageBlocks;
-    }
+bool Heap_ReleaseBlocks(Heap *heap, BlockMeta *first, uint32_t count) {
+    uint32_t index = BlockMeta_GetBlockIndex(heap->blockMetaStart, first);
     word_t *start = Block_GetStartFromIndex(heap->heapStart, index);
-    if (count == 0 || !memoryDecommit(start, (size_t)count * BLOCK_TOTAL_SIZE))
-        return 0;
-    *first = BlockMeta_GetFromIndex(heap->blockMetaStart, index);
+    if (!memoryDecommit(start, (size_t)count * BLOCK_TOTAL_SIZE))
+        return false;
     for (uint32_t i = 0; i < count; i++)
-        BlockMeta_SetFlag(*first + i, block_released);
+        BlockMeta_SetFlag(first + i, block_released);
     memset(&heap->blockDirty[index], 0, count);
 #ifndef _WIN32
     // The cleared metadata of a free block is all zero. Windows would fault on
@@ -145,7 +158,7 @@ uint32_t Heap_ReleaseBlocks(Heap *heap, BlockMeta **first, uint32_t count) {
     __atomic_fetch_sub(&heap->blockCount, count, __ATOMIC_RELAXED);
     heap->heapSize -= (size_t)count * SPACE_USED_PER_BLOCK;
     GC_LOG_DEBUG("Released %" PRIu32 " blocks at %p", count, (void *)start);
-    return count;
+    return true;
 }
 
 static void Heap_addFreeBlocks(Heap *heap, BlockMeta *first, uint32_t count) {
@@ -211,10 +224,10 @@ static uint32_t Heap_reclaim(Heap *heap, BlockMeta *current, BlockMeta *limit,
 
 /**
  * The lowest `count` blocks in a row that are free once their released ones,
- * counted in `released`, are reclaimed. Commix only looks at released blocks:
- * others flagged free can be in the batch of a running thread.
+ * counted in `released`, are reclaimed. All are released ones, unless `mixed`.
  */
-static BlockMeta *Heap_findRun(Heap *heap, uint32_t count, uint32_t *released) {
+static BlockMeta *Heap_findRun(Heap *heap, uint32_t count, bool mixed,
+                               uint32_t *released) {
     BlockMeta *end = (BlockMeta *)heap->blockMetaEnd;
     uint32_t size = 0;
     *released = 0;
@@ -223,15 +236,18 @@ static BlockMeta *Heap_findRun(Heap *heap, uint32_t count, uint32_t *released) {
         if (BlockMeta_IsReleased(block)) {
             size++;
             (*released)++;
-#ifdef SCALANATIVE_GC_IMMIX
-        } else if (BlockMeta_IsFree(block)) {
+        } else if (mixed && BlockMeta_IsFree(block)) {
             size++;
-#endif
         } else {
             size = 0;
             *released = 0;
         }
-        if (size == count)
+        if (size > count) {
+            size--;
+            if (BlockMeta_IsReleased(block - count))
+                (*released)--;
+        }
+        if (size == count && *released > 0)
             return block + 1 - count;
     }
     return NULL;
@@ -241,8 +257,8 @@ static BlockMeta *Heap_findRun(Heap *heap, uint32_t count, uint32_t *released) {
  * Adds free blocks to the heap, released ones first if `reuse` is set. With
  * `contiguous`, an allocation needs `count` blocks in a row: released blocks
  * that are scattered do not serve it, so the heap's range is extended instead.
- * With no room for that either, all released blocks are returned, for the next
- * collection to join them with their free neighbours.
+ * With no room for that either, Commix returns those between free blocks, and
+ * if there is no such run all of them, for the next collection to join.
  * False when the allocation cannot succeed, or if nothing was added. Needs the
  * block allocator's lock. Immix has to end the block allocator's sweep after.
  */
@@ -254,16 +270,35 @@ bool Heap_AddBlocks(Heap *heap, uint32_t count, bool contiguous, bool reuse) {
     if (contiguous) {
         if (reuse && released > 0) {
             uint32_t inRun;
-            BlockMeta *run = Heap_findRun(heap, count, &inRun);
-            if (run != NULL)
-                return Heap_reclaim(heap, run, run + count, inRun) == inRun;
+#ifdef SCALANATIVE_GC_IMMIX
+            BlockMeta *run = Heap_findRun(heap, count, true, &inRun);
+#else
+            // Others flagged free can be in the batch of a running thread
+            BlockMeta *run = Heap_findRun(heap, count, false, &inRun);
+#endif
+            if (run != NULL &&
+                Heap_reclaim(heap, run, run + count, inRun) == inRun)
+                return true;
         }
         if (count <= room)
             return Heap_extend(heap, count);
         if (released == 0)
             return false;
         // Not reusable yet: the allocation is retried after the sweep
-        return !reuse || Heap_reclaim(heap, start, end, released) == released;
+        if (!reuse)
+            return true;
+#ifdef SCALANATIVE_GC_COMMIX
+        // The block allocator finds a joined run by its power of 2 only
+        if ((count & (count - 1)) == 0) {
+            uint32_t inRun;
+            BlockMeta *run = Heap_findRun(heap, count, true, &inRun);
+            if (run != NULL &&
+                Heap_reclaim(heap, run, run + count, inRun) == inRun)
+                return true;
+        }
+#endif
+        // Each retry has fewer released blocks left, so they end
+        return Heap_reclaim(heap, start, end, released) > 0;
     }
     uint32_t reclaimed = reuse ? Heap_reclaim(heap, start, end, count) : 0;
     uint32_t extension = count - reclaimed;

@@ -461,13 +461,24 @@ BlockMeta *BlockAllocator_PollForRelease(BlockAllocator *blockAllocator,
     return superblock;
 }
 
-void BlockAllocator_ReturnPolled(BlockAllocator *blockAllocator,
-                                 BlockMeta *first, uint32_t count) {
+void BlockAllocator_KeepPolled(BlockAllocator *blockAllocator,
+                               LocalBlockList *kept, BlockMeta *first,
+                               uint32_t count) {
     atomic_fetch_add_explicit(&blockAllocator->freeBlockCount, count,
                               memory_order_relaxed);
-    BlockAllocator_splitAndAdd(blockAllocator, first, count);
+    BlockAllocator_splitAndAddLocal(blockAllocator, kept, first, count);
     atomic_fetch_add_explicit(&blockAllocator->sweptFreeBlockCount, count,
                               memory_order_relaxed);
+}
+
+void BlockAllocator_ReturnKept(BlockAllocator *blockAllocator,
+                               LocalBlockList *kept) {
+    for (int i = 0; i < SUPERBLOCK_LIST_SIZE; i++) {
+        if (kept[i].first != NULL)
+            BlockList_PushAll(&blockAllocator->freeSuperblocks[i],
+                              blockAllocator->blockMetaStart, kept[i].first,
+                              kept[i].last);
+    }
 }
 
 void BlockAllocator_FinishCoalescing(BlockAllocator *blockAllocator) {

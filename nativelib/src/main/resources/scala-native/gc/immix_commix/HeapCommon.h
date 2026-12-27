@@ -49,7 +49,9 @@ static inline void Heap_markBlocksDirty(Heap *heap, BlockMeta *first,
 bool Heap_isGrowingPossible(Heap *heap, uint32_t incrementInBlocks);
 uint32_t Heap_ReleasableBlocks(Heap *heap, uint32_t freeBlocks,
                                bool explicitCollection);
-uint32_t Heap_ReleaseBlocks(Heap *heap, BlockMeta **first, uint32_t count);
+uint32_t Heap_MinReleasedBlocks(void);
+bool Heap_AlignToPages(Heap *heap, BlockMeta **first, uint32_t *count);
+bool Heap_ReleaseBlocks(Heap *heap, BlockMeta *first, uint32_t count);
 bool Heap_AddBlocks(Heap *heap, uint32_t count, bool contiguous, bool reuse);
 void Heap_Regrow(Heap *heap);
 void Heap_TrimReleasedTail(Heap *heap);
