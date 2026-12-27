@@ -66,7 +66,8 @@ object Main {
     }
   }
 
-  // Leaves no references to dead objects on the main thread's stack
+  // Leaves no references to dead objects in the main thread's stack and
+  // registers, where a single one can keep a whole list alive
   private def onNewThread(body: => Unit): Unit = {
     @volatile var error: Throwable = null
     val thread = new Thread(() =>
@@ -118,12 +119,19 @@ object Main {
     )
   }
 
+  // The heap size with a live set, which is garbage on return
+  private def grownWithLiveSet(seed: Long): Long = {
+    @volatile var grown = 0L
+    onNewThread {
+      check(build(seed), seed)
+      grown = heapMiB()
+    }
+    grown
+  }
+
   def main(args: Array[String]): Unit = {
     onNewThread(largeArrayAfterRelease())
-    var live = build(1L)
-    check(live, 1L)
-    val grown = heapMiB()
-    live = null
+    val grown = grownWithLiveSet(1L)
     System.gc()
     // Commix sweeps after System.gc() returns, and releases at the sweep's end
     System.gc()
@@ -132,10 +140,7 @@ object Main {
     assert(grown >= 320, s"heap did not grow: $grown MiB")
     assert(released * 4 < grown, s"heap not released: $released MiB")
 
-    live = build(2L)
-    check(live, 2L)
-    val regrown = heapMiB()
-    live = null
+    val regrown = grownWithLiveSet(2L)
     val churned = churnUntilHalfOf(regrown)
     val shrunk = heapMiB()
     println(s"heap: regrown $regrown MiB, after $churned x 64 MiB $shrunk MiB")
