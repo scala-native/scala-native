@@ -129,7 +129,42 @@ object Main {
     grown
   }
 
-  def main(args: Array[String]): Unit = {
+  // Neither the free end of the heap nor the room above it is large enough for
+  // the array, only both together
+  private def largeArrayAtHeapLimit(filledMiB: Int): Unit = {
+    val MiB = 1 << 20
+    val kept = new Array[Array[Byte]](6)
+    onNewThread {
+      val live = new Array[Array[Byte]](filledMiB)
+      var i = 0
+      while (i < live.length) {
+        live(i) = new Array[Byte](MiB)
+        if (i < kept.length) kept(i) = live(i)
+        i += 1
+      }
+    }
+    onNewThread { System.gc(); System.gc() }
+    val heap = heapMiB()
+    val room = (Runtime.getRuntime().maxMemory() >> 20) - heap
+    val size = room + (heap - 16) / 2
+    println(s"heap: $heap of ${heap + room} MiB, allocating $size MiB")
+    // Commix can fit 12 MiB in the initial heap, which does not end free
+    if (filledMiB < 16 && size <= room) return
+    assert(size > room, s"heap too small: $heap MiB")
+    // Collections in quick succession grow a small heap
+    Thread.sleep(1000)
+    onNewThread {
+      val large = new Array[Byte](size.toInt * MiB)
+      assert(large.forall(_ == 0), "large array not zeroed")
+    }
+    assert(kept.forall(_.forall(_ == 0)), "kept arrays changed")
+  }
+
+  def main(args: Array[String]): Unit =
+    if (args.isEmpty) releaseAndReuse()
+    else largeArrayAtHeapLimit(args(0).toInt)
+
+  private def releaseAndReuse(): Unit = {
     onNewThread(largeArrayAfterRelease())
     val grown = grownWithLiveSet(1L)
     System.gc()

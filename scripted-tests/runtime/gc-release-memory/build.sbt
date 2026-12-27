@@ -29,8 +29,22 @@ lazy val runRelease = taskKey[Unit](
 runRelease := {
   implicit val conv: xsbti.FileConverter = Keys.fileConverter.value
   val binary = nativeExecutable((Compile / nativeLink).value)
-  val proc = new ProcessBuilder(binary.getAbsolutePath)
-  proc.environment().put("GC_MAXIMUM_HEAP_SIZE", "2G")
+  runBinary(binary, "GC_MAXIMUM_HEAP_SIZE" -> "2G")()
+  // MiB of arrays to fill the heap with: it shrinks after the second one only
+  Seq("12", "48").foreach { filled =>
+    runBinary(
+      binary,
+      "GC_INITIAL_HEAP_SIZE" -> "16M",
+      "GC_MAXIMUM_HEAP_SIZE" -> "64M"
+    )(filled)
+  }
+}
+
+def runBinary(binary: java.io.File, env: (String, String)*)(
+    args: String*
+): Unit = {
+  val proc = new ProcessBuilder((binary.getAbsolutePath +: args): _*)
+  env.foreach { case (key, value) => proc.environment().put(key, value) }
   proc.inheritIO()
 
   val running = proc.start()

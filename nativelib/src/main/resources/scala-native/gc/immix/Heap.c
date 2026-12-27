@@ -572,7 +572,8 @@ bool Heap_TryGrow(Heap *heap, uint32_t increment, bool contiguous) {
 #ifdef SCALANATIVE_MULTITHREADING_ENABLED
     atomic_thread_fence(memory_order_seq_cst);
 #endif
-    bool reuse = heap->releasedBlockCount > 0;
+    // A contiguous run can join new, released and free blocks
+    bool reuse = contiguous || heap->releasedBlockCount > 0;
     size_t sizeBefore = heap->heapSize;
     bool grown = (contiguous || Heap_isGrowingPossible(heap, increment)) &&
                  Heap_AddBlocks(heap, increment, contiguous, reuse);

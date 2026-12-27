@@ -254,9 +254,42 @@ static BlockMeta *Heap_findRun(Heap *heap, uint32_t count, bool mixed,
 }
 
 /**
+ * Extends the free blocks that end the heap's range to `count` in a row. Works
+ * when there is no room, or the OS has no memory, for all `count` above them.
+ */
+static bool Heap_extendTail(Heap *heap, uint32_t count) {
+    BlockMeta *start = (BlockMeta *)heap->blockMetaStart;
+    BlockMeta *end = (BlockMeta *)heap->blockMetaEnd;
+    BlockMeta *tail = end;
+    uint32_t released = 0;
+#ifdef SCALANATIVE_GC_COMMIX
+    // Free blocks can be in the batch of a running thread, these are not
+    tail = BlockAllocator_JoinTail(&blockAllocator, end);
+    if ((uint32_t)(end - tail) >= count)
+        return true;
+    // Those in the free lists are joined by the next collection
+    if (tail < end)
+        start = tail;
+#endif
+    while (tail > start && (uint32_t)(end - tail) < count &&
+           (BlockMeta_IsFree(tail - 1) || BlockMeta_IsReleased(tail - 1))) {
+        tail--;
+        if (BlockMeta_IsReleased(tail))
+            released++;
+    }
+    uint32_t missing = count - (uint32_t)(end - tail);
+    if (tail == end || missing == 0 ||
+        missing > heap->maxBlockCount - Heap_blockRange(heap))
+        return false;
+    return Heap_reclaim(heap, tail, end, released) == released &&
+           Heap_extend(heap, missing);
+}
+
+/**
  * Adds free blocks to the heap, released ones first if `reuse` is set. With
  * `contiguous`, an allocation needs `count` blocks in a row: released blocks
- * that are scattered do not serve it, so the heap's range is extended instead.
+ * that are scattered do not serve it, so the heap's range is extended instead,
+ * by less than `count` if need be when it ends with free blocks.
  * If that fails too, Commix returns those between free blocks, and
  * if there is no such run all of them, for the next collection to join.
  * False when the allocation cannot succeed, or if nothing was added. Needs the
@@ -281,6 +314,8 @@ bool Heap_AddBlocks(Heap *heap, uint32_t count, bool contiguous, bool reuse) {
                 return true;
         }
         if (count <= room && Heap_extend(heap, count))
+            return true;
+        if (reuse && Heap_extendTail(heap, count))
             return true;
         if (released == 0)
             return false;

@@ -60,6 +60,11 @@ void BlockAllocator_AddFreeSuperblockLocal(BlockAllocator *blockAllocator,
 // extent. With the lock held, after the sweep.
 BlockMeta *BlockAllocator_PollForRelease(BlockAllocator *blockAllocator,
                                          uint32_t max, uint32_t *count);
+// Makes the free blocks up to `end`, the heap's, one extent that blocks added
+// next join. Returns its first block, `end` if there are none outside of the
+// free lists. With the lock held, after the sweep.
+BlockMeta *BlockAllocator_JoinTail(BlockAllocator *blockAllocator,
+                                   BlockMeta *end);
 // Collects polled blocks that were not released, for BlockAllocator_ReturnKept
 void BlockAllocator_KeepPolled(BlockAllocator *blockAllocator,
                                LocalBlockList *kept, BlockMeta *first,

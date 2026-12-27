@@ -461,6 +461,33 @@ BlockMeta *BlockAllocator_PollForRelease(BlockAllocator *blockAllocator,
     return superblock;
 }
 
+BlockMeta *BlockAllocator_JoinTail(BlockAllocator *blockAllocator,
+                                   BlockMeta *end) {
+    word_t *blockMetaStart = blockAllocator->blockMetaStart;
+    uint32_t limit = BlockMeta_GetBlockIndex(blockMetaStart, end);
+    uint32_t first = limit;
+    BlockRangeVal range = blockAllocator->coalescingSuperblock;
+    uint32_t size = BlockRange_Size(range);
+    bool isTail = size > 0 && BlockRange_First(range) + size == limit;
+    if (isTail)
+        first = BlockRange_First(range);
+    BlockMeta *cursor = blockAllocator->smallestSuperblock.cursor;
+    if (cursor < blockAllocator->smallestSuperblock.limit &&
+        blockAllocator->smallestSuperblock.limit ==
+            BlockMeta_GetFromIndex(blockMetaStart, first)) {
+        if (size > 0 && !isTail)
+            BlockAllocator_splitAndAdd(
+                blockAllocator,
+                BlockMeta_GetFromIndex(blockMetaStart, BlockRange_First(range)),
+                size);
+        first = BlockMeta_GetBlockIndex(blockMetaStart, cursor);
+        blockAllocator->smallestSuperblock.cursor = NULL;
+        blockAllocator->smallestSuperblock.limit = NULL;
+        blockAllocator->coalescingSuperblock = BlockRange_Pack(first, limit);
+    }
+    return BlockMeta_GetFromIndex(blockMetaStart, first);
+}
+
 void BlockAllocator_KeepPolled(BlockAllocator *blockAllocator,
                                LocalBlockList *kept, BlockMeta *first,
                                uint32_t count) {
