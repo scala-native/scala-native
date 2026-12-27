@@ -79,6 +79,9 @@ final class NetFd(val fd: Int, stream: Boolean = true)
 
   /** Set once `SO_LINGER` may ask close to wait for queued output. */
   @volatile private[net] var lingers = false
+
+  /** Set before `shutdown(SHUT_WR)`, so writes it fails see it. */
+  @volatile private[net] var outputShut = false
   // Under `lock`: the threads inside a call that may block, by direction.
   private var readerInCall = false
   private var readerThread: pthread_t = _

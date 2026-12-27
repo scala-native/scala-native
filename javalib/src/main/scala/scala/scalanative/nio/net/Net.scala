@@ -69,6 +69,7 @@ object Net {
     val fd = rawSocket(socket.AF_INET6)
     fd >= 0 && {
       try {
+        setCloseOnExec(fd) &&
         setIntOption(fd, in.IPPROTO_IPV6, in.IPV6_V6ONLY, 0) && {
           val lo = loopback(ipv6 = !mapped)
           val sa = stackalloc[Byte](SockaddrSize)
@@ -134,15 +135,20 @@ object Net {
     } else configurePosix(fd)
 
   private def configurePosix(fd: Int): Unit = {
-    // FD_CLOEXEC is the only descriptor flag, so it can be set outright.
-    if (fcntl.fcntl(fd, fcntl.F_SETFD, fcntl.FD_CLOEXEC) == -1)
-      throw socketException("fcntl", errno)
+    if (!setCloseOnExec(fd)) throw socketException("fcntl", errno)
     val flags = fcntl.fcntl(fd, fcntl.F_GETFL, 0)
     if (flags == -1 ||
         fcntl.fcntl(fd, fcntl.F_SETFL, flags | fcntl.O_NONBLOCK) == -1)
       throw socketException("fcntl", errno)
     if (isApple) setIntOption(fd, socket.SOL_SOCKET, SO_NOSIGPIPE_APPLE, 1)
   }
+
+  /* Where sockets are not created close-on-exec (Apple), a child spawned
+   * before this runs may still inherit the fd.
+   */
+  private def setCloseOnExec(fd: Int): Boolean =
+    // FD_CLOEXEC is the only descriptor flag, so it can be set outright.
+    isWindows || fcntl.fcntl(fd, fcntl.F_SETFD, fcntl.FD_CLOEXEC) != -1
 
   // <sys/socket.h> on Darwin; not in posixlib (not POSIX).
   private final val SO_NOSIGPIPE_APPLE = 0x1022
@@ -438,9 +444,14 @@ object Net {
 
   /** `how` is [[SHUT_RD]], [[SHUT_WR]] or [[SHUT_RDWR]]. */
   def shutdown(nfd: NetFd, how: Int): Unit = nfd.use { fd =>
+    val output = how != SHUT_RD && !nfd.outputShut
+    if (output) nfd.outputShut = true
     if (socket.shutdown(fd, how) != 0) {
       val err = lastError()
-      if (err != ENOTCONN) throw socketException("shutdown", err)
+      if (err != ENOTCONN) {
+        if (output) nfd.outputShut = false
+        throw socketException("shutdown", err)
+      }
     }
   }
 
@@ -744,10 +755,10 @@ object Net {
 
   /* An error after some bytes went out ends the write with their count, so the
    * caller does not send them again; the error recurs on the next write. A
-   * close or interrupt still throws.
+   * close, interrupt or output shutdown still throws.
    */
-  private def keepsProgress(e: IOException, sent: Long): Boolean =
-    sent > 0 && !e.isInstanceOf[ClosedChannelException]
+  private def keepsProgress(nfd: NetFd, e: IOException, sent: Long): Boolean =
+    sent > 0 && !e.isInstanceOf[ClosedChannelException] && !nfd.outputShut
 
   /** Writes from `buf`. Blocking mode writes all `len` bytes; non-blocking mode
    *  returns what one send took (0 if the buffer is full).
@@ -792,7 +803,7 @@ object Net {
               null
             )
           } catch {
-            case e: IOException if keepsProgress(e, written) => WouldBlock
+            case e: IOException if keepsProgress(nfd, e, written) => WouldBlock
           }
         if (rc == WouldBlock) stop = true
         else {
@@ -861,7 +872,7 @@ object Net {
               null
             )
           } catch {
-            case e: IOException if keepsProgress(e, total) => WouldBlock
+            case e: IOException if keepsProgress(nfd, e, total) => WouldBlock
           }
         if (rc == WouldBlock) stop = true
         else {

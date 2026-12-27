@@ -535,6 +535,33 @@ class SocketChannelTest {
     assertEquals(-1, result.get())
   }
 
+  /* A writer blocked after sending part of its buffer (the peer does not
+   * read) fails asynchronously when another thread shuts the output down.
+   */
+  private def checkShutdownDuringPartialWrite(
+      write: (SocketChannel, ByteBuffer) => Any
+  ): Unit = withPair { (a, _) =>
+    assumeMultithreadingIsEnabled()
+    a.setOption[Integer](StandardSocketOptions.SO_SNDBUF, 4096)
+    // On Native, ends direct blocking calls: the write then sends in parts.
+    a.configureBlocking(false)
+    a.configureBlocking(true)
+    val src = ByteBuffer.allocate(16 << 20)
+    val writer = new Blocked("writer")(write(a, src))
+    Thread.sleep(SettleMillis)
+    assertFalse("writer blocked", writer.done)
+    a.shutdownOutput()
+    writer.assertFailedWith(classOf[AsynchronousCloseException])
+  }
+
+  @Test def shutdownOutputFailsPartialWrite(): Unit =
+    checkShutdownDuringPartialWrite((ch, src) => ch.write(src))
+
+  @Test def shutdownOutputFailsPartialGatheringWrite(): Unit =
+    checkShutdownDuringPartialWrite((ch, src) =>
+      ch.write(Array(src, ByteBuffer.allocate(16)))
+    )
+
   // C6: blocking mode
   @Test def configureBlockingToggles(): Unit = withPair { (_, b) =>
     assertSame(b, b.configureBlocking(false))
