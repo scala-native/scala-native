@@ -54,52 +54,52 @@ object atomic {
 
   // Resolved by the compiler plugin, which replaces the variable by its address
 
-  implicit final class BooleanLocation(variable: Boolean) {
+  implicit final class BooleanLocation(private val variable: Boolean) extends AnyVal {
     def atomic: AtomicBoolean = intrinsic
   }
-  implicit final class ByteLocation(variable: Byte) {
+  implicit final class ByteLocation(private val variable: Byte) extends AnyVal {
     def atomic: AtomicByte = intrinsic
   }
-  implicit final class ShortLocation(variable: Short) {
+  implicit final class ShortLocation(private val variable: Short) extends AnyVal {
     def atomic: AtomicShort = intrinsic
   }
-  implicit final class CharLocation(variable: Char) {
+  implicit final class CharLocation(private val variable: Char) extends AnyVal {
     def atomic: AtomicChar = intrinsic
   }
-  implicit final class IntLocation(variable: Int) {
+  implicit final class IntLocation(private val variable: Int) extends AnyVal {
     def atomic: AtomicInt = intrinsic
   }
-  implicit final class LongLocation(variable: Long) {
+  implicit final class LongLocation(private val variable: Long) extends AnyVal {
     def atomic: AtomicLong = intrinsic
   }
-  implicit final class SizeLocation(variable: Size) {
+  implicit final class SizeLocation(private val variable: Size) extends AnyVal {
     def atomic: AtomicSize = intrinsic
   }
-  implicit final class UByteLocation(variable: UByte) {
+  implicit final class UByteLocation(private val variable: UByte) extends AnyVal {
     def atomic: AtomicUByte = intrinsic
   }
-  implicit final class UShortLocation(variable: UShort) {
+  implicit final class UShortLocation(private val variable: UShort) extends AnyVal {
     def atomic: AtomicUShort = intrinsic
   }
-  implicit final class UIntLocation(variable: UInt) {
+  implicit final class UIntLocation(private val variable: UInt) extends AnyVal {
     def atomic: AtomicUInt = intrinsic
   }
-  implicit final class ULongLocation(variable: ULong) {
+  implicit final class ULongLocation(private val variable: ULong) extends AnyVal {
     def atomic: AtomicULong = intrinsic
   }
-  implicit final class USizeLocation(variable: USize) {
+  implicit final class USizeLocation(private val variable: USize) extends AnyVal {
     def atomic: AtomicUSize = intrinsic
   }
-  implicit final class RawPtrLocation(variable: RawPtr) {
+  implicit final class RawPtrLocation(private val variable: RawPtr) extends AnyVal {
     def atomic: AtomicRawPtr = intrinsic
   }
-  implicit final class RawSizeLocation(variable: RawSize) {
+  implicit final class RawSizeLocation(private val variable: RawSize) extends AnyVal {
     def atomic: AtomicRawSize = intrinsic
   }
-  implicit final class PtrLocation[T](variable: Ptr[T]) {
+  implicit final class PtrLocation[T](private val variable: Ptr[T]) extends AnyVal {
     def atomic: AtomicPtr[T] = intrinsic
   }
-  implicit final class RefLocation[T <: AnyRef](variable: T) {
+  implicit final class RefLocation[T <: AnyRef](private val variable: T) extends AnyVal {
     def atomic: AtomicRef[T] = intrinsic
   }
 }
