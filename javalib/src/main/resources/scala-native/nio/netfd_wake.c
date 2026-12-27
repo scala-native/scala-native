@@ -16,7 +16,10 @@
 static void scalanative_netfd_wake_handler(int sig) { (void)sig; }
 
 /* Installs the handler unless the application has one of its own. Returns 0
- * when the handler is in place, -1 otherwise.
+ * when the handler is in place, -1 otherwise. Check and install are two
+ * calls (POSIX has no compare-and-swap for dispositions), so a SIGURG handler
+ * the application installs concurrently with the first blocking socket call
+ * may be replaced; install yours before using blocking channels.
  */
 int scalanative_netfd_wake_install(void) {
     struct sigaction current;
