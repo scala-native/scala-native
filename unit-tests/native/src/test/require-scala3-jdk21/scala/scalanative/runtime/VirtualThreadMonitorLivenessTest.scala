@@ -726,6 +726,58 @@ class VirtualThreadMonitorLivenessTest {
     } finally scheduler.shutdown()
   }
 
+  /** The thread to be favored next might have no carrier for long. The others
+   *  must not wait for it at every exit meanwhile.
+   */
+  @Test def starvingThreadWithoutCarrierDoesNotSlowOthersDown(): Unit = {
+    AssumesHelper.assumeSupportsVirtualThreads()
+
+    val lock = new Object
+    val scheduler = new SingleCarrierScheduler
+    @volatile var carrierBusy = false
+    // Runs on the carrier until `carrierBusy` is reset
+    def occupyCarrier(): Unit = {
+      val busy = new CountDownLatch(1)
+      carrierBusy = true
+      scheduler.execute { () =>
+        busy.countDown()
+        while (carrierBusy) Thread.sleep(1)
+      }
+      await(busy)
+    }
+
+    try {
+      val entrant = scheduler.newThread(() => lock.synchronized {})
+      lock.synchronized {
+        inflate(lock)
+        entrant.start()
+        awaitState(entrant, Thread.State.BLOCKED)
+        scheduler.awaitUnmounted()
+        occupyCarrier()
+        Thread.sleep(10) // more than the time after which a thread is starving
+      }
+      lock.synchronized {
+        // Woken by the exit above, `entrant` fails to enter and is starving
+        carrierBusy = false
+        scheduler.awaitUnmounted()
+        occupyCarrier()
+      }
+      val entries = 2000
+      val start = System.nanoTime()
+      var i = 0
+      while (i < entries) {
+        lock.synchronized { i += 1 }
+      }
+      val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)
+      assertTrue(s"$entries entries took $elapsedMs ms", elapsedMs < entries)
+      carrierBusy = false
+      join(entrant)
+    } finally {
+      carrierBusy = false
+      scheduler.shutdown()
+    }
+  }
+
   /** An interrupt of the carrier itself, e.g. by `shutdownNow` of its pool, is
    *  none of the thread waiting on it and must not keep the carrier from
    *  parking.

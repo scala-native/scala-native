@@ -95,6 +95,9 @@ private[monitor] class ObjectMonitor(obj: Object)
   @volatile private var starvingThread: Thread = _
   @volatile private var starvingLeaseStartNanos: Long = 0L
 
+  /** When the last lease began, also after its end. Only for the owner. */
+  private var lastLeaseStartNanos: Long = 0L
+
   /** Contenders CAS onto head; successor is tail (FIFO). Only owner manipulates
    *  for succession; wakee unlinks self on acquire.
    */
@@ -618,9 +621,18 @@ private[monitor] class ObjectMonitor(obj: Object)
         } else {
           starving match {
             case _: VirtualThread if !found.pinnedVirtualThread =>
-              starvingLeaseStartNanos = System.nanoTime() | 1L
-              onExit(found)
-              true
+              val now = System.nanoTime() | 1L
+              // Woken before and not run since, maybe for want of a carrier. A
+              // new lease on each exit would let the others in once per lease
+              // only, so leave them as much time as a lease takes.
+              val alreadyWoken = successorThread eq starving
+              if (!alreadyWoken ||
+                  now - lastLeaseStartNanos >= 2 * StarvationLeaseNanos) {
+                lastLeaseStartNanos = now
+                starvingLeaseStartNanos = now
+              }
+              if (!alreadyWoken) onExit(found)
+              !alreadyWoken
             case _
                 if !found.casState(
                   WaiterNode.InEnterQueue,
@@ -663,9 +675,9 @@ private[monitor] class ObjectMonitor(obj: Object)
         if (entryList == null || successorThread != null) {
           looping = false
         } else {
-          if (!tryLock(currentThread)) {
-            looping = false
-          }
+          // Not `tryLock`: this thread might have entered just before a lease
+          // began, which must not keep it from waking the next one.
+          looping = casOwnerThread(expected = null, value = currentThread)
         }
       }
     }
