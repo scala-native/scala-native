@@ -8,11 +8,14 @@ import org.junit.{Before, Test}
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 
-import scala.scalanative.meta.LinktimeInfo.isWindows
+import scala.scalanative.meta.LinktimeInfo.{isMultithreadingEnabled, isWindows}
 import scala.scalanative.runtime.io.windows.WinOverlapped
 
 class WinOverlappedTest {
-  @Before def setUp(): Unit = assumeTrue("Windows only", isWindows)
+  @Before def setUp(): Unit = {
+    assumeTrue("Windows only", isWindows)
+    assumeTrue("starts a completion thread", isMultithreadingEnabled)
+  }
 
   private def write(handle: Long, len: Int): Int = {
     val op = WinOverlapped.allocate(len)

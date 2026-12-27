@@ -175,7 +175,7 @@ class Runtime private () {
         .name("Signal Dispatcher")
         .daemon()
         .inheritInheritableThreadLocals(false)
-        .start(() => dispatchSignals(readFd))
+        .startInternal(() => dispatchSignals(readFd))
       handler
     } catch {
       case _: RuntimeException =>

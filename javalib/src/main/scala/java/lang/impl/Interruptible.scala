@@ -54,7 +54,10 @@ object Interruptible {
     operation
   }
 
-  /** Call after releasing the lock. */
+  /** Call after releasing the lock. Never throws, as callers have state to
+   *  clean up: a failure of the operation's `onInterrupt` goes to the thread's
+   *  uncaught exception handler.
+   */
   def resume(suspended: AnyRef): Unit =
     if (suspended != null) {
       val operation = suspended.asInstanceOf[Interruptible]
@@ -62,6 +65,14 @@ object Interruptible {
       thread.interruptible = operation
       // Pairs with the fence in Thread.notifyInterruptible.
       if (isMultithreadingEnabled) atomic_thread_fence(memory_order_seq_cst)
-      operation.interruptBy(thread)
+      try operation.interruptBy(thread)
+      catch {
+        case failure: Throwable =>
+          try
+            thread
+              .getUncaughtExceptionHandler()
+              .uncaughtException(thread, failure)
+          catch { case _: Throwable => () } // ignored, as for a dying thread
+      }
     }
 }

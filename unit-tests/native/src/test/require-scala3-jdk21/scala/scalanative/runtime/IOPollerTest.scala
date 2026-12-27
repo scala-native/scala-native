@@ -1089,7 +1089,13 @@ class IOPollerTest {
             catch { case _: ClosedByInterruptException => () }
           )
         )
-        while (!poller.hasWaiter(a, Interest.Read)) Thread.onSpinWait()
+        // Not `awaitParked`: the interrupt may also come just before the park.
+        val deadline = deadlineIn(Bound)
+        while (!poller.hasWaiter(a, Interest.Read)) {
+          if (!thread.isAlive() || System.nanoTime() - deadline > 0)
+            fail(s"round $round: did not park (state ${thread.getState()})")
+          Thread.onSpinWait()
+        }
         thread.interrupt()
         thread.join(Bound)
         val stuck = thread.isAlive()
@@ -1163,6 +1169,71 @@ class IOPollerTest {
     closer.join(Bound)
     assertFalse("closer is stuck", closer.isAlive())
     assertTrue("parker is stuck", closed.await(Bound, TimeUnit.MILLISECONDS))
+    poller.release(a)
+    poller.close()
+    release(a, b)
+  }
+
+  /** An interrupt held back while the parking thread is under the poller's lock
+   *  closes the channel afterwards. A close that throws must not leave the
+   *  waiter behind.
+   */
+  @Test def failingCloseOnInterruptLeavesNoWaiter(): Unit = {
+    val inner = new locks.ReentrantLock()
+    val poller = new io.QueuePoller(() => {
+      inner.lock()
+      try io.EventQueue.open()
+      finally inner.unlock()
+    })
+    val (a, b) = socketPair()
+
+    object channel extends AbstractInterruptibleChannel {
+      private object cancelled extends IOPoller.Cancellation {
+        def isCancelled: Boolean = !isOpen()
+      }
+
+      protected def implCloseChannel(): Unit =
+        throw new IllegalStateException("close failed")
+
+      def awaitRead(): Unit = {
+        begin()
+        try
+          while (isOpen())
+            poller.parkOwned(a, Interest.Read, IOPoller.NoDeadline, cancelled)
+        finally end(false)
+      }
+    }
+
+    val reported = new CompletableFuture[java.lang.Throwable]()
+    val outcome = new CompletableFuture[java.lang.Throwable]()
+    // Virtual: on Unix platform threads do not use the poller.
+    val parker = Thread
+      .ofVirtual()
+      .uncaughtExceptionHandler((_, e) => { reported.complete(e); () })
+      .unstarted(() =>
+        try {
+          channel.awaitRead()
+          outcome.complete(null)
+        } catch { case e: java.lang.Throwable => outcome.complete(e) }
+      )
+
+    inner.lock()
+    try {
+      parker.start()
+      assertTrue(
+        "parker did not open a queue",
+        eventually(Bound)(inner.hasQueuedThread(parker))
+      )
+      parker.interrupt()
+    } finally inner.unlock()
+
+    val ended = outcome.get(Bound, TimeUnit.MILLISECONDS)
+    assertTrue(s"$ended", ended.isInstanceOf[ClosedByInterruptException])
+    assertFalse("waiter left", poller.hasWaiter(a, Interest.Read))
+    assertEquals(
+      "close failed",
+      reported.get(Bound, TimeUnit.MILLISECONDS).getMessage()
+    )
     poller.release(a)
     poller.close()
     release(a, b)

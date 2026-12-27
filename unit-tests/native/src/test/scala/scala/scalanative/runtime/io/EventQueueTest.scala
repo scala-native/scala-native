@@ -10,8 +10,9 @@ import org.junit.{After, Before, Test}
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 
 import scala.scalanative.meta.LinktimeInfo
+import scala.scalanative.runtime.IOPoller.Interest
 import scala.scalanative.runtime.IOPoller.Interest.{Read, ReadWrite, Write}
-import scala.scalanative.runtime.io.windows.IocpQueue
+import scala.scalanative.runtime.io.windows.{IocpQueue, WaitableHandle}
 import scala.scalanative.unsafe.CVoidPtr
 
 import EventQueue.Mode._
@@ -472,7 +473,11 @@ abstract class EventQueueSuite {
           31 // ERROR_GEN_FAILURE
         }
     }
-    def modifyFailing(fd: Int, failures: Int): List[(Long, Int)] = {
+
+    /** What a blocked poll reports after a failed modify, then `next`. */
+    def modifyFailing(fd: Int, failures: Int)(
+        next: => Unit
+    ): List[(Long, Int)] = {
       val got = worker(pollAll(-1L))
       assertTrue("worker never polled", eventually(Bound)(queue.isPolling))
       Thread.sleep(50)
@@ -482,16 +487,17 @@ abstract class EventQueueSuite {
         classOf[java.io.IOException],
         queue.modify(fd, Read, OneShot, 2L)
       )
+      next
       await(got)
     }
     val (r, w) = newPipe()
     queue.register(r, Read, OneShot, 1L)
     // The retry fails too: reported as an error.
-    assertEquals(List((1L, Error)), modifyFailing(r, failures = 3))
+    assertEquals(List((1L, Error)), modifyFailing(r, failures = 3)(()))
     // The retry works: readiness that comes meanwhile is reported.
     queue.modify(r, Read, OneShot, 1L)
-    writeLater(w)
-    assertEquals(List(1L), modifyFailing(r, failures = 2).map(_._1))
+    val got = modifyFailing(r, failures = 2)(writeByte(w))
+    assertEquals(List(1L), got.map(_._1))
   }
 
   /** Only the handle that cannot be polled again reports an error. */
@@ -536,9 +542,53 @@ abstract class EventQueueSuite {
     assertEquals(Set(Readable, Error), pollUntilBoth().values.toSet)
   }
 
-  private def writeLater(fd: Int): Unit = {
-    worker { Thread.sleep(300); writeByte(fd) }
-    ()
+  /** One direction is ready, and re-arming the fd for the other one runs out of
+   *  memory: both waits end.
+   */
+  @Test def pollerWakesBothWaitersWhenOutOfMemory(): Unit =
+    if (LinktimeInfo.isWindows) failPollerRearm()
+
+  private def failPollerRearm(): Unit = {
+    assumeTrue(backend == Backend.Iocp)
+    @volatile var failing = false
+    val poller = new QueuePoller(() =>
+      new IocpQueue {
+        override private[io] def startPoll(
+            op: CVoidPtr,
+            socket: Long,
+            events: Int
+        ): Int =
+          if (!failing) super.startPoll(op, socket, events)
+          else {
+            failing = false
+            throw new OutOfMemoryError("test")
+          }
+      }
+    )
+    val (a, b) = newPipe()
+    IOTestUtils.fill(a)
+    def parked(interest: Interest) = {
+      val deadline = System.nanoTime() + millis(Bound)
+      val got = worker(poller.park(a, interest, deadline))
+      assertTrue(
+        s"no waiter for $interest",
+        eventually(Bound)(poller.hasWaiter(a, interest))
+      )
+      got
+    }
+    try {
+      val reader = parked(Read)
+      val writer = parked(Write)
+      Thread.sleep(50) // for the kernel to take the last request
+      failing = true
+      writeByte(b)
+      assertTrue("reader", await(reader))
+      assertTrue("writer", await(writer))
+      assertFalse("re-arming did not fail", failing)
+    } finally {
+      poller.release(a)
+      poller.close()
+    }
   }
 
   @Test def completionPortWatchesWaitableObjects(): Unit =
@@ -575,6 +625,36 @@ abstract class EventQueueSuite {
     } finally {
       IocpQueue.removeWaitable(h)
       scala.scalanative.windows.HandleApi.CloseHandle(ev)
+    }
+  }
+
+  @Test def waitableHandleCallsBackOncePerWait(): Unit =
+    if (LinktimeInfo.isWindows) awaitWaitableHandle()
+
+  private def awaitWaitableHandle(): Unit = {
+    assumeTrue(backend == Backend.Iocp)
+    import scala.scalanative.windows.HandleApi.CloseHandle
+    import scala.scalanative.windows.SynchApi._
+    import scala.scalanative.windows.{FALSE, TRUE}
+    val ev = CreateEventW(null, TRUE, FALSE, null)
+    val h = ev.toLong
+    val calls = new AtomicInteger()
+    def await(): Unit =
+      assertTrue(WaitableHandle.await(h, () => { calls.incrementAndGet(); () }))
+    try {
+      for (round <- 1 to 3) {
+        await()
+        assertEquals(s"before signal $round", round - 1, calls.get())
+        SetEvent(ev)
+        assertTrue(s"signal $round", eventually(Bound)(calls.get() == round))
+        ResetEvent(ev)
+      }
+      await()
+      WaitableHandle.release(h)
+      assertEquals("released", 4, calls.get())
+    } finally {
+      WaitableHandle.release(h)
+      CloseHandle(ev)
     }
   }
 

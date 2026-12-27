@@ -564,7 +564,10 @@ private[scalanative] class QueuePoller(openQueue: () => EventQueue)
     try {
       arm(fd, e, e.interest, Mode.OneShot)
       true
-    } catch { case _: IOException | _: IllegalStateException => false }
+    } catch {
+      case _: IOException | _: IllegalStateException | _: OutOfMemoryError =>
+        false
+    }
 
   /** Ends the wait of `w` (if any) and returns `w`. Under `lock`. */
   private def resolved(w: Waiter, ready: Boolean): Waiter = {
