@@ -99,12 +99,13 @@ object Net {
     fd
   }
 
-  /** A stream socket of address family `af`, non-blocking and not inherited on
-   *  Windows only; -1 with [[lastError]] set on failure.
+  /** A stream socket of address family `af`, not inherited (atomically where
+   *  the platform allows) and, on Windows only, non-blocking; -1 with
+   *  [[lastError]] set on failure.
    */
   private def rawSocket(af: Int): Int =
     if (isWindows) WinSock.socket(af, socket.SOCK_STREAM)
-    else socket.socket(af, socket.SOCK_STREAM, 0)
+    else NetCloexec.socket(af, socket.SOCK_STREAM, 0)
 
   /** Closes a socket this core created and no [[NetFd]] owns. */
   def closeFd(fd: Int): Unit =
@@ -407,7 +408,10 @@ object Net {
     val sa = stackalloc[Byte](SockaddrSize)
     val len = stackalloc[socklen_t]()
     !len = SockaddrSize.toUInt
-    val newFd = NonBlocking.accept(fd, sa.asInstanceOf[Ptr[sockaddr]], len)
+    val addr = sa.asInstanceOf[Ptr[sockaddr]]
+    val newFd =
+      if (isWindows) NonBlocking.accept(fd, addr, len)
+      else NetCloexec.accept(fd, addr, len)
     if (newFd >= 0) {
       try {
         configure(newFd)
@@ -1003,4 +1007,15 @@ object Net {
         timeout: CInt
     ): CInt = extern
   }
+}
+
+@define("__SCALANATIVE_JAVALIB_NET_CLOEXEC")
+@extern
+private object NetCloexec {
+  @name("scalanative_net_socket")
+  def socket(domain: CInt, tpe: CInt, protocol: CInt): CInt = extern
+
+  @name("scalanative_net_accept")
+  def accept(fd: CInt, addr: Ptr[sockaddr], len: Ptr[socklen_t]): CInt =
+    extern
 }
