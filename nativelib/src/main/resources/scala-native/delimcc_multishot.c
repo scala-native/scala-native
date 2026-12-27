@@ -769,6 +769,10 @@ bool scalanative_continuation_multishot_frames_linked(
 // Room for __continuation_resume_impl below the fragment it copies.
 #define RESUME_STACK_RESERVE ((size_t)(16 * 1024))
 
+// Set when the resumer reserved no stack for the fragment: the frame of
+// __continuation_resume_impl then lies where the fragment would be copied.
+static SN_ThreadLocal bool resume_fragment_unreserved = false;
+
 // Whether a fragment of `size` bytes fits on the stack below the caller. Not
 // when the caller itself runs on a heap fragment, outside of the bounds.
 NO_SANITIZE __attribute__((noinline)) static bool
@@ -800,11 +804,13 @@ void __continuation_resume_impl(void *tail, Continuation *continuation,
     /* Use a heap-allocated fragment (reused from
      * continuation->heap_stack_fragment or newly allocated via
      * continuation_alloc_fn) if the stack has no room: the resumer has then
-     * not reserved any, so this frame is above the target. When we later resume
+     * not reserved any, so this frame overlaps the target. When we later resume
      * on a carrier with enough stack, set heap_stack_fragment = NULL so the GC
      * can reclaim it (no free; allocator is non-moving GC). */
     {
-        use_heap = (uintptr_t)_lh_get_sp() > (uintptr_t)target;
+        use_heap = resume_fragment_unreserved ||
+                   (uintptr_t)_lh_get_sp() > (uintptr_t)target;
+        resume_fragment_unreserved = false;
         if (use_heap) {
             size_t need = (size_t)continuation->size + HEAP_FRAGMENT_SLACK;
             if (continuation->heap_stack_fragment != NULL &&
@@ -1084,8 +1090,10 @@ void *scalanative_continuation_multishot_resume(Continuation *continuation,
     if (_lh_setjmp(h.buf) == 0) {
         // Without room for the fragment the stack pointer must not move past
         // the end of the stack; the fragment goes to the heap.
+        resume_fragment_unreserved =
+            !fragment_fits_on_stack(continuation->size);
         ptrdiff_t reserved =
-            fragment_fits_on_stack(continuation->size) ? continuation->size : 0;
+            resume_fragment_unreserved ? 0 : continuation->size;
         result = _lh_resume_entry(reserved, continuation, (void *)resume_out);
         handler_head_longjmp(1, label);
     }

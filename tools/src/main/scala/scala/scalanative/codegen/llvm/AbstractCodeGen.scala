@@ -367,9 +367,13 @@ private[codegen] abstract class AbstractCodeGen(
   ): ir.AttributeListId = {
     val fn = mutable.ArrayBuffer.empty[ir.Attribute]
     def add(kind: ir.AttributeKind): Unit = fn += ir.Attribute.Enum(kind)
+    val sanitized = meta.sanitizesAddress && !isDecl
     attrs.opt match {
       case nir.Attr.NoOpt =>
         add(ir.AttributeKind.OptimizeNone)
+        add(ir.AttributeKind.NoInline)
+      // Inlined into an instrumented caller, it would be instrumented there
+      case _ if sanitized && noAddressSanitize =>
         add(ir.AttributeKind.NoInline)
       case _ =>
         attrs.inlineHint match {
@@ -382,7 +386,7 @@ private[codegen] abstract class AbstractCodeGen(
     // See Metadata.keepFramePointers
     if (meta.keepFramePointers && !isDecl)
       fn += ir.Attribute.Str("frame-pointer", "non-leaf")
-    if (meta.sanitizesAddress && !isDecl && !noAddressSanitize)
+    if (sanitized && !noAddressSanitize)
       add(ir.AttributeKind.SanitizeAddress)
     moduleBuilder.attributes.list(
       fn = moduleBuilder.attributes.set(fn.toSeq: _*),
