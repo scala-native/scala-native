@@ -92,19 +92,40 @@ class MultiShotContinuationsTest extends ContinuationsApiTest:
     then
       val depth = 20000
       assertEquals(-1, boundary[Int](resumeNested(depth)))
-      // Above the smallest stack pthreads accept, again on released blocks
+      // Above the smallest stack pthreads accept. First on several threads at
+      // once, then again on released blocks
+      val stack = 256L * 1024
       val expected = (2 + depth) + 1 + depth
-      for _ <- 1 to 3 do
-        assertEquals(expected, onThread(256L * 1024)(nested(1)))
-      // and on several threads at once
       val results = new scala.Array[Any](4)
       val threads = scala.Array.tabulate(results.length) { i =>
         val run: Runnable = () => results(i) = nested(1)
-        new Thread(null, run, s"resume-$i", 256L * 1024)
+        new Thread(null, run, s"resume-$i", stack)
       }
       threads.foreach(_.start())
       threads.foreach(_.join())
       results.foreach(assertEquals(expected, _))
+      for _ <- 1 to 3 do assertEquals(expected, onThread(stack)(nested(1)))
+
+  private var escaping: BoundaryLabel[Int] => Int = null
+
+  @noinline @nooptimize
+  private def suspendToResumer(depth: Int)(using BoundaryLabel[Int]): Int =
+    if depth == 0 then
+      val resumer = suspend[BoundaryLabel[Int], Int] { k => escaping = k; -1 }
+      suspend[Int, Int](_ => 0)(using resumer)
+    else suspendToResumer(depth - 1) + 1
+
+  // The frames up to a boundary of the resumer are not all on the heap
+  @Test def resumeOnTheHeapCannotSuspendToItsResumer(): Unit =
+    if !isWindows && isMultiShotContinuationsSupported &&
+        isMultithreadingEnabled
+    then
+      assertEquals(-1, boundary[Int](suspendToResumer(20000)))
+      for _ <- 1 to 2 do
+        val result = onThread(256L * 1024) {
+          boundary[Int] { label ?=> escaping(label) }
+        }
+        assertTrue(s"$result", result.isInstanceOf[IllegalStateException])
 
   @Test def cannotCaptureAcrossOneShotBoundary(): Unit =
     if isMultiShotContinuationsSupported then
