@@ -471,22 +471,16 @@ object Net {
    *  makes one blocking call instead of `EAGAIN`, a wait and a retry. Any other
    *  call (an unpinned virtual thread, or a non-blocking operation) first
    *  switches such an fd to non-blocking for good.
-   *
-   *  `waitFirst` waits before a non-blocking call: right after a short write
-   *  the buffer is almost always still full, so retrying first would only fail
-   *  with `EAGAIN`.
    */
   @inline private def attempt(
       nfd: NetFd,
       events: Int,
-      blocking: Boolean,
-      waitFirst: Boolean = false
+      blocking: Boolean
   )(op: (Int, Boolean) => Long): Long =
     ioLoop(
       nfd,
       events,
       blocking,
-      waitFirst,
       OpCall,
       null,
       0,
@@ -515,7 +509,6 @@ object Net {
       nfd: NetFd,
       events: Int,
       blocking: Boolean,
-      waitFirst: Boolean,
       op: Int,
       buf: Ptr[Byte],
       len: Int,
@@ -526,7 +519,6 @@ object Net {
       count: Int,
       fn: (Int, Boolean) => Long
   ): Long = {
-    var pendingWait = waitFirst && blocking
     var result = Long.MinValue
     while (result == Long.MinValue) {
       nfd.checkNotClosed()
@@ -539,11 +531,6 @@ object Net {
       }
       var rc = 0L
       var err = 0
-      if (pendingWait && !direct) {
-        pendingWait = false
-        nfd.await(events, NoDeadline)
-        nfd.checkNotClosed()
-      }
       if (direct) {
         nfd.beginDirect(events)
         try {
@@ -624,7 +611,6 @@ object Net {
           nfd,
           Read,
           blocking,
-          false,
           OpRecv,
           buf,
           len,
@@ -649,7 +635,6 @@ object Net {
           nfd,
           Read,
           blocking,
-          false,
           OpRead,
           buf,
           len,
@@ -681,7 +666,6 @@ object Net {
           nfd,
           Read,
           blocking,
-          false,
           OpReadv,
           null,
           0,
@@ -791,7 +775,6 @@ object Net {
               nfd,
               Write,
               blocking,
-              written > 0,
               op,
               buf + written,
               len - written,
@@ -860,7 +843,6 @@ object Net {
               nfd,
               Write,
               blocking,
-              total > 0,
               op,
               null,
               0,
