@@ -5,8 +5,10 @@ import scala.scalanative.posix.poll._
 import scala.scalanative.posix.time.timespec
 import scala.scalanative.unsafe._
 
-/** Same symbols as posixlib without `@blocking`, for calls that never wait. (An
- *  extern's NIR name is its owner plus its C name, so it needs its own object.)
+/** The C functions behind posixlib's `poll`, `epoll_wait` and `kevent`,
+ *  declared without `@blocking`. Used for calls that return at once, to skip
+ *  the switch to the unmanaged GC state and the carrier thread compensation
+ *  around them.
  */
 @extern
 private[io] object NonBlocking {
@@ -14,6 +16,8 @@ private[io] object NonBlocking {
     extern
   def epoll_wait(epfd: CInt, evs: CVoidPtr, max: CInt, timeout: CInt): CInt =
     extern
+
+  @name("scalanative_kevent")
   def kevent(
       kq: CInt,
       changes: CVoidPtr,
