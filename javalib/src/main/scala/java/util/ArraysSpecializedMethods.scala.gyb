@@ -49,8 +49,8 @@ import scala.annotation.tailrec
 import java.{lang => jl}
 
 import scala.scalanative.runtime.{
-  BooleanArray, ByteArray, CharArray, IntArray, Intrinsics, LongArray,
-  ShortArray, ffi
+  BooleanArray, ByteArray, CharArray, IntArray, LongArray, RawMemory,
+  ShortArray
 }
 import scala.scalanative.unsafe.{Ptr, stackalloc}
 
@@ -245,11 +245,11 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
     }
     true
 %     else:
-    len == 0 || ffi.memcmp(
+    RawMemory.bytesEqual(
       a.asInstanceOf[${T}Array].atRawUnsafe(0),
       b.asInstanceOf[${T}Array].atRawUnsafe(0),
-      Intrinsics.castLongToRawSize(len.toLong * ${elemSize[T]})
-    ) == 0
+      len.toLong * ${elemSize[T]}
+    )
 %     end
     // scalastyle:on return
   }

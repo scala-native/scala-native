@@ -12,8 +12,8 @@ import scala.annotation.tailrec
 import java.{lang => jl}
 
 import scala.scalanative.runtime.{
-  BooleanArray, ByteArray, CharArray, IntArray, Intrinsics, LongArray,
-  ShortArray, ffi
+  BooleanArray, ByteArray, CharArray, IntArray, LongArray, RawMemory,
+  ShortArray
 }
 import scala.scalanative.unsafe.{Ptr, stackalloc}
 
@@ -171,11 +171,11 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
     val len = a.length
     if (b.length != len)
       return false
-    len == 0 || ffi.memcmp(
+    RawMemory.bytesEqual(
       a.asInstanceOf[BooleanArray].atRawUnsafe(0),
       b.asInstanceOf[BooleanArray].atRawUnsafe(0),
-      Intrinsics.castLongToRawSize(len.toLong * 1)
-    ) == 0
+      len.toLong * 1
+    )
     // scalastyle:on return
   }
 
@@ -270,11 +270,11 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
     val len = a.length
     if (b.length != len)
       return false
-    len == 0 || ffi.memcmp(
+    RawMemory.bytesEqual(
       a.asInstanceOf[ByteArray].atRawUnsafe(0),
       b.asInstanceOf[ByteArray].atRawUnsafe(0),
-      Intrinsics.castLongToRawSize(len.toLong * 1)
-    ) == 0
+      len.toLong * 1
+    )
     // scalastyle:on return
   }
 
@@ -834,11 +834,11 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
     val len = a.length
     if (b.length != len)
       return false
-    len == 0 || ffi.memcmp(
+    RawMemory.bytesEqual(
       a.asInstanceOf[CharArray].atRawUnsafe(0),
       b.asInstanceOf[CharArray].atRawUnsafe(0),
-      Intrinsics.castLongToRawSize(len.toLong * 2)
-    ) == 0
+      len.toLong * 2
+    )
     // scalastyle:on return
   }
 
@@ -2560,11 +2560,11 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
     val len = a.length
     if (b.length != len)
       return false
-    len == 0 || ffi.memcmp(
+    RawMemory.bytesEqual(
       a.asInstanceOf[IntArray].atRawUnsafe(0),
       b.asInstanceOf[IntArray].atRawUnsafe(0),
-      Intrinsics.castLongToRawSize(len.toLong * 4)
-    ) == 0
+      len.toLong * 4
+    )
     // scalastyle:on return
   }
 
@@ -3124,11 +3124,11 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
     val len = a.length
     if (b.length != len)
       return false
-    len == 0 || ffi.memcmp(
+    RawMemory.bytesEqual(
       a.asInstanceOf[LongArray].atRawUnsafe(0),
       b.asInstanceOf[LongArray].atRawUnsafe(0),
-      Intrinsics.castLongToRawSize(len.toLong * 8)
-    ) == 0
+      len.toLong * 8
+    )
     // scalastyle:on return
   }
 
@@ -3688,11 +3688,11 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
     val len = a.length
     if (b.length != len)
       return false
-    len == 0 || ffi.memcmp(
+    RawMemory.bytesEqual(
       a.asInstanceOf[ShortArray].atRawUnsafe(0),
       b.asInstanceOf[ShortArray].atRawUnsafe(0),
-      Intrinsics.castLongToRawSize(len.toLong * 2)
-    ) == 0
+      len.toLong * 2
+    )
     // scalastyle:on return
   }
 
