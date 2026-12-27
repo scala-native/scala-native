@@ -28,27 +28,33 @@ private[sbtplugin] class NirAuxiliaryClassFiles(classesDirectory: Path)
       val hasOwnClass =
         Files.exists(classFile.resolveSibling(companion + ".class"))
       val names = if (hasOwnClass) Seq(name) else Seq(name, companion)
-      nirFiles(names.map(name => nirPath(classFile.resolveSibling(name))))
+      names.map(name => nirFile(classFile.resolveSibling(name))).toArray ++
+        generatedFiles(classFile.getParent, names)
     }
   }
 
-  /** Path of the NIR of a class, both without extensions. */
-  private def nirPath(jvmClass: Path): Path =
-    // All renamed classes have this prefix, skip looking up the other ones
-    if (!jvmClass.getFileName.toString.startsWith("_") ||
-        !jvmClass.startsWith(classesDirectory)) jvmClass
-    else {
-      val jvmName =
-        classesDirectory.relativize(jvmClass).toString.replace('\\', '/')
-      RenamedClasses.get(jvmName).fold(jvmClass)(classesDirectory.resolve(_))
-    }
+  /** NIR file of a class, given by its path without extension. */
+  private def nirFile(jvmClass: Path): Path = {
+    val nirClass =
+      // All renamed classes have this prefix, skip looking up the other ones
+      if (!jvmClass.getFileName.toString.startsWith("_") ||
+          !jvmClass.startsWith(classesDirectory)) jvmClass
+      else {
+        val jvmName =
+          classesDirectory.relativize(jvmClass).toString.replace('\\', '/')
+        RenamedClasses.get(jvmName).fold(jvmClass)(classesDirectory.resolve(_))
+      }
+    nirClass.resolveSibling(nirClass.getFileName.toString + ".nir")
+  }
 
-  /** NIR files of the given classes of one directory, without extensions. */
-  private def nirFiles(classes: Seq[Path]): Array[Path] = {
-    val names = classes.map(_.getFileName.toString)
-    val associated = ArrayBuffer.empty[Path]
-    associated ++= names.map(name => classes.head.resolveSibling(name + ".nir"))
-    val directory = classes.head.getParent
+  /** Files of the classes generated for the given ones. They are named after
+   *  the JVM class, also if it is renamed.
+   */
+  private def generatedFiles(
+      directory: Path,
+      names: Seq[String]
+  ): Array[Path] = {
+    val generated = ArrayBuffer.empty[Path]
     if (Files.isDirectory(directory)) {
       // These classes are generated only by the Native backend, so Zinc
       // cannot discover them through the JVM compiler's products.
@@ -64,11 +70,11 @@ private[sbtplugin] class NirAuxiliaryClassFiles(classesDirectory: Path)
               .matcher(filename.substring(name.length))
               .matches()
           }
-          if (isGenerated) associated += path
+          if (isGenerated) generated += path
         }
       } finally files.close()
     }
-    associated.toArray
+    generated.toArray
   }
 }
 

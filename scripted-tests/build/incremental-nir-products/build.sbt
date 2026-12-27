@@ -36,10 +36,16 @@ lazy val renamed = project
       val names = nirFiles((Compile / classDirectory).value)
       val expected = Set(
         "java/lang/Cloneable.nir",
+        "java/lang/NullPointerException.nir",
         "example/java/lang/_Cloneable.nir",
         "example/java/lang/Cloneable.nir"
       )
-      assert(names == expected, names)
+      // Named after the JVM class
+      val (generated, classes) =
+        names.partition(_.contains("ReflectivelyInstantiate"))
+      assert(generated.nonEmpty)
+      assert(generated.forall(_.contains("_NullPointerException")), generated)
+      assert(classes == expected, classes)
     },
     checkRemoved := {
       val names = nirFiles((Compile / classDirectory).value)
