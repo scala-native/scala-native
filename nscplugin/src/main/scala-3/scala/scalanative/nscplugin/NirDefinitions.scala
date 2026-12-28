@@ -208,7 +208,7 @@ final class NirDefinitions()(using ctx: Context) {
     // Not flattened yet
     given Context = ctx.withPhase(ctx.base.typerPhase)
     AtomicTypes
-      .map(name => AtomicModule.requiredClass(name + "Location").requiredMethod("atomic"))
+      .map(name => AtomicModule.requiredClass(s"Atomic${name}Syntax").requiredMethod("atomic"))
       .toSet[Symbol]
   }
   @tu lazy val AtomicClasses: Set[Symbol] =

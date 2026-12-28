@@ -58,9 +58,9 @@ class AtomicVariableTests {
   @Test def wildcards(): Unit = compile(
     """|class Foo[T] { @volatile var next: Foo[_] = _ }
        |object Test {
-       |  def field(foo: Foo[_], to: Foo[_]) = RefLocation[Foo[_]](foo.next).atomic.compareAndSet(to, null)
+       |  def field(foo: Foo[_], to: Foo[_]) = AtomicRefSyntax[Foo[_]](foo.next).atomic.compareAndSet(to, null)
        |  def load(foo: Foo[_]): Foo[_] = foo.next.atomic.load()
-       |  def array(a: Array[Foo[_]], to: Foo[_]) = RefLocation[Foo[_]](a(0)).atomic.exchange(to)
+       |  def array(a: Array[Foo[_]], to: Foo[_]) = AtomicRefSyntax[Foo[_]](a(0)).atomic.exchange(to)
        |}"""
   )
 
@@ -191,11 +191,11 @@ class AtomicVariableTests {
   @Test def exactType(): Unit = assertError("on a variable of type")(
     """|object Foo {
        |  var value = "a"
-       |  def f = RefLocation[Object](value).atomic.store(new Object)
+       |  def f = AtomicRefSyntax[Object](value).atomic.store(new Object)
        |}"""
   )
 
   @Test def notConverted(): Unit = assertError("need a variable")(
-    "class Foo { var value = 0; def f = { val l = IntLocation(value); l.atomic.load() } }"
+    "class Foo { var value = 0; def f = { val l = AtomicIntSyntax(value); l.atomic.load() } }"
   )
 }

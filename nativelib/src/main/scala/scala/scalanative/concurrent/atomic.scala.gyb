@@ -79,7 +79,7 @@ object atomic {
 
 % for (N, T, R, raw, of, arithmetic, bitwise) in types:
 %   (params, args) = tparams.get(N, ('', ''))
-  implicit final class ${N}Location${params}(private val variable: ${T}) extends AnyVal {
+  implicit final class Atomic${N}Syntax${params}(private val variable: ${T}) extends AnyVal {
     def atomic: Atomic${N}${args} = intrinsic
   }
 % end
