@@ -72,6 +72,15 @@ class AtomicVariableTest {
     assertEquals(1, f.base)
   }
 
+  @Test def castArray(): Unit = {
+    val bytes = new Array[Byte](8)
+    assertThrows(
+      classOf[ClassCastException],
+      bytes.asInstanceOf[Array[Long]](0).atomic.store(-1L)
+    )
+    assertTrue(bytes.forall(_ == 0))
+  }
+
   @Test def references(): Unit = {
     val a = new String("a")
     val b = new String("b")
