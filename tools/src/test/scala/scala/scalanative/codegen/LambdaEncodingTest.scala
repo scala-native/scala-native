@@ -99,7 +99,7 @@ class LambdaEncodingTest extends CodeGenSpec {
   // Only lambdas called reflectively get their own class
   @Test def reflectiveSignatureKeepsSharedClasses(): Unit = {
     assumeScala2() // the Scala 3 plugin emits no reflective signatures
-    def check(call: String, expectedSpecialized: Int): Unit = optimize(
+    def check(call: String, expectedParams: Set[nir.Type]): Unit = optimize(
       entry = "Test",
       sources = Map(
         "Test.scala" ->
@@ -125,21 +125,19 @@ class LambdaEncodingTest extends CodeGenSpec {
         assertEquals(3, ops.map(_.impl).distinct.size)
         assertEquals(1, ops.map(_.desc.shape).distinct.size)
         val desc = ops.head.desc
-        val specialized = ops
-          .map { op =>
-            desc.specializedClassName(
-              op.impl.name.asInstanceOf[nir.Global.Member]
-            )
-          }
-          .toSet[nir.Global]
         val classes = lambdaClasses(result.defns).map(_.name)
         assertTrue(classes.contains(desc.genericClassName))
-        assertEquals(expectedSpecialized, classes.count(specialized))
+        val specializedParams = ops.collect {
+          case nir.Op.Lambda(desc, nir.Val.Global(m: nir.Global.Member, _), _)
+              if classes.contains(desc.specializedClassName(m)) =>
+            nir.LambdaDescriptor.methodTypes(desc.reflectiveSig.get)._1.head
+        }
+        assertEquals(expectedParams, specializedParams.toSet)
     }
-    check("", expectedSpecialized = 0)
+    check("", expectedParams = Set.empty)
     check(
       "println(f.asInstanceOf[{ def apply(x: String): String }].apply(\"x\"))",
-      expectedSpecialized = 1
+      expectedParams = Set(nir.Rt.String)
     )
   }
 
