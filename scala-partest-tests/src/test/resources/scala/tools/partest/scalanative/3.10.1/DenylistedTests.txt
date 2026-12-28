@@ -270,11 +270,6 @@ run/i2337b.scala
 # Linking fails with unknown scala.Function0.apply
 run/i10068d.scala
 
-# Compiler plugin crash, structural call with an Array argument
-pos/i25947.scala
-run/i11043.scala
-run/i25947.scala
-
 # Compiler plugin rejects @static methods with a forwarder of the same name
 run/i19394.scala
 
