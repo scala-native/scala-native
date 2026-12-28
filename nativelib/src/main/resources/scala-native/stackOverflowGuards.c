@@ -492,15 +492,23 @@ void scalanative_StackOverflowGuards_close() {
     if (currentThreadInfo.signalHandlerStack) {
         // Unregister before freeing: a late signal (e.g. GC safepoint trap)
         // would otherwise run on released memory.
-        stack_t disabled = {};
+        stack_t disabled;
+        memset(&disabled, 0, sizeof(disabled));
         disabled.ss_flags = SS_DISABLE;
+        // Darwin rejects SS_DISABLE with ENOMEM unless ss_size >= MINSIGSTKSZ.
+        disabled.ss_size = currentThreadInfo.signalHandlerStackSize > 0
+                               ? currentThreadInfo.signalHandlerStackSize
+                               : sigHandlerStackSize();
         if (sigaltstack(&disabled, NULL) == -1) {
             // Still registered, leaking it is the only safe option.
             currentThreadInfo.signalHandlerStack = NULL;
+            currentThreadInfo.signalHandlerStackSize = 0;
             return;
         }
-        free(currentThreadInfo.signalHandlerStack);
+        void *altStack = currentThreadInfo.signalHandlerStack;
         currentThreadInfo.signalHandlerStack = NULL;
+        currentThreadInfo.signalHandlerStackSize = 0;
+        free(altStack);
     }
 #endif
 #endif
