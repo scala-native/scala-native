@@ -1,9 +1,12 @@
 /* Allocates from short-lived threads attached to Commix, and checks that
- * reachable objects keep their contents. Usage: stress sweep|weak SECONDS */
+ * reachable objects keep their contents. Usage: stress sweep|weak|release
+ * SECONDS */
 #include "externalThreadGC.h"
 #include "gc/shared/Time.h"
 #include "objectHeader.h"
+#include <limits.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -153,6 +156,50 @@ static void NOINLINE stressWeak(void) {
     }
 }
 
+static atomic_int shrinks;
+
+/* About 36 MB, of which it returns one array in 16 */
+static Node *NOINLINE growHeap(void) {
+    enum { ALLOCATIONS = 400, KEPT_EVERY = 16 };
+    Node *volatile all = NULL;
+    Node *volatile kept = NULL;
+    for (int i = 0; i < ALLOCATIONS; i++) {
+        size_t length =
+            i % 4 == 0 ? 9000 + (i * 370111L) % 500000 : 256 + (i & 255);
+        if (i % 100 == 99)
+            length = 2500 << 10; /* 79 blocks */
+        ArrayHeader *volatile data = newBytes(length, (uint8_t)i);
+        bool keep = i % KEPT_EVERY == 0;
+        Node *node = scalanative_GC_alloc_small(&classes.node, sizeof(Node));
+        node->next = keep ? kept : all;
+        node->data = data;
+        node->id = i;
+        if (keep)
+            kept = node;
+        else
+            all = node;
+        scalanative_GC_yield();
+    }
+    checkNodes(all, ALLOCATIONS);
+    return kept;
+}
+
+/* The heap grows, gives scattered free blocks back to the OS and grows into
+ * them again */
+static void NOINLINE stressRelease(void) {
+    enum { ROUNDS = 4 };
+    for (int i = 0; i < ROUNDS; i++) {
+        Node *volatile kept = growHeap();
+        size_t grown = scalanative_GC_get_total_heapsize();
+        /* The second one waits for the sweep of the first, which releases */
+        scalanative_GC_collect();
+        scalanative_GC_collect();
+        if (scalanative_GC_get_total_heapsize() < grown)
+            atomic_fetch_add(&shrinks, 1);
+        checkNodes(kept, INT_MAX);
+    }
+}
+
 static void (*scenario)(void);
 static int repeat;
 static long long deadline;
@@ -190,9 +237,10 @@ int main(int argc, char **argv) {
     if (argc != 3)
         return 2;
     bool weak = strcmp(argv[1], "weak") == 0;
-    scenario = weak ? stressWeak : stressSweep;
-    repeat = weak ? 1 : 8;
-    int threadCount = weak ? 1 : 8;
+    bool release = strcmp(argv[1], "release") == 0;
+    scenario = weak ? stressWeak : release ? stressRelease : stressSweep;
+    repeat = weak || release ? 1 : 8;
+    int threadCount = weak ? 1 : release ? 4 : 8;
     pthread_t threads[8];
 
     scalanative_setupCurrentThreadInfo(__builtin_frame_address(0), 1 << 20,
@@ -205,6 +253,8 @@ int main(int argc, char **argv) {
             abort();
     for (int i = 0; i < threadCount; i++)
         pthread_join(threads[i], NULL);
+    if (release)
+        CHECK(shrinks > 0, 0);
     printf("%zu collections\n", scalanative_GC_stats_collection_total());
     fflush(stdout);
     _Exit(0);

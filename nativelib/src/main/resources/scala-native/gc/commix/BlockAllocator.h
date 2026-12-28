@@ -22,6 +22,8 @@ typedef struct {
     BlockRange coalescingSuperblock;
     word_t *blockMetaStart;
     atomic_bool concurrent;
+    // Extents of 2^i to 2^(i+1) - 1 free blocks, their first block holds the
+    // number. Sweepers add without the lock, removing takes it.
     BlockList freeSuperblocks[SUPERBLOCK_LIST_SIZE];
     // Swept blocks with free lines, shared by all mutators. A list per
     // mutator would leave the lines given to idle threads unused.
