@@ -85,18 +85,23 @@ class MultiShotContinuationsTest extends ContinuationsApiTest:
       if value == 1 then nested(2) + value else value
     else resumeNested(depth - 1) + 1
 
+  // At least 1.6 MB of frames. glibc may give a thread a cached stack of up to
+  // four times the requested size, so a 256 KiB thread has at most 1 MiB.
+  private final val heapResumeDepth = 100000
+  private final val heapResumeStack = 256L * 1024
+  // Default thread stacks are smaller than these frames
+  private final val captureStack = 64L * 1024 * 1024
+
   // Too large for the stack of the thread, both resumes run on the heap
   @Test def nestedResumesOnTheHeapDoNotShareFrames(): Unit =
     if !isWindows && isMultiShotContinuationsSupported &&
         isMultithreadingEnabled
     then
-      val depth = 20000
-      // Default thread stacks are smaller on some platforms, e.g. Android
-      val capture = 8L * 1024 * 1024
+      val depth = heapResumeDepth
+      val capture = captureStack
       assertEquals(-1, onThread(capture)(boundary[Int](resumeNested(depth))))
-      // Above the smallest stack pthreads accept. First on several threads at
-      // once, then again on released blocks
-      val stack = 256L * 1024
+      // First on several threads at once, then again on released blocks
+      val stack = heapResumeStack
       val expected = (2 + depth) + 1 + depth
       val results = new scala.Array[Any](4)
       val threads = scala.Array.tabulate(results.length) { i =>
@@ -122,13 +127,12 @@ class MultiShotContinuationsTest extends ContinuationsApiTest:
     if !isWindows && isMultiShotContinuationsSupported &&
         isMultithreadingEnabled
     then
-      val capture = 8L * 1024 * 1024
       assertEquals(
         -1,
-        onThread(capture)(boundary[Int](suspendToResumer(20000)))
+        onThread(captureStack)(boundary[Int](suspendToResumer(heapResumeDepth)))
       )
       for _ <- 1 to 2 do
-        val result = onThread(256L * 1024) {
+        val result = onThread(heapResumeStack) {
           boundary[Int] { label ?=> escaping(label) }
         }
         assertTrue(s"$result", result.isInstanceOf[IllegalStateException])
