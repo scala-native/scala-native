@@ -26,11 +26,6 @@ object Udp6SocketTest {
 
   @BeforeClass
   def beforeClass(): Unit = {
-    assumeTrue(
-      "IPv6 UDP loopback is not available",
-      hasLoopbackAddress(AF_INET6, SOCK_DGRAM, IPPROTO_UDP)
-    )
-
     /* Scala Native Continuous Integration linux-arm64 multiarch runs
      * fail, where they succeed on other test configurations.
      *
@@ -79,6 +74,10 @@ class Udp6SocketTest {
   }
 
   @Test def sendtoRecvfrom(): Unit = Zone.acquire { implicit z =>
+    assumeTrue(
+      "IPv6 UDP loopback is not available",
+      SocketTestHelpers.hasLoopbackAddress(AF_INET6, SOCK_DGRAM, IPPROTO_UDP)
+    )
     if (isWindows) {
       WinSocketApiOps.init()
     }

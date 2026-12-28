@@ -561,23 +561,14 @@ class ProcessTest {
      * See Issue #2759 for an extended discussion.
      */
 
-    /* "ping" is used here as a timing ~~hack~~ felicity, not
-     * to do anything actually sensible with a network.
-     *
-     * Unix: two packets with 10s interval — first reply proves we are past
-     * exec; second keeps the child alive until destroy.
-     * Windows: `-n` count with ~1s between echoes (no Unix-style `-i`).
-     */
-    val proc =
-      if (isWindows)
-        processForCommand("ping", "-n", "20", "127.0.0.1").start()
-      else
-        processForCommand("ping", "-c", "2", "-i", "10", "127.0.0.1").start()
-
-    // When process has produced a byte of output, it should be past 'exec'.
-    proc.getInputStream().read()
-
-    proc
+    if (isWindows) {
+      val proc = processForCommand("ping", "-n", "20", "127.0.0.1").start()
+      // When process has produced a byte of output, it should be past 'exec'.
+      proc.getInputStream().read()
+      proc
+    } else {
+      processSleep(20).start()
+    }
   }
 
   @Test def destroy(): Unit = {

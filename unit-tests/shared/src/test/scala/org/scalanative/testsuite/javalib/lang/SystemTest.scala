@@ -51,13 +51,16 @@ class SystemTest {
     assertEquals("1+1=2", System.getenv("SCALA_NATIVE_ENV_WITH_EQUALS"))
     assertEquals("", System.getenv("SCALA_NATIVE_ENV_WITHOUT_VALUE"))
     assertEquals(null, System.getenv("SCALA_NATIVE_ENV_THAT_DOESNT_EXIST"))
+    assumeTrue(
+      "sbt sun.jnu.encoding cannot encode U+2192",
+      System.getenv("SCALA_NATIVE_ENV_WITH_UNICODE_ENCODABLE") != "false"
+    )
     assertEquals(
       0x2192.toChar.toString,
       System
         .getenv()
         .get("SCALA_NATIVE_ENV_WITH_UNICODE")
     )
-
   }
 
   @Test def systemGetenvKeyPreservesCaseOnUnix(): Unit = {

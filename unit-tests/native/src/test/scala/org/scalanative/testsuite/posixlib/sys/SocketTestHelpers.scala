@@ -269,22 +269,28 @@ object SocketTestHelpers {
 
       val resultPtr = stackalloc[Ptr[addrinfo]]()
 
-      val status = getaddrinfo(localhost, null, hints, resultPtr);
+      val status = getaddrinfo(localhost, null, hints, resultPtr)
 
       if (status == 0) {
-        freeaddrinfo(!resultPtr) // leak not, want not!
+        val ai = !resultPtr
+        val sock =
+          if (ai == null || ai.ai_addr == null) -1
+          else socket(ai.ai_family, ai.ai_socktype, ai.ai_protocol)
+        val bindable =
+          if (sock < 0) false
+          else {
+            try bind(sock, ai.ai_addr, ai.ai_addrlen) == 0
+            finally unistd.close(sock)
+          }
+        freeaddrinfo(ai) // leak not, want not!
+        bindable
       } else if ((status != EAI_FAMILY) && (status != EAI_SOCKTYPE)) {
         val msg = s"getaddrinfo failed: ${fromCString(gai_strerror(status))}"
         assertEquals(msg, 0, status)
+        false
+      } else {
+        false
       }
-
-      /* status 0 means 'found'
-       * status EAI_FAMILY means 'not found'.
-       * status EAI_SOCKTYPE means not only 'not found' but not even
-       *          supported. i.e. Looking for IPv6 with IPv4 single stack.
-       */
-
-      status == 0
     }
   }
 

@@ -441,12 +441,26 @@ object Settings {
       Tests.Argument(TestFrameworks.JUnit, "-a", "-s")
     ),
     Test / envVars ++= Def.uncached {
+      val unicodeVal = 0x2192.toChar.toString
+      val canEncodeUnicode =
+        scala.util.Properties.isWin ||
+          Option(System.getProperty("sun.jnu.encoding")).exists { enc =>
+            scala.util
+              .Try(
+                java.nio.charset.Charset
+                  .forName(enc)
+                  .newEncoder()
+                  .canEncode(unicodeVal)
+              )
+              .getOrElse(false)
+          }
       Map(
         "USER" -> System.getProperty("user.name"),
         "HOME" -> System.getProperty("user.home"),
         "SCALA_NATIVE_ENV_WITH_EQUALS" -> "1+1=2",
         "SCALA_NATIVE_ENV_WITHOUT_VALUE" -> "",
-        "SCALA_NATIVE_ENV_WITH_UNICODE" -> 0x2192.toChar.toString,
+        "SCALA_NATIVE_ENV_WITH_UNICODE" -> unicodeVal,
+        "SCALA_NATIVE_ENV_WITH_UNICODE_ENCODABLE" -> canEncodeUnicode.toString,
         "Scala_Native_Env_Mixed_Case" -> "mixed",
         "SCALA_NATIVE_USER_DIR" -> System.getProperty("user.dir")
       )

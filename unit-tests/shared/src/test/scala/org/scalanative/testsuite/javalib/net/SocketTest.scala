@@ -293,15 +293,16 @@ class SocketTest {
   }
 
   @Test def connectWithTimeout(): Unit = {
-    val s = new Socket()
-    try {
-      assertThrows(
-        classOf[SocketTimeoutException],
-        // Use a document-only Internet address and very short timeout.
-        s.connect(new InetSocketAddress("203.0.113.1", 12341), 2)
-      )
-    } finally {
-      s.close()
+    withBlockingListener { addr =>
+      val s = new Socket()
+      try {
+        assertThrows(
+          classOf[SocketTimeoutException],
+          s.connect(addr, 50)
+        )
+      } finally {
+        s.close()
+      }
     }
   }
 
