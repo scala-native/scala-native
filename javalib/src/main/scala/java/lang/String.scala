@@ -15,9 +15,9 @@ import scala.annotation.{switch, tailrec}
 
 import scalanative.annotation.alwaysinline
 import scalanative.libc.string.memchr
-import scalanative.meta.LinktimeInfo
 import scalanative.runtime.{
-  Array => RuntimeArray, Intrinsics, RawPtr, ffi, fromRawPtr, toRawPtr
+  Array => RuntimeArray, Intrinsics, RawMemory, RawPtr, ffi, fromRawPtr,
+  toRawPtr
 }
 import scalanative.unsafe._
 import scalanative.unsigned._
@@ -369,9 +369,7 @@ final class _String()
     if (coder == that.coder) {
       val a = raw(o1)
       val b = that.raw(o2)
-      val bytes = len.toLong << coder
-      if (bytes <= 32) _String.shortEquals(a, b, bytes.toInt)
-      else ffi.memcmp(a, b, Intrinsics.castLongToRawSize(bytes)) == 0
+      RawMemory.bytesEqual(a, b, len.toLong << coder)
     } else mixedEquals(o1, that, o2, len)
 
   def compareToIgnoreCase(str: _String): Int = {
@@ -952,7 +950,7 @@ final class _String()
       else {
         val at = latin1Raw(offset + i + 1)
         if (n == 1 || (_String.latin1At(at, 0) == _String.latin1At(needle, 1) &&
-            _String.bytesEqual(at, Intrinsics.elemRawPtr(needle, 1), n - 1)))
+            RawMemory.bytesEqual(at, Intrinsics.elemRawPtr(needle, 1), n - 1)))
           found = i
         else i += 1
       }
@@ -2300,63 +2298,6 @@ object _String {
       while (i < len && latin1At(l, i) == loadChar(charPtr(u, i))) i += 1
       i
     }
-
-  // Whether the `n` bytes at `a` and `b` are equal
-  @alwaysinline private def bytesEqual(a: RawPtr, b: RawPtr, n: Int) =
-    if (n <= 32) shortEquals(a, b, n)
-    else ffi.memcmp(a, b, Intrinsics.castIntToRawSizeUnsigned(n)) == 0
-
-  @resolvedAtLinktime
-  private def cheapUnaligned: scala.Boolean =
-    LinktimeInfo.target.arch == "x86_64" ||
-      LinktimeInfo.target.arch == "aarch64"
-
-  @alwaysinline private def shortEquals(a: RawPtr, b: RawPtr, n: Int) = {
-    import Intrinsics._
-    if (cheapUnaligned) {
-      // Two overlapping compares from each end. LLVM expands a constant-size
-      // memcmp tested for equality into plain loads, valid at any alignment.
-      @alwaysinline def eq(i: Int, w: Int) = ffi.memcmp(
-        elemRawPtr(a, i),
-        elemRawPtr(b, i),
-        castIntToRawSizeUnsigned(w)
-      ) == 0
-      if (n > 16) eq(0, 16) && eq(n - 16, 16)
-      else if (n >= 8) eq(0, 8) && eq(n - 8, 8)
-      else if (n >= 4) eq(0, 4) && eq(n - 4, 4)
-      else if (n >= 2) eq(0, 2) && eq(n - 2, 2)
-      else n == 0 || loadByte(a) == loadByte(b)
-    }
-    // Word loads only at aligned addresses: LLVM assumes natural alignment
-    else if (((castRawPtrToLong(a) | castRawPtrToLong(b)) & 7L) == 0L) {
-      // Straight-line word compares: no loop, so no GC poll
-      @alwaysinline def x(i: Int) =
-        loadLong(elemRawPtr(a, i)) ^ loadLong(elemRawPtr(b, i))
-      var d = 0L
-      var i = 0
-      if (n >= 16) { d = x(0) | x(8); i = 16 }
-      if (n - i >= 16) { d |= x(i) | x(i + 8); i += 16 }
-      if (n - i >= 8) { d |= x(i); i += 8 }
-      if (n - i >= 4) {
-        d |= loadInt(elemRawPtr(a, i)) ^ loadInt(elemRawPtr(b, i))
-        i += 4
-      }
-      if (n - i >= 2) {
-        d |= loadShort(elemRawPtr(a, i)) ^ loadShort(elemRawPtr(b, i))
-        i += 2
-      }
-      if (n - i >= 1)
-        d |= loadByte(elemRawPtr(a, i)) ^ loadByte(elemRawPtr(b, i))
-      d == 0L
-    } else if (n <= 16) {
-      @alwaysinline def x(i: Int) =
-        loadByte(elemRawPtr(a, i)) ^ loadByte(elemRawPtr(b, i))
-      var i = 0
-      while (i <= n - 4 && (x(i) | x(i + 1) | x(i + 2) | x(i + 3)) == 0) i += 4
-      while (i < n && x(i) == 0) i += 1
-      i == n
-    } else ffi.memcmp(a, b, castIntToRawSizeUnsigned(n)) == 0
-  }
 
   // Index of the first of the `n` bytes at `src` equal to `b`, or `n`
   private def indexOfByte(src: RawPtr, b: Int, n: Int): Int = {
