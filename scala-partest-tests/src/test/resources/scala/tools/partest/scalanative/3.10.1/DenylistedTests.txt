@@ -305,6 +305,3 @@ pos/i24936
 
 # Class defined twice, reported by -Ycheck only with the compiler plugin
 pos/i20296.scala
-
-# Unsupported coercion from Unit to Bool, crash of the compiler plugin
-pos/i22527.scala
