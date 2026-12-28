@@ -52,7 +52,7 @@ class SystemTest {
     assertEquals("", System.getenv("SCALA_NATIVE_ENV_WITHOUT_VALUE"))
     assertEquals(null, System.getenv("SCALA_NATIVE_ENV_THAT_DOESNT_EXIST"))
     assumeTrue(
-      "sbt sun.jnu.encoding cannot encode U+2192",
+      "sbt cannot pass U+2192 to a child process in this locale",
       System.getenv("SCALA_NATIVE_ENV_WITH_UNICODE_ENCODABLE") != "false"
     )
     assertEquals(
