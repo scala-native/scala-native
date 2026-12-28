@@ -1494,11 +1494,12 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
           )
         case Apply(_: TypeApply, _) =>
           genApplyTypeApply(app)
-        case Apply(Select(Super(_, _), _), _) =>
+        // The qualifier is an outer reference in `Outer.super[T].method`
+        case Apply(Select(Super(qual, _), _), _) =>
           genApplyMethod(
             fun.symbol,
             statically = true,
-            curMethodThis.get.get,
+            genExpr(qual),
             args
           )
         case Apply(Select(New(_), nme.CONSTRUCTOR), _) =>
