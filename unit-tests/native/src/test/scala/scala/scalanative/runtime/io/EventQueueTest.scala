@@ -641,6 +641,7 @@ abstract class EventQueueSuite {
     val ev = CreateEventW(null, TRUE, FALSE, null)
     val h = ev.toLong
     val calls = new AtomicInteger()
+    val rejectedCalls = new AtomicInteger()
     def await(): Unit =
       assertTrue(WaitableHandle.await(h, () => { calls.incrementAndGet(); () }))
     def assertNotWaitable(): Unit =
@@ -655,9 +656,10 @@ abstract class EventQueueSuite {
       assertThrows(
         "second wait",
         classOf[IllegalStateException],
-        WaitableHandle.await(h, () => fail("rejected wait called back"))
+        WaitableHandle.await(h, () => { rejectedCalls.incrementAndGet(); () })
       )
       WaitableHandle.release(h)
+      assertEquals("rejected wait called back", 0, rejectedCalls.get())
       assertEquals("released", 1, calls.getAndSet(0))
       assertNotWaitable()
       await()
@@ -665,6 +667,31 @@ abstract class EventQueueSuite {
       assertTrue("signal", eventually(Bound)(calls.get() == 1))
       assertNotWaitable()
       ResetEvent(ev)
+      calls.set(0)
+
+      // Waits again as soon as the poller takes the first wait, which may be
+      // before that one is called back.
+      for (round <- 1 to 500) {
+        await()
+        SetEvent(ev)
+        val deadline = System.nanoTime() + millis(Bound)
+        var accepted = false
+        while (!accepted)
+          try {
+            await()
+            accepted = true
+          } catch {
+            case ex: IllegalStateException =>
+              if (System.nanoTime() - deadline > 0) throw ex
+          }
+        WaitableHandle.release(h)
+        assertNotWaitable()
+        ResetEvent(ev)
+        assertTrue(
+          s"calls after round $round",
+          eventually(Bound)(calls.get() == 2 * round)
+        )
+      }
       calls.set(0)
 
       IocpQueue.addWaitable(h) // as another user of the same object

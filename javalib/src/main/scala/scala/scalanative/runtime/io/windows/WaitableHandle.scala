@@ -58,12 +58,16 @@ object WaitableHandle {
         // Rejected because `previous` is still pending: release must end that.
         if (previous != null) waits.replace(handle, wait, previous)
       }
+      // The poller took `previous` but may not have called it back yet, and
+      // release will not see it any more.
+      else if (previous != null) previous.end()
     queued
   }
 
   /** Drops the poller's registration of `handle`, calling back a pending wait.
    *  Call it before closing the handle: Windows reuses handle values, e.g. for
-   *  sockets.
+   *  sockets. It must not overlap an [[await]] of the same handle, which could
+   *  then stay registered.
    */
   def release(handle: Long): Unit = {
     val wait = waits.remove(handle)
