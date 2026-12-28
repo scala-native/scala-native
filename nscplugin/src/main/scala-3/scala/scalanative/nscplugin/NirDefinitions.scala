@@ -103,6 +103,7 @@ final class NirDefinitions()(using ctx: Context) {
   @tu lazy val RuntimePackageClass = requiredModule("scala.scalanative.runtime.package")
   @tu lazy val RuntimePackage_enterMonitor = RuntimePackageClass.requiredMethod("enterMonitor")
   @tu lazy val RuntimePackage_exitMonitor = RuntimePackageClass.requiredMethod("exitMonitor")
+  @tu lazy val RuntimePackage_throwInvocationTarget = RuntimePackageClass.requiredMethod("throwInvocationTarget")
   @tu lazy val RuntimePackage_fromRawSize = RuntimePackageClass.requiredMethod("fromRawSize")
   @tu lazy val RuntimePackage_fromRawUSize = RuntimePackageClass.requiredMethod("fromRawUSize")
   @tu lazy val RuntimePackage_fromRawPtr = RuntimePackageClass.requiredMethod("fromRawPtr")
