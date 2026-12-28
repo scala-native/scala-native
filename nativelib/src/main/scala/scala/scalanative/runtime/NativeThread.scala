@@ -364,9 +364,13 @@ object NativeThread {
 
   def onSpinWait(): Unit = LLVMIntrinsics.`llvm.donothing`
 
-  @inline def holdsLock(obj: Object): Boolean = if (isMultithreadingEnabled) {
-    getMonitor(obj.asInstanceOf[_Object]).isLockedBy(currentThread)
-  } else false
+  /** Always false without multithreading, where monitors are elided. */
+  @inline def holdsLock(obj: Object): Boolean = {
+    if (obj == null) throwNullPointer()
+    if (isMultithreadingEnabled)
+      getMonitor(obj.asInstanceOf[_Object]).isLockedBy(currentThread)
+    else false
+  }
 
   def threadRoutineArgs(thread: NativeThread): ThreadRoutineArg = thread
 
