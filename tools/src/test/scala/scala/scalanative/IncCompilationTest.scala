@@ -378,20 +378,22 @@ class IncCompilationTest extends codegen.CodeGenSpec {
     )
 
   // Only instructions move, not a class or the start of a method
-  @Test def lineInsertedInMethodRegeneratesDebugMetadata(): Unit =
+  private def movedBodyRegeneratesDebugMetadata(
+      before: String,
+      after: String
+  ): Unit =
     withOutDir { outDir =>
       Scope { implicit in =>
         val classesDir = Files.createDirectory(outDir.resolve("classes"))
         val compiler = NIRCompiler.getCompiler(classesDir)
         // Compiled again from the same path, which the positions include
         NIRCompiler.withSourceDir(Map("A.scala" -> "")) { sourcesDir =>
-          def compileA(insertedLines: String): Unit = {
+          def compileA(beforeBody: String): Unit = {
             IO.write(
               sourcesDir.resolve("A.scala"),
               s"""|object A {
                   |  def main(args: Array[String]): Unit = println(movedLines(1))
-                  |  @noinline def movedLines(n: Int): Int = {$insertedLines
-                  |    n + 1 }
+                  |  @noinline def movedLines(n: Int): Int = {${beforeBody}n + 1 }
                   |}""".stripMargin
             )
             compiler.compile(sourcesDir)
@@ -407,15 +409,30 @@ class IncCompilationTest extends codegen.CodeGenSpec {
           def irOfA(): String =
             generatedIR(config).find(_.contains("D10movedLines")).get
 
-          compileA(insertedLines = "")
+          compileA(before)
           buildAwait(config)
-          val before = irOfA()
-          compileA(insertedLines = "\n\n")
+          val previousIR = irOfA()
+          compileA(after)
           buildAwait(config)
-          assertTrue("IR of A reused", before != irOfA())
+          assertTrue("IR of A reused", previousIR != irOfA())
         }
       }
     }
+
+  @Test def lineInsertedInMethodRegeneratesDebugMetadata(): Unit =
+    movedBodyRegeneratesDebugMetadata(
+      before = "\n    ",
+      after = "\n\n\n    "
+    )
+
+  // One line down and 31 columns left, these must not cancel out in the key
+  @Test def lineWrappedInMethodRegeneratesDebugMetadata(): Unit = {
+    val bodyColumn = "  @noinline def movedLines(n: Int): Int = {".length
+    movedBodyRegeneratesDebugMetadata(
+      before = "",
+      after = "\n" + " " * (bodyColumn - 31)
+    )
+  }
 
   // A failed generation keeps no keys, so its stale outputs are not reused
   @Test def failedGenerationKeepsNoKeys(): Unit = withOutDir { outDir =>
