@@ -191,18 +191,12 @@ BlockMeta *BlockAllocator_GetFreeBlock(BlockAllocator *blockAllocator) {
     }
 #endif
     if (block != NULL)
-        Heap_markBlocksDirty(&heap, block, 1);
+        Heap_takeZeroedBlock(&heap, block);
     return block;
 }
 
 BlockMeta *BlockAllocator_GetFreeSuperblock(BlockAllocator *blockAllocator,
-                                            uint32_t size) {
-    return BlockAllocator_GetFreeSuperblockChecked(blockAllocator, size, NULL);
-}
-
-BlockMeta *
-BlockAllocator_GetFreeSuperblockChecked(BlockAllocator *blockAllocator,
-                                        uint32_t size, bool *isFresh) {
+                                            uint32_t size, bool *zeroed) {
     BlockAllocator_Acquire(blockAllocator);
     BlockMeta *superblock;
     BlockMeta *sCursor = blockAllocator->smallestSuperblock.cursor;
@@ -253,14 +247,7 @@ BlockAllocator_GetFreeSuperblockChecked(BlockAllocator *blockAllocator,
 #ifdef GC_ASSERTIONS
     superblock->debugFlag = dbg_in_use;
 #endif
-    if (isFresh != NULL) {
-        bool fresh = true;
-        for (uint32_t i = 0; fresh && i < size; i++)
-            fresh = heap.blockDirty[BlockMeta_GetBlockIndex(
-                        blockAllocator->blockMetaStart, superblock + i)] == 0;
-        *isFresh = fresh;
-    }
-    Heap_markBlocksDirty(&heap, superblock, size);
+    *zeroed = Heap_takeZeroedBlocks(&heap, superblock, size);
     BlockMeta_SetFlagAndSuperblockSize(superblock, block_superblock_start,
                                        size);
     BlockMeta *limit = superblock + size;
