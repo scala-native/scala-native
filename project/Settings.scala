@@ -906,6 +906,43 @@ object Settings {
       case _                => true // all Scala 2 stdlibs are self-contained
     }
 
+  /** Source with the versions from library.properties, used by the patched
+   *  scala.util.Properties.
+   */
+  private def generateLibraryProperties(
+      libraryJars: Seq[File],
+      output: File
+  ): File = {
+    val libraryJar = libraryJars
+      .find(_.getName.startsWith("scala-library"))
+      .getOrElse(throw new Exception(s"No scala-library in $libraryJars"))
+    val props = new java.util.Properties()
+    val jar = new java.util.jar.JarFile(libraryJar)
+    try props.load(jar.getInputStream(jar.getEntry("library.properties")))
+    finally jar.close()
+
+    val quotes = "\"" * 3
+    val setProperties =
+      for {
+        key <- Seq("version.number", "maven.version.number", "copyright.string")
+        value <- Option(props.getProperty(key))
+      } yield s"""    props.setProperty("$key", $quotes$value$quotes)"""
+    IO.write(
+      output,
+      s"""package scala.util
+         |
+         |private[util] object LibraryProperties {
+         |  def load(): java.util.Properties = {
+         |    val props = new java.util.Properties()
+         |${setProperties.mkString("\n")}
+         |    props
+         |  }
+         |}
+         |""".stripMargin
+    )
+    output
+  }
+
   def commonScalalibSettings(
       scalaStdLibraryName: String,
       shouldAddDependencyForVersion: String => Boolean = { _ => true }
@@ -1259,7 +1296,14 @@ object Settings {
           }.toSet + manifestFile
         }(inputFiles)
 
-        IO.readLines(manifestFile).map(file => new File(file))
+        val sources = IO.readLines(manifestFile).map(file => new File(file))
+        // Otherwise scala.util.Properties comes from the Scala 2.13 library
+        if (!usesSelfContainedStdlib(scalaVersion.value)) sources
+        else
+          sources :+ generateLibraryProperties(
+            scalaInstance.value.libraryJars.toSeq,
+            patchedRoot / "scala" / "util" / "LibraryProperties.scala"
+          )
       },
       // Don't include classfiles/tasty for scalalib in the packaged jar.
       Compile / packageBin / mappings := {
