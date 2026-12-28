@@ -377,6 +377,46 @@ class IncCompilationTest extends codegen.CodeGenSpec {
            |""".stripMargin
     )
 
+  // Only instructions move, not a class or the start of a method
+  @Test def lineInsertedInMethodRegeneratesDebugMetadata(): Unit =
+    withOutDir { outDir =>
+      Scope { implicit in =>
+        val classesDir = Files.createDirectory(outDir.resolve("classes"))
+        val compiler = NIRCompiler.getCompiler(classesDir)
+        // Compiled again from the same path, which the positions include
+        NIRCompiler.withSourceDir(Map("A.scala" -> "")) { sourcesDir =>
+          def compileA(insertedLines: String): Unit = {
+            IO.write(
+              sourcesDir.resolve("A.scala"),
+              s"""|object A {
+                  |  def main(args: Array[String]): Unit = println(movedLines(1))
+                  |  @noinline def movedLines(n: Int): Int = {$insertedLines
+                  |    n + 1 }
+                  |}""".stripMargin
+            )
+            compiler.compile(sourcesDir)
+          }
+          val config = makeConfig(
+            classesDir,
+            "out5",
+            "A",
+            defaultNativeConfig
+              .withOptimize(false)
+              .withSourceLevelDebuggingConfig(_.enableAll)
+          ).withBaseDir(outDir.resolve("build"))
+          def irOfA(): String =
+            generatedIR(config).find(_.contains("D10movedLines")).get
+
+          compileA(insertedLines = "")
+          buildAwait(config)
+          val before = irOfA()
+          compileA(insertedLines = "\n\n")
+          buildAwait(config)
+          assertTrue("IR of A reused", before != irOfA())
+        }
+      }
+    }
+
   // A failed generation keeps no keys, so its stale outputs are not reused
   @Test def failedGenerationKeepsNoKeys(): Unit = withOutDir { outDir =>
     Scope { implicit in =>

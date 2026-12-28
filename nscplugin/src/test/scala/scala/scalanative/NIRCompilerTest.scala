@@ -1,8 +1,10 @@
 package scala.scalanative
 
+import java.io.IOException
 import java.nio.file.Files
 
 import org.junit.Assert._
+import org.junit.Assume.{assumeFalse, assumeNoException}
 import org.junit.Test
 
 import scala.scalanative.api.CompilationFailedException
@@ -65,6 +67,44 @@ class NIRCompilerTest {
     nirFiles.foreach { file =>
       assertEquals(temporaryDir, file.getParent())
     }
+  }
+
+  // sbt 2 restores products as links to read-only files of its cache
+  private def compileOverLink(readOnly: Boolean): Unit = {
+    val outDir = Files.createTempDirectory("native-test-out")
+    val cached = Files.createTempFile("cached", ".nir")
+    val nirFile = outDir.resolve("A.nir")
+    val content = Array[Byte](1, 2, 3)
+    Files.write(cached, content)
+    try Files.createSymbolicLink(nirFile, cached)
+    catch {
+      case ex @ (_: IOException | _: UnsupportedOperationException) =>
+        assumeNoException("Links can't be created here", ex)
+    }
+    if (readOnly) assertTrue(cached.toFile.setReadOnly())
+
+    NIRCompiler(outDir) { _.compile("class A") }
+
+    assertFalse(Files.isSymbolicLink(nirFile))
+    assertTrue(Files.size(nirFile) > content.length)
+    assertArrayEquals(content, Files.readAllBytes(cached))
+  }
+
+  @Test def replaceLinkToReadOnlyNirFile(): Unit =
+    compileOverLink(readOnly = true)
+
+  @Test def replaceLinkToWritableNirFile(): Unit =
+    compileOverLink(readOnly = false)
+
+  @Test def replaceReadOnlyNirFile(): Unit = {
+    assumeFalse("Can't be deleted on Windows", scala.util.Properties.isWin)
+    val outDir = Files.createTempDirectory("native-test-out")
+    val nirFile = Files.write(outDir.resolve("A.nir"), Array[Byte](1, 2, 3))
+    assertTrue(nirFile.toFile.setReadOnly())
+
+    NIRCompiler(outDir) { _.compile("class A") }
+
+    assertTrue(Files.size(nirFile) > 3)
   }
 
   @Test def externMethodWithoutResultType(): Unit = {
