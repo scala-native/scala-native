@@ -7,6 +7,14 @@
 #define NOINLINE __attribute__((noinline))
 #define INLINE __attribute__((always_inline))
 
+// LTO decides whether to inline the allocation of small objects into Scala
+// code, unless the build optimizes for size
+#ifdef __OPTIMIZE_SIZE__
+#define GC_ALLOC_INLINE NOINLINE
+#else
+#define GC_ALLOC_INLINE
+#endif
+
 #if defined(__has_feature)
 #if __has_feature(address_sanitizer)
 // NO_SANITIZE annotation might be skipped if function is inlined, prohibit

@@ -380,13 +380,22 @@ private[codegen] abstract class AbstractCodeGen(
           case _                     => ()
         }
     }
-    // See Metadata.keepFramePointers
-    if (meta.keepFramePointers && !isDecl)
-      fn += ir.Attribute.Str("frame-pointer", "non-leaf")
+    if (!isDecl) fn ++= definitionAttrs
     moduleBuilder.attributes.list(
       fn = moduleBuilder.attributes.set(fn.toSeq: _*),
       ret = returnAttrs(retty)
     )
+  }
+
+  /** Attributes of every function definition: frame pointers (see
+   *  Metadata.keepFramePointers) and target attributes.
+   */
+  private lazy val definitionAttrs: Seq[ir.Attribute] = {
+    val framePointer =
+      if (meta.keepFramePointers) Seq("frame-pointer" -> "non-leaf") else Nil
+    (framePointer ++ meta.targetFunctionAttributes).map {
+      case (k, v) => ir.Attribute.Str(k, v)
+    }
   }
 
   /** `nonnull` and `dereferenceable` of a reference result. */

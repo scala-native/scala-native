@@ -138,7 +138,7 @@ word_t *LargeAllocator_tryAlloc(LargeAllocator *allocator,
         MathUtils_RoundToNextMultiple(requestedBlockSize, MIN_BLOCK_SIZE);
 
     Chunk *chunk = NULL;
-    bool isFresh = false;
+    bool zeroed = false;
     if (actualBlockSize < BLOCK_TOTAL_SIZE) {
         // only need to look in free lists for chunks smaller than a block
         if (blockAllocator.concurrent) {
@@ -152,8 +152,8 @@ word_t *LargeAllocator_tryAlloc(LargeAllocator *allocator,
     if (chunk == NULL) {
         uint32_t superblockSize = (uint32_t)MathUtils_DivAndRoundUp(
             actualBlockSize, BLOCK_TOTAL_SIZE);
-        BlockMeta *superblock = BlockAllocator_GetFreeSuperblockChecked(
-            allocator->blockAllocator, superblockSize, &isFresh);
+        BlockMeta *superblock = BlockAllocator_GetFreeSuperblock(
+            allocator->blockAllocator, superblockSize, &zeroed);
         if (superblock != NULL) {
             chunk = (Chunk *)BlockMeta_GetBlockStart(
                 allocator->blockMetaStart, allocator->heapStart, superblock);
@@ -183,14 +183,8 @@ word_t *LargeAllocator_tryAlloc(LargeAllocator *allocator,
 #endif
     ObjectMeta_SetAllocated(objectMeta);
     word_t *object = (word_t *)chunk;
-    if (isFresh) {
-        // Fresh OS-mapped anonymous pages are already zero-filled; only
-        // clear the two Chunk header words written above.
-        object[0] = 0;
-        object[1] = 0;
-    } else {
-        memset(object, 0, actualBlockSize);
-    }
+    // Of zeroed memory, only the Chunk header was written
+    memset(object, 0, zeroed ? sizeof(Chunk) : actualBlockSize);
     return object;
 }
 

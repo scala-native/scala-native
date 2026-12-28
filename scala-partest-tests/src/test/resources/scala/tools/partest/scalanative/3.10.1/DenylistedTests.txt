@@ -295,11 +295,5 @@ run-macros/splice-position
 neg/27078
 pos/i17135.scala
 
-# Missing outer accessor, crash of the compiler plugin
-pos/i24936
-
 # Class defined twice, reported by -Ycheck only with the compiler plugin
 pos/i20296.scala
-
-# Unsupported coercion from Unit to Bool, crash of the compiler plugin
-pos/i22527.scala

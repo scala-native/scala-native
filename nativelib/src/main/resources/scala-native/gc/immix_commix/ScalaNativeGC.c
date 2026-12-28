@@ -29,7 +29,7 @@
 #endif
 #include "nativeThreadTLS.h"
 
-INLINE void *scalanative_GC_alloc(Rtti *info, size_t size) {
+void *scalanative_GC_alloc(Rtti *info, size_t size) {
     size = MathUtils_RoundToNextMultiple(size, ALLOCATION_ALIGNMENT);
 
     assert(size % ALLOCATION_ALIGNMENT == 0);
@@ -44,7 +44,7 @@ INLINE void *scalanative_GC_alloc(Rtti *info, size_t size) {
     return (void *)alloc;
 }
 
-INLINE void *scalanative_GC_alloc_large(Rtti *info, size_t size) {
+void *scalanative_GC_alloc_large(Rtti *info, size_t size) {
     size = MathUtils_RoundToNextMultiple(size, ALLOCATION_ALIGNMENT);
 
     Object *alloc = (Object *)LargeAllocator_Alloc(&heap, size);
@@ -52,8 +52,9 @@ INLINE void *scalanative_GC_alloc_large(Rtti *info, size_t size) {
     return (void *)alloc;
 }
 
-INLINE void *scalanative_GC_alloc_array(Rtti *info, size_t length,
-                                        size_t stride) {
+// Too large to copy into every array allocation under LTO
+NOINLINE void *scalanative_GC_alloc_array(Rtti *info, size_t length,
+                                          size_t stride) {
     size_t size;
     // A size that a size_t cannot hold (on 32-bit platforms) is larger than
     // any heap: the largest aligned size stands for it, which the large-object
@@ -68,7 +69,7 @@ INLINE void *scalanative_GC_alloc_array(Rtti *info, size_t length,
     return (void *)alloc;
 }
 
-INLINE void scalanative_GC_set_weak_references_collected_callback(
+void scalanative_GC_set_weak_references_collected_callback(
     WeakReferencesCollectedCallback callback) {
     WeakReferences_SetGCFinishedCallback(callback);
 }

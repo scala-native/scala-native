@@ -22,6 +22,8 @@ typedef struct {
     BlockRange coalescingSuperblock;
     word_t *blockMetaStart;
     atomic_bool concurrent;
+    // Extents of 2^i to 2^(i+1) - 1 free blocks, their first block holds the
+    // number. Sweepers add without the lock, removing takes it.
     BlockList freeSuperblocks[SUPERBLOCK_LIST_SIZE];
     // Swept blocks with free lines, shared by all mutators. A list per
     // mutator would leave the lines given to idle threads unused.
@@ -43,11 +45,9 @@ BlockMeta *BlockAllocator_GetFreeBlock(BlockAllocator *blockAllocator);
 // They stay flagged free until used; a collection drops the unused.
 BlockMeta *BlockAllocator_GetFreeBlocks(BlockAllocator *blockAllocator,
                                         uint32_t max, uint32_t *count);
+// Sets `zeroed` to whether the memory of the blocks is still zero
 BlockMeta *BlockAllocator_GetFreeSuperblock(BlockAllocator *blockAllocator,
-                                            uint32_t size);
-BlockMeta *
-BlockAllocator_GetFreeSuperblockChecked(BlockAllocator *blockAllocator,
-                                        uint32_t size, bool *isFresh);
+                                            uint32_t size, bool *zeroed);
 void BlockAllocator_AddFreeBlocks(BlockAllocator *blockAllocator,
                                   BlockMeta *block, uint32_t count);
 void BlockAllocator_AddFreeSuperblock(BlockAllocator *blockAllocator,

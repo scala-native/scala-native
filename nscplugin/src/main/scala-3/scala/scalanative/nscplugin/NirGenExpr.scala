@@ -977,7 +977,7 @@ trait NirGenExpr(using Context) {
         case _ if retv.ty == nir.Type.Unit => buf.ret(nir.Val.Unit)
         case _                             => buf.ret(retv)
       }
-      nir.Val.Unit
+      nir.Val.Zero(nir.Type.Nothing)
     }
 
     def genSelect(tree: Select): nir.Val = {
@@ -1768,6 +1768,9 @@ trait NirGenExpr(using Context) {
             case EQ | ID => genOp(nir.Op.Comp(nir.Comp.Ieq, _, _, _))
             case NE | NI => genOp(nir.Op.Comp(nir.Comp.Ine, _, _, _))
           }
+        case nir.Type.Nothing =>
+          genExpr(left) // never returns
+          nir.Val.Zero(retty)
         case ty =>
           report.error(
             s"Unknown binary operation type: $ty",
@@ -2284,15 +2287,17 @@ trait NirGenExpr(using Context) {
       val exception = args.head
       val res = genExpr(exception)
       buf.raise(res, unwind)
-      nir.Val.Unit
+      nir.Val.Zero(nir.Type.Nothing)
     }
 
     def genCastOp(from: nir.Type, to: nir.Type, value: nir.Val)(using
         nir.SourcePosition
     ): nir.Val =
-      castConv(from, to)
-        .orElse(castConv(value.ty, to))
-        .fold(value)(buf.conv(_, to, value, unwind))
+      if (nir.Type.isNothing(value.ty)) nir.Val.Zero(to) // unreachable
+      else
+        castConv(from, to)
+          .orElse(castConv(value.ty, to))
+          .fold(value)(buf.conv(_, to, value, unwind))
 
     private def genCoercion(app: Apply, receiver: Tree, code: Int): nir.Val = {
       given nir.SourcePosition = app.span
@@ -2305,7 +2310,8 @@ trait NirGenExpr(using Context) {
     private def genCoercion(value: nir.Val, fromty: nir.Type, toty: nir.Type)(
         using nir.SourcePosition
     ): nir.Val = {
-      if (fromty == toty) value
+      if (nir.Type.isNothing(value.ty)) nir.Val.Zero(toty) // unreachable
+      else if (fromty == toty) value
       else if (fromty == nir.Type.Nothing || toty == nir.Type.Nothing) value
       else {
         val conv = (fromty, toty) match {
@@ -2808,7 +2814,8 @@ trait NirGenExpr(using Context) {
           val size = genExpr(sizep)
           val sizeTy = nir.Type.normalize(size.ty)
           val unboxed =
-            if nir.Type.unbox.contains(sizeTy) then
+            if nir.Type.isNothing(sizeTy) then nir.Val.Size(0) // unreachable
+            else if nir.Type.unbox.contains(sizeTy) then
               buf.unbox(sizeTy, size, unwind)
             else if nir.Type.box.contains(sizeTy) then size
             else {
