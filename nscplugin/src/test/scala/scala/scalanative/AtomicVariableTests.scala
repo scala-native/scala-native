@@ -218,6 +218,16 @@ class AtomicVariableTests {
        |}"""
   )
 
+  @Test def cast(): Unit = Seq(
+    "def f(a: Array[Byte]) = a(0).asInstanceOf[Long].atomic.store(0L)",
+    "def f(a: Array[Any]) = a(0).asInstanceOf[Int].atomic.store(0)",
+    "def f(a: Array[Any]) = a(0).asInstanceOf[UInt].atomic.load()",
+    "def f(p: Ptr[Byte]) = (!p).asInstanceOf[Int].atomic.store(0)",
+    "var value: Any = 0; def f = value.asInstanceOf[Int].atomic.store(0)"
+  ).foreach { body =>
+    assertError("Atomic operations")(s"class Foo { $body }")
+  }
+
   @Test def notConverted(): Unit = assertError("need a variable")(
     "class Foo { var value = 0; def f = { val l = AtomicIntSyntax(value); l.atomic.load() } }"
   )
