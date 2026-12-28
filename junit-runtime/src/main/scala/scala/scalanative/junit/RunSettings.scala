@@ -5,7 +5,7 @@ package junit
 
 import sbt.testing._
 
-import java.util.regex.Pattern
+import java.util.regex.{Pattern, PatternSyntaxException}
 
 import scala.util.Try
 
@@ -39,14 +39,12 @@ private[junit] final class RunSettings(
   private lazy val compiledGlobs: List[Pattern] =
     globPatterns.map(compileGlobPattern)
 
-  private lazy val compiledTestFilters: List[Pattern] =
-    testFilter.map(Pattern.compile)
+  // Not lazy, so that an invalid regex is rejected when the runner is created
+  private val compiledTestFilters: List[Pattern] =
+    testFilter.map(compileTestFilter)
 
-  def decodeName(name: String): String = {
-    if (decodeScalaNames)
-      Try(scala.reflect.NameTransformer.decode(name)).getOrElse(name)
-    else name
-  }
+  def decodeName(name: String): String =
+    if (decodeScalaNames) decode(name) else name
 
   def matchesGlob(className: String, methodName: String): Boolean = {
     if (compiledGlobs.isEmpty) true
@@ -56,8 +54,11 @@ private[junit] final class RunSettings(
     }
   }
 
-  def hasMethodFilter(selectors: Array[Selector]): Boolean =
-    compiledTestFilters.nonEmpty || hasMethodSelectors(selectors)
+  def hasMethodFilter(
+      className: String,
+      selectors: Array[Selector]
+  ): Boolean =
+    compiledTestFilters.nonEmpty || hasMethodSelectors(className, selectors)
 
   def matchesMethodFilter(
       className: String,
@@ -74,28 +75,25 @@ private[junit] final class RunSettings(
         }
       }
     val passesSelectors =
-      if (!hasMethodSelectors(selectors)) true
+      if (!hasMethodSelectors(className, selectors)) true
       else {
-        val decodedClass = decodeName(className)
+        /* Compare decoded names, whether -s is set or not. With -s Reporter
+         * puts the encoded class name before the decoded method name, and a
+         * rerun can have other options than the run that reported the name.
+         */
+        val suite = decode(className)
+        val method = decode(methodName)
         selectors.exists {
           case sel: TestSelector =>
-            val target = sel.testName()
-            target == methodName ||
-              target == decodedMethod ||
-              target == s"$className.$methodName" ||
-              target == s"$decodedClass.$decodedMethod"
+            val target = decode(sel.testName())
+            target == method || target == s"$suite.$method"
           case sel: NestedTestSelector =>
-            val target = sel.testName()
-            (sel.suiteId() == className || sel.suiteId() == decodedClass) &&
-              (target == methodName || target == decodedMethod)
+            decode(sel.suiteId()) == suite && decode(sel.testName()) == method
           case sel: TestWildcardSelector =>
-            val w = sel.testWildcard()
-            methodName.contains(w) ||
-              decodedMethod.contains(w) ||
-              s"$decodedClass.$decodedMethod".contains(w)
-          case _: SuiteSelector | _: NestedSuiteSelector =>
-            true
-          case null | _ =>
+            val wildcard = sel.testWildcard()
+            s"$className.$methodName".contains(wildcard) ||
+              s"$suite.$method".contains(decode(wildcard))
+          case _ =>
             false
         }
       }
@@ -120,14 +118,32 @@ object RunSettings {
     }
   }
 
-  private def hasMethodSelectors(selectors: Array[Selector]): Boolean = {
+  private def decode(name: String): String =
+    Try(scala.reflect.NameTransformer.decode(name)).getOrElse(name)
+
+  private def hasMethodSelectors(
+      className: String,
+      selectors: Array[Selector]
+  ): Boolean = {
     selectors != null &&
     selectors.nonEmpty &&
     !selectors.exists {
       case _: SuiteSelector | _: NestedSuiteSelector => true
-      case null | _                                  => false
+      // Reporter names class level failures, like in @BeforeClass, this way
+      case sel: TestSelector => decode(sel.testName()) == decode(className)
+      case _                 => false
     }
   }
+
+  private def compileTestFilter(regex: String): Pattern =
+    try Pattern.compile(regex)
+    catch {
+      case e: PatternSyntaxException =>
+        throw new IllegalArgumentException(
+          s"--tests=$regex: ${e.getMessage}",
+          e
+        )
+    }
 
   private def compileGlobPattern(glob: String): Pattern = {
     val parts = glob.split("\\*", -1)

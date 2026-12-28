@@ -44,7 +44,7 @@ private[junit] final class JUnitTask(
       else {
         val globMatched =
           allTests.filter(t => runSettings.matchesGlob(fqcn, t.name))
-        if (!runSettings.hasMethodFilter(selectors)) globMatched
+        if (!runSettings.hasMethodFilter(fqcn, selectors)) globMatched
         else {
           val (matched, rejected) = globMatched.partition { t =>
             runSettings.matchesMethodFilter(fqcn, t.name, selectors)

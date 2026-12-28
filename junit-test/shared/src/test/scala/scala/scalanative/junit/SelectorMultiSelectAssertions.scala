@@ -4,6 +4,7 @@ import sbt.testing._
 
 import scala.collection.mutable.ListBuffer
 import scala.concurrent.ExecutionContext.Implicits.global
+import scala.reflect.NameTransformer
 
 import org.junit.Assert._
 import org.junit._
@@ -45,18 +46,32 @@ class SelectorMultiSelectSample {
   }
 }
 
+class `SelectorMultiSelectSample_+` {
+  @Test def plain(): Unit = ()
+  @Test def `op+`(): Unit = ()
+  @Test def `op-`(): Unit = ()
+}
+
 class SelectorMultiSelectAssertions {
   private val sampleFqcn = classOf[SelectorMultiSelectSample].getName
 
-  private final case class RunOutcome(
+  private case class RunOutcome(
       events: List[(Status, String)],
       logs: List[String],
       lifecycle: List[String]
   )
 
+  private def createRunner(args: List[String]): Runner =
+    new com.novocode.junit.JUnitFramework().runner(
+      args.toArray,
+      Array.empty,
+      JUnitTestPlatformImpl.getClassLoader
+    )
+
   private def runSample(
       args: List[String],
-      selectors: Array[Selector]
+      selectors: Array[Selector],
+      className: String = sampleFqcn
   ): RunOutcome = {
     SelectorMultiSelectSample.lifecycle.clear()
     val events = ListBuffer.empty[(Status, String)]
@@ -88,13 +103,9 @@ class SelectorMultiSelectAssertions {
       }
       .getOrElse(framework.fingerprints().head)
 
-    val runner = framework.runner(
-      args.toArray,
-      Array.empty,
-      JUnitTestPlatformImpl.getClassLoader
-    )
+    val runner = createRunner(args)
     val tasks = runner.tasks(
-      Array(new TaskDef(sampleFqcn, junitFp, true, selectors))
+      Array(new TaskDef(className, junitFp, true, selectors))
     )
 
     await(
@@ -190,8 +201,11 @@ class SelectorMultiSelectAssertions {
       Array(new TestSelector("doesNotExist"))
     )
     assertTrue(bySelector.lifecycle.isEmpty)
-    assertTrue(
-      bySelector.events.forall(_._1 == Status.Ignored)
+    assertEquals(
+      List("alpha", "beta", "delta", "gammaIgnored", "op$plus$times").map {
+        name => (Status.Ignored, s"$sampleFqcn.$name")
+      },
+      bySelector.events.sortBy(_._2)
     )
     assertTrue(
       bySelector.logs.exists(_.contains("0 failed, 0 ignored, 0 total"))
@@ -219,7 +233,9 @@ class SelectorMultiSelectAssertions {
         )
       )
       val succeeded =
-        byWildcardAndDecoded.events.collect { case (Status.Success, n) => n }.toSet
+        byWildcardAndDecoded.events.collect {
+          case (Status.Success, n) => n
+        }.toSet
       assertEquals(
         Set(
           s"$sampleFqcn.alpha",
@@ -227,6 +243,62 @@ class SelectorMultiSelectAssertions {
           s"$sampleFqcn.delta"
         ),
         succeeded
+      )
+    }
+  }
+
+  @Test def reportedNamesSelectTheReportedTest(): Unit = {
+    // JUnit on JVM does not select tests by the names that it reports
+    if (!JUnitTestPlatformImpl.isJVM) {
+      val className = classOf[`SelectorMultiSelectSample_+`].getName
+      val argss = List(List("-v", "-n"), List("-v", "-n", "-s"))
+      for (firstArgs <- argss; secondArgs <- argss) {
+        val first =
+          runSample(firstArgs, Array(new SuiteSelector()), className)
+        assertEquals(3, first.events.size)
+        first.events.foreach {
+          case (status, name) =>
+            assertEquals(Status.Success, status)
+            val second =
+              runSample(secondArgs, Array(new TestSelector(name)), className)
+            assertEquals(
+              s"$name, $firstArgs, $secondArgs",
+              List(name).map(NameTransformer.decode),
+              second.events.collect {
+                case (Status.Success, n) => NameTransformer.decode(n)
+              }
+            )
+        }
+      }
+    }
+  }
+
+  @Test def invalidTestsRegexIsRejectedByTheRunner(): Unit = {
+    // JUnit on JVM reports an error for each class instead
+    if (!JUnitTestPlatformImpl.isJVM) {
+      val e = assertThrows(
+        classOf[IllegalArgumentException],
+        () => createRunner(List("-v", "-n", "--tests=alpha,["))
+      )
+      assertTrue(e.getMessage, e.getMessage.startsWith("--tests=[: "))
+    }
+  }
+
+  @Test def classLevelFailureSelectsTheWholeClass(): Unit = {
+    if (!JUnitTestPlatformImpl.isJVM) {
+      val className = classOf[ExceptionBeforeClass].getName
+      val first =
+        runSample(List("-v", "-n"), Array(new SuiteSelector()), className)
+      assertEquals(List((Status.Failure, className)), first.events)
+
+      val second = runSample(
+        List("-v", "-n"),
+        first.events.map { case (_, name) => new TestSelector(name) }.toArray,
+        className
+      )
+      assertEquals(first.events, second.events)
+      assertTrue(
+        second.logs.exists(_.contains("1 failed, 0 ignored, 0 total"))
       )
     }
   }
