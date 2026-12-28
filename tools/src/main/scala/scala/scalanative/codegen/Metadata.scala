@@ -21,6 +21,10 @@ private[scalanative] class Metadata(
   final val keepFramePointers: Boolean =
     buildConfig.keepsFramePointers
 
+  /** See `build.TargetFunctionAttributes` */
+  final val targetFunctionAttributes: Seq[(String, String)] =
+    build.TargetFunctionAttributes(buildConfig, analysis)
+
   /** Whole-program facts that code generation reads besides the definitions
    *  emitted to a file. Files generated with other facts are not reused, see
    *  IncrementalCodeGenContext.
@@ -28,6 +32,7 @@ private[scalanative] class Metadata(
   def emissionFacts: Seq[Any] =
     Seq(
       keepFramePointers,
+      targetFunctionAttributes,
       usesCompactClassRefs,
       usesCompactHeaders,
       listsStringLiterals

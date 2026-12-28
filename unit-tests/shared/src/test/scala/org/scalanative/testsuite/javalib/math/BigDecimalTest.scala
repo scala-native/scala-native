@@ -200,4 +200,39 @@ class BigDecimalTest {
     val fraction: BigDecimal = valueBD.divide(rangeBD, 9, RoundingMode.FLOOR)
     assertEquals(0.5, fraction.floatValue(), 0.000001)
   }
+
+  // SN Issue #5928
+  @Test def bigDecimalRoundingCloseToPowerOfTen(): Unit = {
+    val mc = new MathContext(15) // RoundingMode.HALF_UP
+
+    assertEquals(
+      new BigDecimal("9.99999999999998e+16"),
+      new BigDecimal("99999999999999808").round(mc)
+    )
+
+    assertEquals(
+      new BigDecimal("9.99999999999998E+15"),
+      new BigDecimal("9999999999999981").round(mc)
+    )
+
+    assertEquals(
+      new BigDecimal("-9.99999999999998E+16"),
+      new BigDecimal("-99999999999999808").round(mc)
+    )
+
+    assertEquals(
+      new BigDecimal("9.99999999999998E+16"),
+      new BigDecimal("99999999999999808").round(mc)
+    )
+
+    assertEquals(
+      new BigDecimal("9.99999999999998E+16"),
+      new BigDecimal("99999999999999808", mc)
+    )
+
+    assertEquals(
+      new BigDecimal("999999999999998"),
+      new BigDecimal("999999999999998.4").add(BigDecimal.ZERO, mc)
+    )
+  }
 }
