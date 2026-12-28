@@ -36,12 +36,9 @@ class AtomicVariableTests {
        |  @volatile private var hidden = 0
        |  private[this] var local = 0L
        |  protected var ref: String = ""
-       |  var raw: RawPtr = _
-       |  var size: RawSize = _
        |  var char = 'a'
        |  def next() = hidden.atomic.fetchAdd(1) + this.local.atomic.fetchAdd(1L)
        |  def closure = () => ref.atomic.compareAndSet("", "a")
-       |  def raws() = { raw.atomic.load(); size.atomic.load() }
        |  class Inner { def set() = hidden.atomic.store(1, MemoryOrder.Release) }
        |}
        |object Global { var count = 0; def add() = count.atomic.fetchAdd(1) }
@@ -186,6 +183,12 @@ class AtomicVariableTests {
       "class Foo { def f[T <: AnyRef: Tag](p: Ptr[T]) = (!p).atomic.load() }"
     )
   }
+
+  @Test def raw(): Unit =
+    for (tpe <- Seq("RawPtr", "RawSize"))
+      assertError("an internal primitive")(
+        s"class Foo { var value: $tpe = _; def f = value.atomic.load() }"
+      )
 
   // Converted explicitly, the wider type would allow to store any object
   @Test def exactType(): Unit = assertError("on a variable of type")(

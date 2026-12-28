@@ -11,6 +11,8 @@ private[nscplugin] object AtomicInterop {
     "An atomic cannot be captured by a closure, a local method or a class: use the variable there, or a parameter"
   val Boxed = "An atomic cannot be boxed, e.g. to store it in a collection"
   def stored(where: String) = s"An atomic cannot be stored in $where, only in a local val: use the variable there"
+  def raw(tpe: String) =
+    s"Atomic operations are not supported on a $tpe, an internal primitive: use a pointer to a Ptr or Size"
 }
 
 /** Replaces `variable.atomic` by operations on its address.
@@ -149,8 +151,12 @@ private[nscplugin] trait AtomicInterop[G <: Global with Singleton] {
     }
 
     variable match {
+      // Classes to the compiler, would be references
+      case _ if cls == RawPtrClass || cls == RawSizeClass =>
+        Left(AtomicInterop.raw(tpe.toString))
+
       case Apply(Select(array, _), List(index)) if sym == Array_apply =>
-        if (isBoxed || cls == RawPtrClass || cls == RawSizeClass) Left(boxed(tpe, "an element of an array"))
+        if (isBoxed) Left(boxed(tpe, "an element of an array"))
         else
           exactly {
             val name = if (isPrimitiveValueClass(cls)) cls.name.toString else "Object"

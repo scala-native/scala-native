@@ -26,8 +26,6 @@ import scala.scalanative.unsigned._
     ('UInt', 'UInt', 'Int', lambda v: v + '.toInt', lambda v: 'Intrinsics.unsignedOf(' + v + ')', True, True),
     ('ULong', 'ULong', 'Long', lambda v: v + '.toLong', lambda v: 'Intrinsics.unsignedOf(' + v + ')', True, True),
     ('USize', 'USize', 'RawSize', lambda v: 'toRawSize(' + v + ')', lambda v: 'Intrinsics.unsignedOf(' + v + ')', True, True),
-    ('RawPtr', 'RawPtr', 'RawPtr', same, same, False, False),
-    ('RawSize', 'RawSize', 'RawSize', same, same, True, True),
     ('Ptr', 'Ptr[T]', 'RawPtr', lambda v: 'toRawPtr(' + v + ')', lambda v: 'fromRawPtr[T](' + v + ')', False, False),
     ('Ref', 'T', 'Object', same, lambda v: v + '.asInstanceOf[T]', False, False),
   ]

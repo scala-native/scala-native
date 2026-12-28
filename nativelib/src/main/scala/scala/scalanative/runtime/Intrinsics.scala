@@ -20,8 +20,6 @@ object Intrinsics {
     def fieldRawPtr(field: Char): RawPtr = intrinsic
     def fieldRawPtr(field: Int): RawPtr = intrinsic
     def fieldRawPtr(field: Long): RawPtr = intrinsic
-    def fieldRawPtr(field: RawPtr): RawPtr = intrinsic
-    def fieldRawPtr(field: RawSize): RawPtr = intrinsic
     def fieldRawPtr(field: Object): RawPtr = intrinsic
   }
 

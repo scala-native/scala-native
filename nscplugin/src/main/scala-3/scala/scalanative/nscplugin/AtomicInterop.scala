@@ -18,6 +18,8 @@ object AtomicInterop {
     "An atomic cannot be captured by a closure, a local method or a class: use the variable there, or a parameter"
   val Boxed = "An atomic cannot be boxed, e.g. to store it in a collection"
   def stored(where: String) = s"An atomic cannot be stored in $where, only in a local val: use the variable there"
+  def raw(tpe: String) =
+    s"Atomic operations are not supported on a $tpe, an internal primitive: use a pointer to a Ptr or Size"
 }
 
 /** Replaces `variable.atomic` by operations on its address.
@@ -124,8 +126,12 @@ trait AtomicInterop { self: NativeInteropUtil =>
       else Left(s"Atomic operations of ${expectedType.show} on a variable of type ${tpe.show}")
 
     variable match {
+      // Classes to the compiler, would be references
+      case _ if cls == defnNir.RawPtrClass || cls == defnNir.RawSizeClass =>
+        Left(AtomicInterop.raw(tpe.show))
+
       case Apply(Select(array, _), List(index)) if sym == defn.Array_apply =>
-        if isBoxed || cls == defnNir.RawPtrClass || cls == defnNir.RawSizeClass
+        if isBoxed
         then Left(boxed(tpe, "an element of an array"))
         else
           runtimeArray(cls) match {

@@ -199,8 +199,6 @@ final class NirDefinitions()(using ctx: Context) {
     "UInt",
     "ULong",
     "USize",
-    "RawPtr",
-    "RawSize",
     "Ptr",
     "Ref"
   )

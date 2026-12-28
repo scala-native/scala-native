@@ -90,12 +90,6 @@ object atomic {
   implicit final class AtomicUSizeSyntax(private val variable: USize) extends AnyVal {
     def atomic: AtomicUSize = intrinsic
   }
-  implicit final class AtomicRawPtrSyntax(private val variable: RawPtr) extends AnyVal {
-    def atomic: AtomicRawPtr = intrinsic
-  }
-  implicit final class AtomicRawSizeSyntax(private val variable: RawSize) extends AnyVal {
-    def atomic: AtomicRawSize = intrinsic
-  }
   implicit final class AtomicPtrSyntax[T](private val variable: Ptr[T]) extends AnyVal {
     def atomic: AtomicPtr[T] = intrinsic
   }
@@ -757,100 +751,6 @@ final class AtomicUSize private[scalanative] (private val address: RawPtr) exten
   /** Returns the previous value. */
   @alwaysinline def fetchXor(value: USize): USize = fetchXor(value, MemoryOrder.SeqCst)
   @alwaysinline def fetchXor(value: USize, order: MemoryOrder): USize = Intrinsics.unsignedOf(Intrinsics.atomicFetchXor(address, toRawSize(value), order))
-
-}
-
-/** Operations of `variable.atomic`, see [[atomic]]. */
-final class AtomicRawPtr private[scalanative] (private val address: RawPtr) extends AnyVal {
-  import atomic.MemoryOrder
-
-  @alwaysinline def load(): RawPtr = load(MemoryOrder.SeqCst)
-  @alwaysinline def load(order: MemoryOrder): RawPtr = Intrinsics.atomicLoadRawPtr(address, order)
-
-  @alwaysinline def store(value: RawPtr): Unit = store(value, MemoryOrder.SeqCst)
-  @alwaysinline def store(value: RawPtr, order: MemoryOrder): Unit = Intrinsics.atomicStore(address, value, order)
-
-  /** Stores `value`, returns the previous one. */
-  @alwaysinline def exchange(value: RawPtr): RawPtr = exchange(value, MemoryOrder.SeqCst)
-  @alwaysinline def exchange(value: RawPtr, order: MemoryOrder): RawPtr = Intrinsics.atomicExchange(address, value, order)
-
-  /** Stores `value` if the current one is `expected`, returns whether it did. */
-  @alwaysinline def compareAndSet(expected: RawPtr, value: RawPtr): Boolean = compareAndSet(expected, value, MemoryOrder.SeqCst, MemoryOrder.SeqCst)
-  @alwaysinline def compareAndSet(expected: RawPtr, value: RawPtr, order: MemoryOrder): Boolean = compareAndSet(expected, value, order, order)
-  /** `failure` is the order of the load when nothing is stored. */
-  @alwaysinline def compareAndSet(expected: RawPtr, value: RawPtr, success: MemoryOrder, failure: MemoryOrder): Boolean =
-    Intrinsics.atomicCompareAndSet(address, expected, value, success, failure)
-
-  /** As [[compareAndSet]], but may fail spuriously. Cheaper in a loop on some CPUs. */
-  @alwaysinline def weakCompareAndSet(expected: RawPtr, value: RawPtr): Boolean = weakCompareAndSet(expected, value, MemoryOrder.SeqCst, MemoryOrder.SeqCst)
-  @alwaysinline def weakCompareAndSet(expected: RawPtr, value: RawPtr, order: MemoryOrder): Boolean = weakCompareAndSet(expected, value, order, order)
-  /** `failure` is the order of the load when nothing is stored. */
-  @alwaysinline def weakCompareAndSet(expected: RawPtr, value: RawPtr, success: MemoryOrder, failure: MemoryOrder): Boolean =
-    Intrinsics.atomicWeakCompareAndSet(address, expected, value, success, failure)
-
-  /** Stores `value` if the current one is `expected`, returns the one it found. */
-  @alwaysinline def compareAndExchange(expected: RawPtr, value: RawPtr): RawPtr = compareAndExchange(expected, value, MemoryOrder.SeqCst, MemoryOrder.SeqCst)
-  @alwaysinline def compareAndExchange(expected: RawPtr, value: RawPtr, order: MemoryOrder): RawPtr = compareAndExchange(expected, value, order, order)
-  /** `failure` is the order of the load when nothing is stored. */
-  @alwaysinline def compareAndExchange(expected: RawPtr, value: RawPtr, success: MemoryOrder, failure: MemoryOrder): RawPtr =
-    Intrinsics.atomicCompareAndExchange(address, expected, value, success, failure)
-
-}
-
-/** Operations of `variable.atomic`, see [[atomic]]. */
-final class AtomicRawSize private[scalanative] (private val address: RawPtr) extends AnyVal {
-  import atomic.MemoryOrder
-
-  @alwaysinline def load(): RawSize = load(MemoryOrder.SeqCst)
-  @alwaysinline def load(order: MemoryOrder): RawSize = Intrinsics.atomicLoadRawSize(address, order)
-
-  @alwaysinline def store(value: RawSize): Unit = store(value, MemoryOrder.SeqCst)
-  @alwaysinline def store(value: RawSize, order: MemoryOrder): Unit = Intrinsics.atomicStore(address, value, order)
-
-  /** Stores `value`, returns the previous one. */
-  @alwaysinline def exchange(value: RawSize): RawSize = exchange(value, MemoryOrder.SeqCst)
-  @alwaysinline def exchange(value: RawSize, order: MemoryOrder): RawSize = Intrinsics.atomicExchange(address, value, order)
-
-  /** Stores `value` if the current one is `expected`, returns whether it did. */
-  @alwaysinline def compareAndSet(expected: RawSize, value: RawSize): Boolean = compareAndSet(expected, value, MemoryOrder.SeqCst, MemoryOrder.SeqCst)
-  @alwaysinline def compareAndSet(expected: RawSize, value: RawSize, order: MemoryOrder): Boolean = compareAndSet(expected, value, order, order)
-  /** `failure` is the order of the load when nothing is stored. */
-  @alwaysinline def compareAndSet(expected: RawSize, value: RawSize, success: MemoryOrder, failure: MemoryOrder): Boolean =
-    Intrinsics.atomicCompareAndSet(address, expected, value, success, failure)
-
-  /** As [[compareAndSet]], but may fail spuriously. Cheaper in a loop on some CPUs. */
-  @alwaysinline def weakCompareAndSet(expected: RawSize, value: RawSize): Boolean = weakCompareAndSet(expected, value, MemoryOrder.SeqCst, MemoryOrder.SeqCst)
-  @alwaysinline def weakCompareAndSet(expected: RawSize, value: RawSize, order: MemoryOrder): Boolean = weakCompareAndSet(expected, value, order, order)
-  /** `failure` is the order of the load when nothing is stored. */
-  @alwaysinline def weakCompareAndSet(expected: RawSize, value: RawSize, success: MemoryOrder, failure: MemoryOrder): Boolean =
-    Intrinsics.atomicWeakCompareAndSet(address, expected, value, success, failure)
-
-  /** Stores `value` if the current one is `expected`, returns the one it found. */
-  @alwaysinline def compareAndExchange(expected: RawSize, value: RawSize): RawSize = compareAndExchange(expected, value, MemoryOrder.SeqCst, MemoryOrder.SeqCst)
-  @alwaysinline def compareAndExchange(expected: RawSize, value: RawSize, order: MemoryOrder): RawSize = compareAndExchange(expected, value, order, order)
-  /** `failure` is the order of the load when nothing is stored. */
-  @alwaysinline def compareAndExchange(expected: RawSize, value: RawSize, success: MemoryOrder, failure: MemoryOrder): RawSize =
-    Intrinsics.atomicCompareAndExchange(address, expected, value, success, failure)
-
-  /** Returns the previous value. */
-  @alwaysinline def fetchAdd(value: RawSize): RawSize = fetchAdd(value, MemoryOrder.SeqCst)
-  @alwaysinline def fetchAdd(value: RawSize, order: MemoryOrder): RawSize = Intrinsics.atomicFetchAdd(address, value, order)
-
-  /** Returns the previous value. */
-  @alwaysinline def fetchSub(value: RawSize): RawSize = fetchSub(value, MemoryOrder.SeqCst)
-  @alwaysinline def fetchSub(value: RawSize, order: MemoryOrder): RawSize = Intrinsics.atomicFetchSub(address, value, order)
-
-  /** Returns the previous value. */
-  @alwaysinline def fetchAnd(value: RawSize): RawSize = fetchAnd(value, MemoryOrder.SeqCst)
-  @alwaysinline def fetchAnd(value: RawSize, order: MemoryOrder): RawSize = Intrinsics.atomicFetchAnd(address, value, order)
-
-  /** Returns the previous value. */
-  @alwaysinline def fetchOr(value: RawSize): RawSize = fetchOr(value, MemoryOrder.SeqCst)
-  @alwaysinline def fetchOr(value: RawSize, order: MemoryOrder): RawSize = Intrinsics.atomicFetchOr(address, value, order)
-
-  /** Returns the previous value. */
-  @alwaysinline def fetchXor(value: RawSize): RawSize = fetchXor(value, MemoryOrder.SeqCst)
-  @alwaysinline def fetchXor(value: RawSize, order: MemoryOrder): RawSize = Intrinsics.atomicFetchXor(address, value, order)
 
 }
 
