@@ -291,21 +291,21 @@ private[channels] final class SocketChannelImpl private (
 
   private[channels] def selectorFd: Int = nfd.fd
 
-  /* An unconnected socket stays out of the queue: Linux reports it as hung
-   * up, which would make a level-triggered selection return at once. Write
-   * readiness is armed only for the operation readyOps reports it as.
+  /* Only what readyOps can report is armed. An unconnected socket, or a
+   * pending one without OP_CONNECT, stays out of the queue: Linux reports
+   * errors and hangups unasked, which would make a level-triggered selection
+   * return at once with nothing to select.
    */
   private[channels] def eventInterest(ops: Int): Int = {
     import SelectionKey._
-    val writeOp = state match {
-      case State.Pending   => OP_CONNECT
-      case State.Connected => OP_WRITE
-      case _         => 0
+    state match {
+      case State.Pending =>
+        if ((ops & OP_CONNECT) != 0) SelectorWait.WriteInterest else 0
+      case State.Connected =>
+        (if ((ops & OP_READ) != 0) SelectorWait.ReadInterest else 0) |
+          (if ((ops & OP_WRITE) != 0) SelectorWait.WriteInterest else 0)
+      case _ => 0
     }
-    if (writeOp == 0) 0
-    else
-      (if ((ops & OP_READ) != 0) SelectorWait.ReadInterest else 0) |
-        (if ((ops & writeOp) != 0) SelectorWait.WriteInterest else 0)
   }
 
   /* While a connect is pending, write readiness, an error or a hangup

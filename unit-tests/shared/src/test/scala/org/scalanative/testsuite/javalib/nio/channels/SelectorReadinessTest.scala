@@ -314,6 +314,26 @@ class SelectorReadinessTest {
       }
     }
 
+  @Test def readInterestOfFailedPendingConnectDoesNotWakeSelect(): Unit = {
+    val probe = newServer()
+    val addr = serverAddress(probe)
+    probe.close()
+    withSelector { sel =>
+      val ch = SocketChannel.open()
+      try {
+        ch.configureBlocking(false)
+        val connected =
+          try ch.connect(addr)
+          catch { case _: java.io.IOException => true }
+        if (!connected) {
+          ch.register(sel, OP_READ)
+          Thread.sleep(100) // lets the refusal arrive
+          assertSelectWaits(sel)
+        }
+      } finally ch.close()
+    }
+  }
+
   @Test def connectInterestStopsWakingSelectOnceConnected(): Unit =
     withServer { server =>
       withSelector { sel =>
