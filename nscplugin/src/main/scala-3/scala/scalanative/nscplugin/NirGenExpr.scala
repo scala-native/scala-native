@@ -3397,6 +3397,14 @@ trait NirGenExpr(using Context) {
                   nir.Rt.Object
               }
 
+              if actualArgsAnyArray.elems.size != formalParamTypes.size then
+                report.error(
+                  "Selectable.applyDynamic requires the same number of " +
+                    "java.lang.Class[_] arguments and actual arguments, found " +
+                    s"${formalParamTypes.size} and ${actualArgsAnyArray.elems.size}.",
+                  tree.sourcePos
+                )
+
               // Gen the actual args, downcasting them to the formal param types.
               // The proxy's name contains primitive types, but it takes boxed values.
               val actualArgs =
