@@ -859,7 +859,9 @@ private[scalanative] object Lower {
           val resty = cmpxchg.resty
           def gen(r: nir.Local) =
             genOrdered(buf, r, resty, op.success, AnyOrder) { (r, success) =>
-              genAtomic(buf, r, resty, op.failure, FailureOrder) { failure =>
+              // A single switch for the same order
+              val failure = if (op.failure == op.success) success else op.failure
+              genAtomic(buf, r, resty, failure, FailureOrder) { failure =>
                 cmpxchg.copy(success = success, failure = failure)
               }
             }
@@ -881,7 +883,10 @@ private[scalanative] object Lower {
             buf.let(n, nir.Op.Insert(withOld, stored, Seq(1)), nir.Next.None)
           }
         case op: nir.Op.AtomicFence =>
-          genAtomic(buf, n, op.resty, op.order, AnyOrder)(o => op.copy(order = o))
+          genOrdered(buf, n, op.resty, op.order, AnyOrder) { (n, order) =>
+            // A relaxed fence is none
+            if (order.value != nir.MemoryOrder.Value.Relaxed) buf.let(n, op.copy(order = order), nir.Next.None)
+          }
         case op: nir.Op.Arraylength =>
           genArraylengthOp(buf, n, op)
         case op: nir.Op.Stackalloc =>
@@ -947,11 +952,6 @@ private[scalanative] object Lower {
         genConvOp(buf, n, nir.Op.Conv(nir.Conv.Trunc, nir.Type.Bool, nir.Val.Local(byte, nir.Type.Byte)))
       }
 
-    private def constantOrder(order: nir.Val): Option[Int] = order match {
-      case nir.Val.Int(order) => Some(order)
-      case _                  => None
-    }
-
     /** An atomic of a memory order, a switch on it when it is not constant. */
     private def genAtomic(
         buf: nir.InstructionBuilder,
@@ -961,11 +961,7 @@ private[scalanative] object Lower {
         valid: Int => Int
     )(op: nir.Val.Int => nir.Op)(implicit pos: nir.SourcePosition, scope: nir.ScopeId): Unit =
       genOrdered(buf, n, resty, order, valid) { (n, order) =>
-        op(order) match {
-          // A relaxed fence is none
-          case nir.Op.AtomicFence(nir.Val.Int(Order.Relaxed), _) => ()
-          case op                                                => buf.let(n, op, nir.Next.None)
-        }
+        buf.let(n, op(order), nir.Next.None)
       }
 
     /** Generates the result `n` for the order, or for each one it may be. */
@@ -976,10 +972,10 @@ private[scalanative] object Lower {
         order: nir.Val,
         valid: Int => Int
     )(gen: (nir.Local, nir.Val.Int) => Unit)(implicit pos: nir.SourcePosition, scope: nir.ScopeId): Unit =
-      constantOrder(order) match {
-        case Some(order) =>
+      order match {
+        case nir.Val.Int(order) =>
           gen(n, nir.Val.Int(valid(order)))
-        case None =>
+        case _ =>
           val orders = (Order.Relaxed to Order.SeqCst).map(valid).distinct
           val labels = orders.map(_ -> fresh()).toMap
           val merge = fresh()

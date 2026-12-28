@@ -33,13 +33,8 @@ private[nscplugin] trait AtomicInterop[G <: Global with Singleton] {
   import nirAddons._
   import nirAddons.nirDefinitions._
 
-  private lazy val AtomicModuleClass =
-    rootMirror.getRequiredModule("scala.scalanative.concurrent.atomic").moduleClass
   private lazy val PtrLoadMethod = getMember(PtrClass, TermName("unary_!").encodedName)
-  private lazy val RuntimePackageObject = rootMirror.getRequiredModule("scala.scalanative.runtime.package")
-  private lazy val ToRawPtrMethod = getMember(RuntimePackageObject, TermName("toRawPtr"))
-  private lazy val NativeNumberClasses =
-    Set[Symbol](SizeClass, UByteClass, UShortClass, UIntClass, ULongClass, USizeClass)
+  private lazy val NativeNumberClasses = BoxUnsignedMethod.keySet + SizeClass
   private lazy val BoxedInMemoryClasses =
     NativeNumberClasses.toList ++ List(PtrClass, CFuncPtrClass, CArrayClass) ++ CStructClass
 
@@ -47,12 +42,12 @@ private[nscplugin] trait AtomicInterop[G <: Global with Singleton] {
 
   protected def isAtomicVariable(tree: Select): Boolean =
     tree.name == atomicName && tree.symbol != null && tree.symbol != NoSymbol &&
-      tree.symbol.owner.owner == AtomicModuleClass
+      tree.symbol.owner.owner == AtomicModule.moduleClass
 
   /** `atomic` is the tree of `variable.atomic` */
   protected def rewriteAtomicVariable(atomic: Select): Tree = {
     val rewritten = strip(atomic.qualifier) match {
-      case Apply(convert, List(variable)) if convert.symbol.owner == AtomicModuleClass =>
+      case Apply(convert, List(variable)) if convert.symbol.owner == AtomicModule.moduleClass =>
         variableAddress(strip(variable), convert.tpe.params.head.tpe)
       case _ => Left(AtomicInterop.NotVariable)
     }
@@ -104,7 +99,8 @@ private[nscplugin] trait AtomicInterop[G <: Global with Singleton] {
           reporter.error(tree.pos, AtomicInterop.stored("a field"))
         inScope(tree)(super.traverse(tree))
       case _: Ident =>
-        if (definedIn.get(tree.symbol).exists(_ ne scope)) reporter.error(tree.pos, AtomicInterop.Captured)
+        if (definedIn.nonEmpty && definedIn.get(tree.symbol).exists(_ ne scope))
+          reporter.error(tree.pos, AtomicInterop.Captured)
       case Apply(fun, args) if definedIn.nonEmpty =>
         traverse(fun)
         val params = if (fun.tpe == null) Nil else fun.tpe.params
@@ -172,9 +168,9 @@ private[nscplugin] trait AtomicInterop[G <: Global with Singleton] {
         else
           exactly {
             val pointee = ptr.tpe.dealiasWiden.baseType(PtrClass).typeArgs.head
-            val toRawPtr = gen.mkAttributedSelect(gen.mkAttributedRef(RuntimePackageObject), ToRawPtrMethod)
+            val toRawPtr = gen.mkAttributedRef(RuntimePackage_toRawPtr)
             val applied = TypeApply(toRawPtr, List(TypeTree(pointee)))
-              .setType(toRawPtr.tpe.instantiateTypeParams(ToRawPtrMethod.typeParams, List(pointee)).resultType)
+              .setType(toRawPtr.tpe.instantiateTypeParams(RuntimePackage_toRawPtr.typeParams, List(pointee)).resultType)
             Apply(applied, List(ptr)).setType(RawPtrClass.tpe)
           }
 

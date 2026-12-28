@@ -198,11 +198,25 @@ object Op {
   final case class Conv(conv: nir.Conv, ty: Type, value: Val) extends Op
   final case class Fence(memoryOrder: MemoryOrder) extends Op
 
-  // Atomics whose order may not be constant, a MemoryOrder.Value. Lowering
-  // switches on one that is not.
-  final case class AtomicLoad(ty: Type, ptr: Val, order: Val) extends Op
+  /** Atomics, whose order may not be constant, a MemoryOrder.Value. Lowering
+   *  switches on one that is not.
+   */
+  sealed abstract class Atomic extends Op {
+    self: Product =>
+    def ty: Type
+    def vals: Seq[Val]
+    def mapVals(f: Val => Val): Atomic
+  }
+  final case class AtomicLoad(ty: Type, ptr: Val, order: Val) extends Atomic {
+    def vals: Seq[Val] = Seq(ptr, order)
+    def mapVals(f: Val => Val): Atomic = copy(ptr = f(ptr), order = f(order))
+  }
   final case class AtomicStore(ty: Type, ptr: Val, value: Val, order: Val)
-      extends Op
+      extends Atomic {
+    def vals: Seq[Val] = Seq(ptr, value, order)
+    def mapVals(f: Val => Val): Atomic =
+      copy(ptr = f(ptr), value = f(value), order = f(order))
+  }
 
   /** Yields the previous value. */
   final case class AtomicUpdate(
@@ -211,7 +225,11 @@ object Op {
       ptr: Val,
       value: Val,
       order: Val
-  ) extends Op
+  ) extends Atomic {
+    def vals: Seq[Val] = Seq(ptr, value, order)
+    def mapVals(f: Val => Val): Atomic =
+      copy(ptr = f(ptr), value = f(value), order = f(order))
+  }
 
   /** Yields the previous value and whether it was replaced, as LLVM. */
   final case class CmpXchg(
@@ -222,10 +240,24 @@ object Op {
       weak: Boolean,
       success: Val,
       failure: Val
-  ) extends Op
+  ) extends Atomic {
+    def vals: Seq[Val] = Seq(ptr, expected, desired, success, failure)
+    def mapVals(f: Val => Val): Atomic = copy(
+      ptr = f(ptr),
+      expected = f(expected),
+      desired = f(desired),
+      success = f(success),
+      failure = f(failure)
+    )
+  }
 
   /** `atomic_thread_fence`, or `atomic_signal_fence` if `singleThread`. */
-  final case class AtomicFence(order: Val, singleThread: Boolean) extends Op
+  final case class AtomicFence(order: Val, singleThread: Boolean)
+      extends Atomic {
+    def ty: Type = Type.Unit
+    def vals: Seq[Val] = Seq(order)
+    def mapVals(f: Val => Val): Atomic = copy(order = f(order))
+  }
 
   // high-level
   final case class Classalloc(name: Global.Top, zone: Option[Val]) extends Op

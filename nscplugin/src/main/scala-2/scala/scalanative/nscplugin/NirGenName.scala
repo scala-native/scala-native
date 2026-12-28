@@ -60,12 +60,6 @@ trait NirGenName[G <: Global with Singleton] {
     }
   }
 
-  /** The name of the field of a `var`, given it or its getter. */
-  def genMutableFieldName(sym: Symbol): nir.Global.Member =
-    genTypeName(sym.owner).member(
-      nir.Sig.Field(nativeIdOf(sym), nir.Sig.Scope.Public)
-    )
-
   def genFieldName(sym: Symbol): nir.Global.Member = {
     val owner =
       if (sym.isStaticMember) genModuleName(sym.owner)

@@ -404,14 +404,7 @@ private[interflow] final class State(
       case nir.Op.Comp(_, _, v1, v2)     => reachVal(v1); reachVal(v2)
       case nir.Op.Conv(_, _, v)          => reachVal(v)
       case nir.Op.Fence(_)               => ()
-      case nir.Op.AtomicLoad(_, v1, v2)  => reachVal(v1); reachVal(v2)
-      case nir.Op.AtomicStore(_, v1, v2, v3) =>
-        reachVal(v1); reachVal(v2); reachVal(v3)
-      case nir.Op.AtomicUpdate(_, _, v1, v2, v3) =>
-        reachVal(v1); reachVal(v2); reachVal(v3)
-      case nir.Op.CmpXchg(_, v1, v2, v3, _, v4, v5) =>
-        reachVal(v1); reachVal(v2); reachVal(v3); reachVal(v4); reachVal(v5)
-      case nir.Op.AtomicFence(v, _) => reachVal(v)
+      case op: nir.Op.Atomic             => op.vals.foreach(reachVal)
 
       case nir.Op.Classalloc(_, zh)        => zh.foreach(reachVal)
       case nir.Op.Fieldload(_, v, _)       => reachVal(v)
@@ -801,14 +794,7 @@ private[interflow] final class State(
       case nir.Op.Comp(_, _, v1, v2)     => reachVal(v1); reachVal(v2)
       case nir.Op.Conv(_, _, v)          => reachVal(v)
       case nir.Op.Fence(_)               => ()
-      case nir.Op.AtomicLoad(_, v1, v2)  => reachVal(v1); reachVal(v2)
-      case nir.Op.AtomicStore(_, v1, v2, v3) =>
-        reachVal(v1); reachVal(v2); reachVal(v3)
-      case nir.Op.AtomicUpdate(_, _, v1, v2, v3) =>
-        reachVal(v1); reachVal(v2); reachVal(v3)
-      case nir.Op.CmpXchg(_, v1, v2, v3, _, v4, v5) =>
-        reachVal(v1); reachVal(v2); reachVal(v3); reachVal(v4); reachVal(v5)
-      case nir.Op.AtomicFence(v, _) => reachVal(v)
+      case op: nir.Op.Atomic             => op.vals.foreach(reachVal)
 
       case nir.Op.Classalloc(_, zh)        => zh.foreach(reachVal)
       case nir.Op.Fieldload(_, v, _)       => reachVal(v)
@@ -863,36 +849,8 @@ private[interflow] final class State(
         nir.Op.Comp(comp, ty, escapedVal(v1), escapedVal(v2))
       case nir.Op.Conv(conv, ty, v) =>
         nir.Op.Conv(conv, ty, escapedVal(v))
-      case nir.Op.Fence(_)                   => op
-      case nir.Op.AtomicLoad(ty, ptr, order) =>
-        nir.Op.AtomicLoad(ty, escapedVal(ptr), escapedVal(order))
-      case nir.Op.AtomicStore(ty, ptr, value, order) =>
-        nir.Op.AtomicStore(
-          ty,
-          escapedVal(ptr),
-          escapedVal(value),
-          escapedVal(order)
-        )
-      case nir.Op.AtomicUpdate(update, ty, ptr, value, order) =>
-        nir.Op.AtomicUpdate(
-          update,
-          ty,
-          escapedVal(ptr),
-          escapedVal(value),
-          escapedVal(order)
-        )
-      case nir.Op.CmpXchg(ty, ptr, expected, desired, weak, success, failure) =>
-        nir.Op.CmpXchg(
-          ty,
-          escapedVal(ptr),
-          escapedVal(expected),
-          escapedVal(desired),
-          weak,
-          escapedVal(success),
-          escapedVal(failure)
-        )
-      case nir.Op.AtomicFence(order, singleThread) =>
-        nir.Op.AtomicFence(escapedVal(order), singleThread)
+      case nir.Op.Fence(_)   => op
+      case op: nir.Op.Atomic => op.mapVals(escapedVal)
 
       case op: nir.Op.Classalloc =>
         op

@@ -1,7 +1,5 @@
 package scala.scalanative.codegen
 
-import java.nio.file.Files
-
 import org.junit.Assert._
 import org.junit.Test
 
@@ -79,7 +77,7 @@ class AtomicOpsTest extends CodeGenSpec {
         )
     ) {
       case (_, _, outfiles) =>
-        val ir = outfiles.map(p => new String(Files.readAllBytes(p))).mkString
+        val ir = emittedIr(outfiles)
         names.map { name =>
           val start =
             ir.indexOf(s"define hidden i32 @\"_SM5Main$$D${name.length}$name")

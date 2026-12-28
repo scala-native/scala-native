@@ -147,29 +147,9 @@ trait Traverse {
       onVal(arr)
     case Op.Fence(_) =>
       ()
-    case Op.AtomicLoad(ty, ptr, order) =>
-      onType(ty)
-      onVal(ptr)
-      onVal(order)
-    case Op.AtomicStore(ty, ptr, value, order) =>
-      onType(ty)
-      onVal(ptr)
-      onVal(value)
-      onVal(order)
-    case Op.AtomicUpdate(_, ty, ptr, value, order) =>
-      onType(ty)
-      onVal(ptr)
-      onVal(value)
-      onVal(order)
-    case Op.CmpXchg(ty, ptr, expected, desired, _, success, failure) =>
-      onType(ty)
-      onVal(ptr)
-      onVal(expected)
-      onVal(desired)
-      onVal(success)
-      onVal(failure)
-    case Op.AtomicFence(order, _) =>
-      onVal(order)
+    case op: Op.Atomic =>
+      onType(op.ty)
+      op.vals.foreach(onVal)
   }
 
   def onVal(value: Val): Unit = value match {

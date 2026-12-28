@@ -2914,7 +2914,7 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
         case Select(qual, _)               =>
           val sym = tree.symbol
           val field = if (sym.isGetter) sym.accessed.orElse(sym) else sym
-          buf.field(genExpr(qual), genMutableFieldName(field), unwind)
+          buf.field(genExpr(qual), genFieldName(field), unwind)
         case _ =>
           reporter.error(app.pos, "Not a field of a class")
           nir.Val.Null

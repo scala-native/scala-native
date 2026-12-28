@@ -963,26 +963,10 @@ private[linker] class Reach(
     case nir.Op.Conv(conv, ty, v) =>
       reachType(ty)
       reachVal(v)
-    case nir.Op.Fence(attrs)               => ()
-    case nir.Op.AtomicLoad(ty, ptr, order) =>
-      reachType(ty)
-      reachVal(ptr)
-      reachVal(order)
-    case nir.Op.AtomicStore(ty, ptr, value, order) =>
-      reachType(ty)
-      reachVal(ptr)
-      reachVal(value)
-      reachVal(order)
-    case nir.Op.AtomicUpdate(_, ty, ptr, value, order) =>
-      reachType(ty)
-      reachVal(ptr)
-      reachVal(value)
-      reachVal(order)
-    case nir.Op.CmpXchg(ty, ptr, expected, desired, _, success, failure) =>
-      reachType(ty)
-      Seq(ptr, expected, desired, success, failure).foreach(reachVal)
-    case nir.Op.AtomicFence(order, _) =>
-      reachVal(order)
+    case nir.Op.Fence(attrs) => ()
+    case op: nir.Op.Atomic   =>
+      reachType(op.ty)
+      op.vals.foreach(reachVal)
 
     case nir.Op.Classalloc(n, zoneHandle) =>
       classInfo(n).foreach(reachAllocation)

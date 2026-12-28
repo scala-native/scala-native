@@ -155,7 +155,7 @@ final class NirDefinitions()(using ctx: Context) {
   @tu lazy val Intrinsics_storeRawSize = IntrinsicsModule.requiredMethod("storeRawSize")
   @tu lazy val Intrinsics_storeObject = IntrinsicsModule.requiredMethod("storeObject")
   def Intrinsics_alternatives(name: String): Seq[Symbol] =
-    IntrinsicsModule.info.member(termName(name)).alternatives.map(_.symbol)
+    IntrinsicsModule.alternatives(name)
   @tu lazy val Intrinsics_elemRawPtr = IntrinsicsModule.info
     .member(termName("elemRawPtr"))
     .alternatives
@@ -186,31 +186,17 @@ final class NirDefinitions()(using ctx: Context) {
 
   // scala.scalanative.concurrent.atomic
   @tu lazy val AtomicModule = requiredModule("scala.scalanative.concurrent.atomic")
-  private val AtomicTypes = Seq(
-    "Boolean",
-    "Byte",
-    "Short",
-    "Char",
-    "Int",
-    "Long",
-    "Size",
-    "UByte",
-    "UShort",
-    "UInt",
-    "ULong",
-    "USize",
-    "Ptr",
-    "Ref"
-  )
-  @tu lazy val AtomicVariables = locally {
+  // AtomicInt and so on
+  @tu lazy val AtomicClasses: Set[Symbol] = locally {
     // Not flattened yet
     given Context = ctx.withPhase(ctx.base.typerPhase)
-    AtomicTypes
-      .map(name => AtomicModule.requiredClass(s"Atomic${name}Syntax").requiredMethod("atomic"))
-      .toSet[Symbol]
+    AtomicModule.moduleClass.info.decls.toList
+      .filter(_.isClass)
+      .map(_.info.member(termName("atomic")))
+      .filter(_.exists)
+      .map(_.info.finalResultType.typeSymbol)
+      .toSet
   }
-  @tu lazy val AtomicClasses: Set[Symbol] =
-    AtomicTypes.map(name => requiredClass(s"scala.scalanative.concurrent.Atomic$name")).toSet
   def isAtomic(tpe: Type)(using Context): Boolean =
     AtomicClasses.contains(tpe.widenDealias.typeSymbol)
   @tu lazy val Ptr_load = PtrClass.requiredMethod("unary_!")

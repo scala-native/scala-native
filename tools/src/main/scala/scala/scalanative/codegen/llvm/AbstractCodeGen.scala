@@ -1754,14 +1754,10 @@ private[codegen] abstract class AbstractCodeGen(
         weak = op.weak
       )
     case op: nir.Op.AtomicFence =>
-      atomicOrdering(op.order) match {
-        case ir.AtomicOrdering.Monotonic => () // a relaxed fence is none
-        case ordering                    =>
-          val scope =
-            if (op.singleThread) ir.SyncScope.SingleThread
-            else ir.SyncScope.System
-          functionBuilder.fence(ordering, scope)
-      }
+      val scope =
+        if (op.singleThread) ir.SyncScope.SingleThread
+        else ir.SyncScope.System
+      functionBuilder.fence(atomicOrdering(op.order), scope)
     case op =>
       unsupported(op)
   }

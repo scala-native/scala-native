@@ -3,6 +3,7 @@ package scala.scalanative.nscplugin
 import dotty.tools.dotc.ast.tpd._
 import dotty.tools.dotc.core.Contexts._
 import dotty.tools.dotc.core.Flags._
+import dotty.tools.dotc.core.Names.termName
 import dotty.tools.dotc.core.StdNames.nme
 import dotty.tools.dotc.core.Symbols._
 import dotty.tools.dotc.core.Types._
@@ -34,8 +35,10 @@ object AtomicInterop {
 trait AtomicInterop { self: NativeInteropUtil =>
   import AtomicInterop.NotVariable
 
+  private val atomicName = termName("atomic")
+
   protected def isAtomicVariable(tree: Select)(using Context): Boolean =
-    tree.name.toString == "atomic" && defnNir.AtomicVariables.contains(tree.symbol)
+    tree.name == atomicName && tree.symbol.maybeOwner.maybeOwner == defnNir.AtomicModule.moduleClass
 
   /** `atomic` is the tree of `variable.atomic` */
   protected def rewriteAtomicVariable(atomic: Select)(using Context): Tree = {
@@ -81,7 +84,8 @@ trait AtomicInterop { self: NativeInteropUtil =>
         traverseChildren(tree)
       case _: DefDef | TypeDef(_, _: Template) => inScope(tree)(traverseChildren(tree))
       case tree: Ident                         =>
-        if definedIn.get(tree.symbol).exists(_ ne scope) then report.error(AtomicInterop.Captured, tree.srcPos)
+        if definedIn.nonEmpty && definedIn.get(tree.symbol).exists(_ ne scope) then
+          report.error(AtomicInterop.Captured, tree.srcPos)
       case Apply(fun, args) if definedIn.nonEmpty =>
         traverse(fun)
         val params = fun.tpe.widen match {
@@ -148,7 +152,8 @@ trait AtomicInterop { self: NativeInteropUtil =>
 
       case Apply(Select(ptr, _), _) if sym == defnNir.Ptr_load =>
         val pointee = ptr.tpe.widenDealias.baseType(defnNir.PtrClass).argInfos.head
-        if isRef(expectedType) && (isBoxed || !cls.isClass)
+        val expected = expectedType.widenDealias.typeSymbol
+        if !expected.isPrimitiveValueClass && !isNative(expected) && (isBoxed || !cls.isClass)
         then Left(s"Atomic operations are not supported on the value of a ${ptr.tpe.widen.show}")
         else exactly(ref(defnNir.RuntimePackage_toRawPtr).appliedToType(pointee).appliedTo(ptr))
 
@@ -169,21 +174,12 @@ trait AtomicInterop { self: NativeInteropUtil =>
     }
   }
 
-  private def isRef(tpe: Type)(using Context): Boolean =
-    !tpe.widenDealias.typeSymbol.isPrimitiveValueClass && !atomicOfNative(tpe)
-
-  private def atomicOfNative(tpe: Type)(using Context): Boolean = {
-    val cls = tpe.widenDealias.typeSymbol
-    cls == defnNir.PtrClass || isNativeNumber(cls)
-  }
-
-  private def isNativeNumber(cls: Symbol)(using Context): Boolean =
-    cls == defnNir.SizeClass || cls == defnNir.UByteClass || cls == defnNir.UShortClass ||
-      cls == defnNir.UIntClass || cls == defnNir.ULongClass || cls == defnNir.USizeClass
+  private def isNative(cls: Symbol)(using Context): Boolean =
+    cls == defnNir.PtrClass || cls == defnNir.SizeClass || defnNir.BoxUnsignedMethod.contains(cls)
 
   /** Objects in fields and arrays, but not in the memory of a pointer */
   private def isBoxedInMemory(cls: Symbol)(using Context): Boolean =
-    cls.isClass && (cls == defnNir.PtrClass || isNativeNumber(cls) || cls.derivesFrom(defnNir.CFuncPtrClass) ||
+    cls.isClass && (isNative(cls) || cls.derivesFrom(defnNir.CFuncPtrClass) ||
     cls.derivesFrom(defnNir.CArrayClass) || defnNir.CStructClasses.contains(cls))
 
   private def boxed(tpe: Type, where: String)(using Context): String =

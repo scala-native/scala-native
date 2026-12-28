@@ -284,41 +284,8 @@ private[interflow] trait Eval { self: Interflow =>
             value = materialize(eval(value))
           )
         )
-      case op: nir.Op.AtomicLoad =>
-        emit(
-          op.copy(
-            ptr = materialize(eval(op.ptr)),
-            order = materialize(eval(op.order))
-          )
-        )
-      case op: nir.Op.AtomicStore =>
-        emit(
-          op.copy(
-            ptr = materialize(eval(op.ptr)),
-            value = materialize(eval(op.value)),
-            order = materialize(eval(op.order))
-          )
-        )
-      case op: nir.Op.AtomicUpdate =>
-        emit(
-          op.copy(
-            ptr = materialize(eval(op.ptr)),
-            value = materialize(eval(op.value)),
-            order = materialize(eval(op.order))
-          )
-        )
-      case op: nir.Op.CmpXchg =>
-        emit(
-          op.copy(
-            ptr = materialize(eval(op.ptr)),
-            expected = materialize(eval(op.expected)),
-            desired = materialize(eval(op.desired)),
-            success = materialize(eval(op.success)),
-            failure = materialize(eval(op.failure))
-          )
-        )
-      case op: nir.Op.AtomicFence =>
-        emit(op.copy(order = materialize(eval(op.order))))
+      case op: nir.Op.Atomic =>
+        emit(op.mapVals(v => materialize(eval(v))))
       case nir.Op.Elem(ty, ptr, indexes) =>
         delay(nir.Op.Elem(ty, eval(ptr), indexes.map(eval)))
       case nir.Op.Extract(aggr, indexes) =>
