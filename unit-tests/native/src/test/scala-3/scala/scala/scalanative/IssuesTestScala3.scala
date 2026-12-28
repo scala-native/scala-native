@@ -31,7 +31,82 @@ class IssuesTestScala3 {
     functions.test(buff, c"%d %d %d", -1, 1, 42)
     assertEquals("-1 1 42", fromCString(buff))
   }
+
+  // Fails with AbstractMethodError on the JVM
+  @Test def samInheritingFromUnrelatedTraits(): Unit = {
+    import unrelatedSamParents.*
+
+    val function: FunctionFirst = () => "function"
+    assertEquals("function", function())
+    assertEquals("function", (function: () => AnyRef)())
+    assertEquals("function", (function: StringFunction)())
+
+    val functionLast: FunctionLast = () => "functionLast"
+    assertEquals("functionLast", (functionLast: () => String)())
+    assertEquals("functionLast", (functionLast: StringFunction)())
+
+    val indirect: Indirect = () => "indirect"
+    assertEquals("indirect", (indirect: () => AnyRef)())
+    assertEquals("indirect", (indirect: StringFunction)())
+
+    val param: Param = (s: String) => s
+    assertEquals("param", (param: Show[String]).show("param"))
+    assertEquals("param", (param: ShowString).show("param"))
+
+    val int: IntFirst = () => 42
+    assertEquals(42, (int: Getter[Int]).get())
+    assertEquals(42, (int: IntGetter).get())
+
+    val intLast: IntLast = () => 42
+    assertEquals(42, (intLast: Getter[Int]).get())
+    assertEquals(42, (intLast: IntGetter).get())
+  }
+
+  @Test def valueClassSamInheritingFromUnrelatedTraits(): Unit = {
+    import unrelatedSamParents.*
+    val offset = "capture".length()
+
+    val result: VCFirst = () => new VC(42)
+    assertEquals(42, (result: Getter[VC]).get().i)
+    assertEquals(42, (result: VCGetter).get().i)
+
+    val resultLast: VCLast = () => new VC(offset)
+    assertEquals(7, (resultLast: Getter[VC]).get().i)
+    assertEquals(7, (resultLast: VCGetter).get().i)
+
+    val param: VCParamFirst = (vc: VC) => s"$offset ${vc.i}"
+    assertEquals("7 42", (param: Show[VC]).show(new VC(42)))
+    assertEquals("7 42", (param: ShowVC).show(new VC(42)))
+
+    val paramLast: VCParamLast = (vc: VC) => s"$offset ${vc.i}"
+    assertEquals("7 42", (paramLast: Show[VC]).show(new VC(42)))
+    assertEquals("7 42", (paramLast: ShowVC).show(new VC(42)))
+  }
 }
+
+object unrelatedSamParents:
+  trait StringFunction { def apply(): String }
+  trait FunctionFirst extends (() => AnyRef) with StringFunction
+  trait FunctionLast extends StringFunction with (() => String)
+  trait Indirect extends FunctionFirst
+
+  trait Show[A] { def show(a: A): String }
+  trait ShowString { def show(s: String): String }
+  trait Param extends Show[String] with ShowString
+
+  trait Getter[A] { def get(): A }
+  trait IntGetter { def get(): Int }
+  trait IntFirst extends IntGetter with Getter[Int]
+  trait IntLast extends Getter[Int] with IntGetter
+
+  final class VC(val i: Int) extends AnyVal
+  trait VCGetter { def get(): VC }
+  trait VCFirst extends VCGetter with Getter[VC]
+  trait VCLast extends Getter[VC] with VCGetter
+  trait ShowVC { def show(vc: VC): String }
+  trait VCParamFirst extends ShowVC with Show[VC]
+  trait VCParamLast extends Show[VC] with ShowVC
+end unrelatedSamParents
 
 object issue2485:
   object types:
