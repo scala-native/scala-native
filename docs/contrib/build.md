@@ -167,11 +167,16 @@ The build has roughly five groups of sub-projects as follows:
     expected outputs. The version of Scala they were prepared for is
     recorded in `scala-version.txt` in `scala-partest-tests`, partests
     fail if it differs from the version used by the build. After adding a
-    new Scala version, update it and review the disabled tests:
+    new Scala version, update it, fetch the sources using
+    `sbt "scalaPartest2_13/fetchScalaSource; scalaPartest3/fetchScalaSource"`
+    and review the disabled tests:
     `scala-cli scripts/partest-check-files.scala` finds the ones which no
     longer exist, `scalaPartestTests2_13/testOnly -- --denylisted` and
     `scalaPartestTests3/testOnly -- -Dscalanative.partest.selection=denylisted`
-    run only the disabled tests.
+    run only the disabled tests. JUnit tests disabled in
+    `scala-partest-junit-tests/src/test/resources` are not compiled, to
+    check them remove their entries and run `scalaPartestJunitTests2_13/test`
+    or `scalaPartestJunitTests3/test`.
 
 7.  JUnit plugin, its tests and dependencies. Following sources define
     JUnit compiler for Scala Native and its runtime, as well as
