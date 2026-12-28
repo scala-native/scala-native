@@ -19,8 +19,6 @@ import java.util.concurrent.locks.LockSupport
 
 import scala.scalanative.annotation.alwaysinline
 import scala.scalanative.concurrent.atomic._
-import scala.scalanative.runtime.ObjectArray
-import scala.scalanative.unsafe.Ptr
 /*
  * A synchronization point at which threads can pair and swap elements
  * within pairs.  Each thread presents some object on entry to the

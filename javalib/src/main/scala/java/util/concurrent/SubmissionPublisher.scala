@@ -13,8 +13,6 @@ import java.util.{ArrayList, Arrays, List as JList}
 
 import scala.scalanative.annotation.alwaysinline
 import scala.scalanative.concurrent.atomic._
-import scala.scalanative.runtime.ObjectArray
-import scala.scalanative.unsafe.Ptr
 
 // @since JDK 9
 class SubmissionPublisher[T](

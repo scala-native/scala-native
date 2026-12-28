@@ -1,5 +1,7 @@
 package java.lang
 
+import java.lang.invoke.VarHandle
+
 import scala.annotation.tailrec
 
 import scala.scalanative.annotation.alwaysinline
@@ -18,7 +20,7 @@ abstract class ClassValue[T <: AnyRef] protected () {
   private var occupied: Int = 0
 
   // Safely publish the fields, @safePublish is lost in inlined constructors
-  Fence.thread(MemoryOrder.Release)
+  VarHandle.releaseFence()
 
   protected def computeValue(`type`: Class[_]): T
 

@@ -1,7 +1,6 @@
 package java.lang.impl
 
-import scala.scalanative.concurrent.atomic._
-import scala.scalanative.meta.LinktimeInfo.isMultithreadingEnabled
+import java.lang.invoke.VarHandle
 
 /** A blocking operation that Thread.interrupt() can wake, such as a channel
  *  call. Calls do not nest.
@@ -18,7 +17,7 @@ private[java] trait Interruptible {
     val thread = Thread.currentThread()
     thread.interruptible = this
     // Pairs with the fence in Thread.notifyInterruptible.
-    if (isMultithreadingEnabled) Fence.thread()
+    VarHandle.fullFence()
     if (thread.isInterrupted())
       try interruptBy(thread)
       catch {

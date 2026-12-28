@@ -1,5 +1,6 @@
 package java.lang.impl
 
+import java.lang.invoke.VarHandle
 import java.nio.charset.StandardCharsets
 import java.util.Arrays
 import java.{lang => jl}
@@ -238,7 +239,7 @@ private[java] class PosixThread(
       }
     } finally {
       unlockStatus = pthread_mutex_unlock(lock)
-      Fence.thread()
+      VarHandle.fullFence()
     }
 
     checkParkStatus(unlockStatus, "park, unlock")

@@ -35,7 +35,6 @@ import java.util.function.{Consumer, Predicate}
 import java.util.{Iterator, Objects, Spliterator, Spliterators}
 
 import scala.scalanative.concurrent.atomic._
-import scala.scalanative.unsafe._
 
 /** An unbounded concurrent {@linkplain Deque deque} based on linked nodes.
  *  Concurrent insertion, removal, and access operations execute safely across

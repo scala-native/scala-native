@@ -4,6 +4,7 @@ import scala.runtime.LazyVals.{BITS_PER_LAZY_VAL, STATE}
 
 import scala.scalanative.annotation._
 import scala.scalanative.concurrent.atomic._
+import scala.scalanative.concurrent.{AtomicLong, AtomicRef}
 import scala.scalanative.meta.LinktimeInfo.isMultithreadingEnabled
 import scala.scalanative.runtime.Intrinsics._
 import scala.scalanative.runtime.ffi._
@@ -41,7 +42,7 @@ private object LazyVals {
     val n = (e & mask) | (v.toLong << (ord * BITS_PER_LAZY_VAL))
     if (isMultithreadingEnabled) {
       // multi-threaded
-      atomicCompareAndSet(bitmap, e, n, MemoryOrder.SeqCst, MemoryOrder.SeqCst)
+      new AtomicLong(bitmap).compareAndSet(e, n)
     } else {
       // single-threaded
       if (get(bitmap) != e) false
@@ -55,13 +56,7 @@ private object LazyVals {
   def objCAS(objPtr: RawPtr, exp: Object, n: Object): Boolean = {
     if (isMultithreadingEnabled) {
       // multi-threaded
-      atomicCompareAndSet(
-        objPtr,
-        exp,
-        n,
-        MemoryOrder.SeqCst,
-        MemoryOrder.SeqCst
-      )
+      new AtomicRef[Object](objPtr).compareAndSet(exp, n)
     } else {
       if (loadObject(objPtr) ne exp) false
       else {

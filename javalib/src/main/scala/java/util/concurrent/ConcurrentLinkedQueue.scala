@@ -12,7 +12,6 @@ import java.util._
 import java.util.function.{Consumer, Predicate}
 
 import scala.scalanative.concurrent.atomic._
-import scala.scalanative.unsafe._
 
 @SerialVersionUID(196745693267521676L)
 object ConcurrentLinkedQueue {

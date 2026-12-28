@@ -30,6 +30,7 @@
 
 package java.util.concurrent.locks
 
+import java.lang.invoke.VarHandle
 import java.util.concurrent.TimeUnit
 
 import scala.scalanative.concurrent.atomic._
@@ -336,7 +337,7 @@ class StampedLock extends Serializable {
     val nextState = s | WBIT
 
     if (((s & ABITS) == 0L) && casState(s, nextState)) {
-      Fence.thread(MemoryOrder.Release)
+      VarHandle.releaseFence()
       nextState
     } else 0L
   }
@@ -395,7 +396,7 @@ class StampedLock extends Serializable {
     val nextState = s | WBIT
 
     if (casState(s, nextState)) {
-      Fence.thread(MemoryOrder.Release)
+      VarHandle.releaseFence()
       nextState
     } else {
       acquireWrite(false, false, 0L)
@@ -573,7 +574,7 @@ class StampedLock extends Serializable {
    * since issuance of the given stamp; else false
    */
   def validate(stamp: Long): Boolean = {
-    Fence.thread(MemoryOrder.Acquire)
+    VarHandle.acquireFence()
     (stamp & SBITS) == (state & SBITS)
   }
 
@@ -662,7 +663,7 @@ class StampedLock extends Serializable {
         if (a != 0L)
           done = true
         else if (casState(s, { nextState = s | WBIT; nextState })) {
-          Fence.thread(MemoryOrder.Release)
+          VarHandle.releaseFence()
           return nextState
         }
       } else if (m == WBIT) {
@@ -742,7 +743,7 @@ class StampedLock extends Serializable {
     var s = 0L
     var nextState = 0L
 
-    Fence.thread(MemoryOrder.Acquire)
+    VarHandle.acquireFence()
 
     var done = false
 
@@ -1121,7 +1122,7 @@ class StampedLock extends Serializable {
 
         if ((first || pred == null) && (s & ABITS) == 0L &&
             casState(s, nextState)) {
-          Fence.thread(MemoryOrder.Release)
+          VarHandle.releaseFence()
           if (first) {
             node.prev = null
             head = node

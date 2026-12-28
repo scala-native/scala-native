@@ -30,7 +30,6 @@ import java.{lang => jl, util}
 
 import scala.scalanative.annotation.{align => Contended, safePublish}
 import scala.scalanative.concurrent.atomic._
-import scala.scalanative.unsafe._
 
 // scalafmt: { maxColumn = 120}
 
@@ -472,7 +471,7 @@ object ConcurrentHashMap {
   @Contended
   private[concurrent] final class CounterCell private[concurrent] (
       @volatile private[concurrent] var value: Long
-  ) {}
+  )
 
   private[concurrent] def untreeify[K <: AnyRef, V <: AnyRef](b: Node[K, V]) = {
     var hd: Node[K, V] = null

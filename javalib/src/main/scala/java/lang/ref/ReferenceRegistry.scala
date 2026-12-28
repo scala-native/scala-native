@@ -8,8 +8,6 @@ import scala.annotation.tailrec
 import scala.scalanative.concurrent.atomic._
 import scala.scalanative.meta.LinktimeInfo
 import scala.scalanative.runtime.javalib.Proxy
-import scala.scalanative.runtime.{RawPtr, fromRawPtr}
-import scala.scalanative.unsafe._
 
 /* Lock-free list of the references with a queue. After a collection that
  * cleared referents, the GC callback enqueues the cleared references. A scan

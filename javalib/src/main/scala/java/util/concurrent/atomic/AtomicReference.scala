@@ -19,8 +19,6 @@ class AtomicReference[V <: AnyRef](@volatile private var value: V)
     this(null.asInstanceOf[V])
   }
 
-  assert(value.atomic.load() == value, "Value reference does not match field")
-
   /** Returns the current value, with memory effects as specified by
    *  `VarHandle#getVolatile`.
    *

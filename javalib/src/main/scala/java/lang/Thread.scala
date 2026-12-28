@@ -2,6 +2,7 @@ package java.lang
 
 import java.lang.Thread._
 import java.lang.impl._
+import java.lang.invoke.VarHandle
 import java.time.Duration
 import java.util.concurrent.locks.LockSupport
 import java.util.concurrent.{ThreadFactory, TimeUnit}
@@ -12,7 +13,6 @@ import scala.scalanative.annotation.alwaysinline
 import scala.scalanative.concurrent.NativeExecutionContext
 import scala.scalanative.concurrent.atomic._
 import scala.scalanative.meta.LinktimeInfo.{isMultithreadingEnabled, isWindows}
-import scala.scalanative.runtime.Intrinsics._
 import scala.scalanative.runtime.NativeThread.State._
 import scala.scalanative.runtime.NativeThread.{State => _, _}
 import scala.scalanative.runtime.javalib.Proxy
@@ -268,7 +268,7 @@ class Thread private[lang] (
   // Wakes the operation this thread is blocked in. Call after setting the flag.
   private[java] final def notifyInterruptible(): Unit = {
     // Pairs with the fence in Interruptible.beginInterruptible.
-    if (isMultithreadingEnabled) Fence.thread()
+    VarHandle.fullFence()
     val target = interruptible
     if (target != null) target.interruptBy(this)
   }
@@ -850,11 +850,11 @@ private[java] case class PlatformThreadContext(
       throw new IllegalThreadStateException("This thread was already started!")
     }
 
-    Fence.thread()
+    VarHandle.fullFence()
     nativeThread = Thread.nativeCompanion.create(thread, stackSize)
-    Fence.thread(MemoryOrder.Release)
+    VarHandle.releaseFence()
     while (nativeThread.state == New) Thread.onSpinWait()
-    Fence.thread(MemoryOrder.Acquire)
+    VarHandle.acquireFence()
     nativeThread.setPriority(priority)
   }
 }

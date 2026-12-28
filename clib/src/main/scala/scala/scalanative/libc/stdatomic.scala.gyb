@@ -1,3 +1,4 @@
+%{ deprecated = '@deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")' }%
 // format: off
 package scala.scalanative.libc
 
@@ -176,7 +177,7 @@ object stdatomic extends stdatomicExt {
   }%
 
   % for (N, C, T) in defs:
-  @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
+  ${deprecated}
   object ${N}{
     def apply(initialValue: ${T})(implicit zone: Zone): ${N} = {
       val ref = new ${N}(zone.alloc(sizeOf[${T}]).asInstanceOf[Ptr[stdatomic.${C}]])
@@ -184,12 +185,12 @@ object stdatomic extends stdatomicExt {
       ref
     }
   }
-  @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
+  ${deprecated}
   implicit class PtrTo${N}(private val ptr: Ptr[stdatomic.${C}]) extends AnyVal {
-    @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
+    ${deprecated}
     def atomic: ${N} = new ${N}(ptr)
   }
-  @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
+  ${deprecated}
   final class ${N}(private val underlying: Ptr[stdatomic.${C}]) extends AnyVal {
     def init(value: ${T}): Unit = atomic_init(underlying, value)
 
@@ -259,7 +260,7 @@ object stdatomic extends stdatomicExt {
   }
   % end
   
-  @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
+  ${deprecated}
   object AtomicPtr{
     def apply[T](initialValue: Ptr[T])(implicit zone: Zone): AtomicPtr[T] = {
       val ref = new AtomicPtr(zone.alloc(sizeOf[Ptr[T]]).asInstanceOf[Ptr[stdatomic.atomic_ptr[T]]])
@@ -267,12 +268,12 @@ object stdatomic extends stdatomicExt {
       ref
     }
   }
-  @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
+  ${deprecated}
   implicit class PtrToAtomicPtr[T](private val ptr: Ptr[stdatomic.atomic_ptr[T]]) extends AnyVal {
-    @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
+    ${deprecated}
     def atomic: AtomicPtr[T] = new AtomicPtr[T](ptr)
   }
-  @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
+  ${deprecated}
   final class AtomicPtr[T](private val underlying: Ptr[stdatomic.atomic_ptr[T]]) extends AnyVal {
     def init(value: Ptr[T]): Unit = atomic_init(underlying, value)
 
@@ -337,12 +338,12 @@ object stdatomic extends stdatomicExt {
     }
   }
 
-  @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
+  ${deprecated}
   implicit class PtrToAtomicRef[T <: AnyRef](private val ptr: Ptr[T]) extends AnyVal {
-    @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
+    ${deprecated}
     def atomic: AtomicRef[T] = new AtomicRef[T](ptr)
   }
-  @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
+  ${deprecated}
   final class AtomicRef[T <: AnyRef](private val underlying: Ptr[T]) extends AnyVal {
     def init(value: T): Unit = atomic_init(underlying, value)
 

@@ -19,8 +19,6 @@ import java.util.function._
 
 import scala.scalanative.annotation.{alwaysinline, safePublish}
 import scala.scalanative.concurrent.atomic._
-import scala.scalanative.runtime.Intrinsics
-import scala.scalanative.runtime.Intrinsics.classFieldRawPtr
 
 // scalafmt: { maxColumn = 120}
 
@@ -32,13 +30,7 @@ object ConcurrentSkipListMap {
   ) {
     // `.atomic` needs a type bounded by AnyRef
     @alwaysinline private[concurrent] def casVal(expected: AnyRef, value: AnyRef): scala.Boolean =
-      Intrinsics.atomicCompareAndSet(
-        classFieldRawPtr(this, "val"),
-        expected,
-        value,
-        MemoryOrder.SeqCst,
-        MemoryOrder.SeqCst
-      )
+      this.asInstanceOf[Node[K, AnyRef]].`val`.atomic.compareAndSet(expected, value)
   }
 
   private[concurrent] final class Index[K, V](

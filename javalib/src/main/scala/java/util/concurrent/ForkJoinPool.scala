@@ -26,8 +26,6 @@ import java.util.{ArrayList, Collection, Collections, List, concurrent}
 
 import scala.scalanative.annotation._
 import scala.scalanative.concurrent.atomic._
-import scala.scalanative.runtime.ObjectArray
-import scala.scalanative.unsafe._
 
 import ForkJoinPool._
 

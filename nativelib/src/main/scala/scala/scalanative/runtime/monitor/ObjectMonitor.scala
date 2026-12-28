@@ -10,11 +10,9 @@ import scala.scalanative.annotation.alwaysinline
 import scala.scalanative.concurrent.atomic._
 import scala.scalanative.meta.LinktimeInfo
 import scala.scalanative.runtime.Intrinsics._
-import scala.scalanative.runtime.ffi._
 import scala.scalanative.runtime.{
-  GC, Intrinsics, MemoryLayout, NativeThread, RawPtr, StaticRoots, VirtualThread
+  GC, Intrinsics, MemoryLayout, NativeThread, StaticRoots, VirtualThread
 }
-import scala.scalanative.unsafe.{sizeOf => _, stackalloc => _, _}
 
 /** Heavy-weight monitor of an object: created when its lightweight lock is
  *  contended, waited on, or does not fit the lock stack of its owner.
