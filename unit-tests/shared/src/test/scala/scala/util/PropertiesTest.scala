@@ -25,6 +25,13 @@ class PropertiesTest {
     )
   }
 
+  @Test def allLibraryProperties(): Unit = {
+    val banner = Seq("shell.banner", "shell.welcome")
+      .flatMap(Properties.scalaPropOrNone(_))
+      .headOption
+    assertTrue(s"$banner", banner.exists(_.contains("""__\ \/ /__/ __ |""")))
+  }
+
   @Test def PropertiesCopyrightString(): Unit = {
     assertTrue(Properties.copyrightString != null)
   }

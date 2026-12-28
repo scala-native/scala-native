@@ -906,7 +906,7 @@ object Settings {
       case _                => true // all Scala 2 stdlibs are self-contained
     }
 
-  /** Source with the versions from library.properties, used by the patched
+  /** Source with the entries of library.properties, used by the patched
    *  scala.util.Properties.
    */
   private def generateLibraryProperties(
@@ -921,12 +921,19 @@ object Settings {
     try props.load(jar.getInputStream(jar.getEntry("library.properties")))
     finally jar.close()
 
-    val quotes = "\"" * 3
+    def literal(value: String): String = value
+      .flatMap {
+        case '\n'             => "\\n"
+        case '\r'             => "\\r"
+        case c @ ('"' | '\\') => s"\\$c"
+        case c                => c.toString
+      }
+      .mkString("\"", "", "\"")
     val setProperties =
-      for {
-        key <- Seq("version.number", "maven.version.number", "copyright.string")
-        value <- Option(props.getProperty(key))
-      } yield s"""    props.setProperty("$key", $quotes$value$quotes)"""
+      props.stringPropertyNames().toArray(Array.empty[String]).sorted.map {
+        key =>
+          s"    props.setProperty(${literal(key)}, ${literal(props.getProperty(key))})"
+      }
     IO.write(
       output,
       s"""package scala.util
