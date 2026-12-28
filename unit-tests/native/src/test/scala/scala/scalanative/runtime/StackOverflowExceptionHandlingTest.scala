@@ -49,7 +49,7 @@ class StackOverflowExceptionHandlingTest {
   @Test def closeDisablesAlternateSignalStack(): Unit = {
     assumeTrue("requires multithreading", LinktimeInfo.isMultithreadingEnabled)
     if (!LinktimeInfo.isWindows && !LinktimeInfo.isTvOS && !LinktimeInfo.isWatchOS) {
-      val results = Array(-1, 0, -1, 0)
+      val results = scala.Array(-1, 0, -1, 0)
       val thread = new Thread(new Runnable {
         def run(): Unit = {
           val before = stackalloc[stack_t]()
