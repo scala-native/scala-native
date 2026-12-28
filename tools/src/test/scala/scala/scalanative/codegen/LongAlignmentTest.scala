@@ -36,6 +36,7 @@ class LongAlignmentTest extends CodeGenSpec {
          |    h.int = args.length
          |    h.ref = args
          |    a.int = args.length
+         |    println(List[Any](h.long))
          |    println(h.long + h.byte + h.double + h.last + h.int + a.int + a.long + slot(h.last) + h.ref.##)
          |  }
          |}""".stripMargin
@@ -73,6 +74,21 @@ class LongAlignmentTest extends CodeGenSpec {
           )
         }
         assertEquals(clue, 0, meta.layouts.ArrayHeader.size % 8)
+
+        meta.boxCaches.foreach {
+          case (cls, cache) =>
+            assertEquals(
+              s"$clue, static box of ${cls.name.show}",
+              meta.layout(cls).layout.tys.last.offset,
+              MemoryLayout(
+                Lower.cachedBox(cls, cache.min).values.map(_.ty)
+              ).tys.last.offset
+            )
+        }
+        assertTrue(
+          clue,
+          meta.boxCaches.exists(_._1.name == nir.Global.Top("java.lang.Long"))
+        )
 
         val ir = emittedIr(outfiles)
         val start = ir.indexOf("""define hidden i64 @"_SM5Main$D4slot""")

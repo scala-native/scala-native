@@ -33,6 +33,23 @@ private[codegen] class FieldLayout(cls: Class)(implicit meta: Metadata) {
 
   val struct = nir.Type.StructValue(layout.tys.map(_.ty))
   val size = layout.size
+
+  /** The constant of a statically allocated instance, padded like `struct` */
+  def staticInstance(valueOf: Field => nir.Val): nir.Val.StructValue = {
+    def padded(ty: nir.Type, value: nir.Val): nir.Val = ty match {
+      case nir.Type.StructValue(Seq(ty, padding: nir.Type.ArrayValue)) =>
+        nir.Val.StructValue(Seq(padded(ty, value), nir.Val.Zero(padding)))
+      case _ => value
+    }
+    val header =
+      nir.Val.StructValue(meta.staticHeaderWord(cls) :: meta.lockWordVals)
+    nir.Val.StructValue(
+      struct.tys.zip(header +: entries.map(valueOf)).map {
+        case (ty, value) => padded(ty, value)
+      }
+    )
+  }
+
   /* Reference map used by the GC: offsets of reference fields, -1, then
    * offsets of raw pointer fields to scan conservatively, -1. Only boxed
    * pointers (unsafe.Ptr) scan raw pointers: one can point into the heap, for
