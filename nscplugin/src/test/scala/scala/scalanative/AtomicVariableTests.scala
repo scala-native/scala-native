@@ -4,7 +4,6 @@ import org.junit.Assert._
 import org.junit.Test
 
 import scala.scalanative.api.CompilationFailedException
-import scala.scalanative.buildinfo.ScalaNativeBuildInfo.scalaVersion
 
 class AtomicVariableTests {
   private val Imports =
@@ -220,23 +219,15 @@ class AtomicVariableTests {
   )
 
   @Test def cast(): Unit = Seq(
-    "Long on a variable of type Byte" ->
-      "def f(a: Array[Byte]) = a(0).asInstanceOf[Long].atomic.store(0L)",
-    "Int on a variable of type Any" ->
-      "def f(a: Array[Any]) = a(0).asInstanceOf[Int].atomic.store(0)",
-    "scala.scalanative.unsigned.UInt on a variable of type Any" ->
-      "def f(a: Array[Any]) = a(0).asInstanceOf[UInt].atomic.load()",
-    "Int on a variable of type Byte" ->
-      "def f(p: Ptr[Byte]) = (!p).asInstanceOf[Int].atomic.store(0)",
-    "Int on a variable of type Any" ->
-      "var value: Any = 0; def f = value.asInstanceOf[Int].atomic.store(0)"
-  ).foreach {
-    case (types, body) =>
-      // Scala 2 does not look through the cast
-      val expected =
-        if (scalaVersion.startsWith("2.")) "Atomic operations need a variable"
-        else s"Atomic operations of $types"
-      assertError(expected)(s"class Foo { $body }")
+    "def f(a: Array[Byte]) = a(0).asInstanceOf[Long].atomic.store(0L)",
+    "def f(a: Array[Any]) = a(0).asInstanceOf[Int].atomic.store(0)",
+    "def f(a: Array[Any]) = a(0).asInstanceOf[UInt].atomic.load()",
+    "def f(p: Ptr[Byte]) = (!p).asInstanceOf[Int].atomic.store(0)",
+    "var value: Any = 0; def f = value.asInstanceOf[Int].atomic.store(0)",
+    """var value: Object = ""; def f = value.asInstanceOf[String].atomic.store("")""",
+    """def f(a: Array[Object]) = a(0).asInstanceOf[String].atomic.exchange("")"""
+  ).foreach { body =>
+    assertError("Atomic operations need a variable")(s"class Foo { $body }")
   }
 
   @Test def notConverted(): Unit = assertError("need a variable")(

@@ -107,30 +107,32 @@ trait AtomicInterop { self: NativeInteropUtil =>
     case _                     => tree
   }
 
-  /** Also the casts to a captured wildcard, the types are compared later */
-  private def stripCasts(tree: Tree)(using Context): Tree = strip(tree) match {
-    case TypeApply(Select(expr, nme.asInstanceOf_ | nme.asInstanceOfPM), _) => stripCasts(expr)
-    case tree                                                               => tree
+  /** Also the casts to a captured wildcard, the types are compared later. Others are checked and need the value. */
+  private def stripCasts(tree: Tree)(using Context): Tree = {
+    def erased(tpe: Type) = TypeErasure.erasure(tpe.widen)
+    strip(tree) match {
+      case TypeApply(Select(expr, nme.asInstanceOf_ | nme.asInstanceOfPM), List(tpt))
+          if erased(expr.tpe) =:= erased(tpt.tpe) =>
+        stripCasts(expr)
+      case tree => tree
+    }
   }
 
   private def address(variable: Tree, expectedType: Type)(using Context): Either[String, Tree] = {
     val sym = variable.symbol
     val tpe = variable.tpe.widen
-    val expected = expectedType.widenDealias.typeSymbol
-    // The one of the primitive for an opaque type of it
+    // The one of the primitive for an opaque type bounded by it
     val cls = {
       val cls = tpe.widenDealias.typeSymbol
-      if cls.is(Opaque) && expected.isPrimitiveValueClass then TypeErasure.erasure(tpe).typeSymbol else cls
+      val expected = expectedType.typeSymbol
+      if cls.is(Opaque) && expected.isPrimitiveValueClass then expected else cls
     }
     def name = sym.name.show
     lazy val isBoxed = isBoxedInMemory(cls)
 
     def exactly(address: => Tree): Either[String, Tree] =
-      // The type of the operations is inferred, and could be a wider one or the one of a cast
-      val isExact =
-        if cls.isPrimitiveValueClass || expected.isPrimitiveValueClass || isNative(expected) then cls == expected
-        else expectedType <:< tpe
-      if isExact then Right(address)
+      // The type of the operations is inferred, and could be a wider one
+      if cls.isPrimitiveValueClass || expectedType <:< tpe then Right(address)
       else Left(s"Atomic operations of ${expectedType.show} on a variable of type ${tpe.show}")
 
     variable match {
@@ -156,6 +158,7 @@ trait AtomicInterop { self: NativeInteropUtil =>
 
       case Apply(Select(ptr, _), _) if sym == defnNir.Ptr_load =>
         val pointee = ptr.tpe.widenDealias.baseType(defnNir.PtrClass).argInfos.head
+        val expected = expectedType.widenDealias.typeSymbol
         if !expected.isPrimitiveValueClass && !isNative(expected) && (isBoxed || !cls.isClass)
         then Left(s"Atomic operations are not supported on the value of a ${ptr.tpe.widen.show}")
         else exactly(ref(defnNir.RuntimePackage_toRawPtr).appliedToType(pointee).appliedTo(ptr))
