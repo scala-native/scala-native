@@ -953,26 +953,17 @@ trait NirGenStat(using Context) {
 
     for {
       sym <- members if !isExcluded(sym)
+      forwarderName = genStaticMemberName(sym, moduleClass)
+      // `@static` methods of the object are already defined in the class and take
+      // precedence, as on the JVM. Compares signatures, overloads don't conflict
+      if !existingStaticMethodNames.contains(forwarderName)
     } yield {
       given nir.SourcePosition = sym.span.orElse(moduleClass.span)
 
-      val methodName = genMethodName(sym)
-      val forwarderName = genStaticMemberName(sym, moduleClass)
       val nir.Type.Function(_ +: paramTypes, retType) =
         genMethodSig(sym): @unchecked
       val forwarderParamTypes = paramTypes
       val forwarderType = nir.Type.Function(forwarderParamTypes, retType)
-
-      if (existingStaticMethodNames.contains(forwarderName)) {
-        report.error(
-          "Unexpected situation: found existing public static method " +
-            s"${sym.show} in the companion class of " +
-            s"${moduleClass.fullName}; cannot generate a static forwarder " +
-            "the method of the same name in the object." +
-            "Please report this as a bug in the Scala Native support.",
-          curClassSym.get.sourcePos
-        )
-      }
 
       new nir.Defn.Define(
         attrs = nir.Attrs.None.withInlineHint(nir.Attr.InlineHint),

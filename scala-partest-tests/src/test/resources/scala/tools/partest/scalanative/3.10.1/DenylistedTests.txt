@@ -275,9 +275,6 @@ pos/i25947.scala
 run/i11043.scala
 run/i25947.scala
 
-# Compiler plugin rejects @static methods with a forwarder of the same name
-run/i19394.scala
-
 # ClassCastException, SeqMap.map of a named tuple
 run/namedtuples-buildcolumn.scala
 
@@ -303,7 +300,8 @@ pos/i17135.scala
 # Missing outer accessor, crash of the compiler plugin
 pos/i24936
 
-# Class defined twice, reported by -Ycheck only with the compiler plugin
+# Compiler bug, -Ycheck reports a class defined twice if any plugin adds a phase
+# after moveStatic, even an empty one. Both classes are generated correctly
 pos/i20296.scala
 
 # Unsupported coercion from Unit to Bool, crash of the compiler plugin
