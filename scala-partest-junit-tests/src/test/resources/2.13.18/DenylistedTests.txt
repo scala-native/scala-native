@@ -194,7 +194,6 @@ scala/sys/process/ProcessBuilderTest.scala
 #j.l.reflect.Modifier / testkit.AssertUtil
 scala/reflect/macros/AttachmentsTest.scala
 scala/collection/IteratorTest.scala
-scala/collection/immutable/StringLikeTest.scala
 scala/concurrent/FutureTest.scala
 scala/util/SpecVersionTest.scala
 scala/tools/testkit/AssertUtilTest.scala
