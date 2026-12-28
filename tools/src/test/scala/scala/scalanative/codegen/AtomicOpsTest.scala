@@ -90,7 +90,7 @@ class AtomicOpsTest extends CodeGenSpec {
         val ir = emittedIr(outfiles)
         names.map { name =>
           val start =
-            ir.indexOf(s"define hidden i32 @\"_SM5Main$$D${name.length}$name")
+            ir.indexOf(s"""define hidden i32 @"_SM5Main$$D${name.length}$name""")
           assertTrue(name, start >= 0)
           name -> ir.substring(start, ir.indexOf("\n}\n", start))
         }.toMap
