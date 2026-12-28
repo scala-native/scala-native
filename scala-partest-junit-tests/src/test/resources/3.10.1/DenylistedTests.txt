@@ -74,11 +74,3 @@ scala/sys/process/ProcessTest.scala#t10823
 
 # Requires embedded resources of the standard library
 scala/io/SourceTest.scala#loadFromResource
-
-## Bugs of Scala Native, to be enabled when fixed
-
-# BoxesRunTime.equalsNumChar(null, char) throws NullPointerException
-scala/runtime/BoxesRunTimeTest.scala#`compare null Num and Char`
-
-# String.split by a surrogate character splits surrogate pairs
-scala/collection/StringOpsTest.scala#splitByChar
