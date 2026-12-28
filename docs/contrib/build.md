@@ -173,10 +173,11 @@ The build has roughly five groups of sub-projects as follows:
     `scala-cli scripts/partest-check-files.scala` finds the ones which no
     longer exist, `scalaPartestTests2_13/testOnly -- --denylisted` and
     `scalaPartestTests3/testOnly -- -Dscalanative.partest.selection=denylisted`
-    run only the disabled tests. JUnit tests disabled in
-    `scala-partest-junit-tests/src/test/resources` are not compiled, to
-    check them remove their entries and run `scalaPartestJunitTests2_13/test`
-    or `scalaPartestJunitTests3/test`.
+    run only the disabled tests. JUnit tests are disabled in
+    `scala-partest-junit-tests/src/test/resources`: whole files are not
+    compiled, single methods (`<file>#<method>`) are compiled but not run.
+    To check them remove their entries and run
+    `scalaPartestJunitTests2_13/test` or `scalaPartestJunitTests3/test`.
 
 7.  JUnit plugin, its tests and dependencies. Following sources define
     JUnit compiler for Scala Native and its runtime, as well as
