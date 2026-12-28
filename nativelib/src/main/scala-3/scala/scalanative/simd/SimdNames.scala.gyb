@@ -1,0 +1,55 @@
+// format: off
+
+// BEWARE: This file is generated - direct edits will be lost.
+// Do not edit this it directly other than to remove
+// personally identifiable information in sourceLocation lines.
+// All direct edits to this file will be lost the next time it
+// is generated.
+//
+// See nativelib runtime/Arrays.scala.gyb for details.
+
+package scala.scalanative
+package simd
+
+import scala.scalanative.unsafe.Ptr
+import scala.scalanative.unsigned.{UByte, UInt, ULong, UShort}
+
+import Simd._
+
+%{ from gyb_simd import * }%
+// Names of vectors that can be used also in Scala 2, where they are classes
+
+/** Methods of `Simd` for a given shape. */
+private[scalanative] sealed abstract class SimdCompanion[N <: Lanes, T <: Lane] {
+
+  /** A vector with the same value in all lanes. */
+  inline def splat(value: T): Simd[N, T] = Simd.splat[N, T](value)
+
+  inline def zero: Simd[N, T] = Simd.zero[N, T]
+
+  /** Reads the lanes from memory. */
+  inline def load(ptr: Ptr[T]): Simd[N, T] = Simd.load[N, T](ptr)
+
+  /** Reads the lanes from memory aligned to the size of the vector. */
+  inline def loadAligned(ptr: Ptr[T]): Simd[N, T] = Simd.loadAligned[N, T](ptr)
+
+  /** Reads the lanes from elements of an array starting at `offset`. */
+  inline def load(array: Array[Bits[T]], offset: Int): Simd[N, T] = Simd.load[N, T](array, offset)
+}
+% for (V, kind, B, _, n) in vectors:
+%   T = lane_type(kind, B)
+
+type ${V} = Simd[${n}, ${T}]
+object ${V} extends SimdCompanion[${n}, ${T}] {
+  inline def apply(${', '.join('v%d: %s' % (i, T) for i in range(n))}): ${V} =
+    Simd[${n}, ${T}](${', '.join('v%d' % i for i in range(n))})
+}
+% end
+% for (V, T, _, n) in masks:
+
+type ${V} = Mask[${n}, ${T}]
+object ${V} {
+  inline def apply(${', '.join('v%d: Boolean' % i for i in range(n))}): ${V} =
+    Mask[${n}, ${T}](${', '.join('v%d' % i for i in range(n))})
+}
+% end

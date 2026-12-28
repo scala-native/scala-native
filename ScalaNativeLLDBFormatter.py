@@ -230,6 +230,12 @@ class _Demangler(object):
             size = self.read_number()
             self.accept('_')
             return 'CArray[%s, %d]' % (elem, size)
+        if ch == 'V':
+            self.pos += 1
+            lane = self.read_type()
+            lanes = self.read_number()
+            self.accept('_')
+            return '<%d x %s>' % (lanes, lane)
         if ch == 'S':
             self.pos += 1
             return 'CStruct[%s]' % ', '.join(self.read_types())

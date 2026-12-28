@@ -274,6 +274,11 @@ trait NirGenStat[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
             )
         }
         val ty = genType(f.tpe)
+        if (f.isVolatile && ty.isInstanceOf[nir.Type.Vector])
+          reporter.error(
+            f.pos,
+            SimdOps.Messages.VolatileField
+          )
         val name = genFieldName(f)
         val pos: nir.SourcePosition = f.pos.orElse(cd.pos)
         // Thats what JVM backend does
@@ -726,6 +731,9 @@ trait NirGenStat[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
         val attrs = genMethodAttrs(sym, isExtern, isIntrinsic)
         val name = genMethodName(sym)
         val sig = genMethodSig(sym)
+        if (sym.isConstructor && sig.args
+              .exists(_.isInstanceOf[nir.Type.Vector]))
+          checkVectorConstructor(sym, name)
 
         dd.rhs match {
           case EmptyTree =>
@@ -1251,7 +1259,7 @@ trait NirGenStat[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
             curMethodIsExtern := isExtern
           ) {
             buf.genReturn {
-              genSynchronizedMethod(dd, buf)(_.genExpr(bodyp))
+              genSynchronizedMethod(dd, buf)(_.genResult(bodyp))
             }
           }
       }
@@ -1260,6 +1268,20 @@ trait NirGenStat[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
       genVars()
       genBody()
       nir.ControlFlow.removeDeadBlocks(buf.toSeq)
+    }
+
+    /** Constructors have no name that could tell signed vectors from unsigned.
+     */
+    private def checkVectorConstructor(
+        sym: Symbol,
+        name: nir.Global.Member
+    ): Unit = {
+      val hasTheSame = sym.owner.info
+        .decl(nme.CONSTRUCTOR)
+        .alternatives
+        .exists(other => other != sym && genMethodName(other) == name)
+      if (hasTheSame)
+        reporter.error(sym.pos, SimdOps.Messages.AmbiguousConstructor)
     }
 
     /** Re-introduce a synchronized scope around a method whose `SYNCHRONIZED`

@@ -74,6 +74,9 @@ trait NirGenType(using Context) {
 
     def isFixedSizeArray: Boolean = sym == defnNir.CArrayClass
 
+    /** Tests if this is one of the classes in scala.scalanative.simd */
+    def isSimdClass: Boolean = defnNir.SimdClasses.contains(sym)
+
     def isUnsignedType: Boolean =
       sym.isClass && UnsignedTypes.contains(sym.asClass)
 
@@ -113,8 +116,12 @@ trait NirGenType(using Context) {
   end extension
 
   def genBoxType(tpe: Type): nir.Type =
-    val nirType = genType(tpe)
-    BoxTypesForPrimitive.getOrElse(nirType, genRefType(tpe))
+    genType(tpe) match {
+      case _: nir.Type.Vector =>
+        genRefType(defnNir.SimdClassOf(tpe.widenDealias.typeSymbol).info)
+      case nirType =>
+        BoxTypesForPrimitive.getOrElse(nirType, genRefType(tpe))
+    }
 
   private lazy val BoxTypesForPrimitive = Map[nir.Type, nir.Type](
     nir.Type.Char -> genRefType(defn.BoxedCharClass.info),
@@ -164,6 +171,7 @@ trait NirGenType(using Context) {
         else if deconstructValueTypes then {
           if sym.isAnonymousStruct then genAnonymousStruct(tpe)
           else if sym.isFixedSizeArray then genFixedSizeArray(tpe)
+          else if sym.isSimdClass then defnNir.SimdClasses(sym)
           else {
             val ref = nir.Type.Ref(genTypeName(sym))
             nir.Type.unbox.getOrElse(nir.Type.normalize(ref), ref)
@@ -186,7 +194,7 @@ trait NirGenType(using Context) {
     defn.NothingClass -> nir.Type.Nothing,
     defnNir.RawPtrClass -> nir.Type.Ptr,
     defnNir.RawSizeClass -> nir.Type.Size
-  )
+  ) ++ defnNir.RawSimdTypes
 
   def genRefType(tpe: Type): nir.Type.RefKind =
     genNIRType { sym =>

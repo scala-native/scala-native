@@ -224,6 +224,11 @@ trait NirGenStat(using Context) {
         })
         .withAlign(getAlignmentAttr(f).orElse(classAlignment))
       val ty = genType(f.info.resultType)
+      if f.isVolatile && ty.isInstanceOf[nir.Type.Vector] then
+        report.error(
+          SimdOps.Messages.VolatileField,
+          f.srcPos
+        )
       val fieldName @ nir.Global.Member(owner, sig) = genFieldName(
         f
       ): @unchecked
@@ -305,6 +310,10 @@ trait NirGenStat(using Context) {
       val attrs = genMethodAttrs(sym, isExtern, isIntrinsic)
       val name = genMethodName(sym)
       val sig = genMethodSig(sym)
+      if sym.isClassConstructor && sig.args.exists(
+            _.isInstanceOf[nir.Type.Vector]
+          )
+      then checkVectorConstructor(sym, name)
 
       dd.rhs match {
         case EmptyTree => Some(nir.Defn.Declare(attrs, name, sig))
@@ -459,11 +468,13 @@ trait NirGenStat(using Context) {
         }
       else
         scoped(curMethodThis := thisParam, curMethodIsExtern := isExtern) {
-          buf.genReturn(genSynchronizedMethod(dd, buf)(_.genExpr(bodyp)) match {
-            case nir.Val.Zero(_) =>
-              nir.Val.Zero(genType(curMethodSym.get.info.resultType))
-            case v => v
-          })
+          buf.genReturn(
+            genSynchronizedMethod(dd, buf)(_.genResult(bodyp)) match {
+              case nir.Val.Zero(_) =>
+                nir.Val.Zero(genType(curMethodSym.get.info.resultType))
+              case v => v
+            }
+          )
         }
     }
 
@@ -473,6 +484,18 @@ trait NirGenStat(using Context) {
       genBody()
       nir.ControlFlow.removeDeadBlocks(buf.toSeq)
     }
+  }
+
+  /** Constructors have no name that could tell signed vectors from unsigned. */
+  private def checkVectorConstructor(
+      sym: Symbol,
+      name: nir.Global.Member
+  ): Unit = {
+    val hasTheSame = sym.owner.info.decls.exists { other =>
+      other != sym && other.isClassConstructor && genMethodName(other) == name
+    }
+    if hasTheSame then
+      report.error(SimdOps.Messages.AmbiguousConstructor, sym.srcPos)
   }
 
   /** Re-introduce a synchronized scope around a method whose `Synchronized`
