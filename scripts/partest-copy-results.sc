@@ -29,7 +29,7 @@ def main(
   val configVersion = read(partestTestsDir / "scala-version.txt").trim
   require(
     scalaVersion == configVersion,
-    s"Partests are configured for Scala $configVersion, can't process results of Scala $scalaVersion"
+    s"Only results of Scala 2.13 partests, configured for $configVersion, can be processed, got $scalaVersion"
   )
 
   val partestSourcesDir =
