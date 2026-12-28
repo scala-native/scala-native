@@ -413,6 +413,11 @@ object Show {
           str(escapeQuotes(sig.mangle))
           str("\"")
         }
+        desc.reflectiveSig.foreach { sig =>
+          str("; reflective \"")
+          str(escapeQuotes(sig.mangle))
+          str("\"")
+        }
         str("] ")
         onVal(impl)
         str("(")

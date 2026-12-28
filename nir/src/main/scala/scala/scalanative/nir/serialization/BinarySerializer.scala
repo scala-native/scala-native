@@ -511,6 +511,7 @@ final class BinarySerializer(channel: WritableByteChannel) {
         putSig(desc.sam)
         putTypes(desc.captureTypes)
         putSeq(desc.bridges)(putSig)
+        putOpt(desc.reflectiveSig)(putSig)
         putVal(impl)
         putVals(captures)
 

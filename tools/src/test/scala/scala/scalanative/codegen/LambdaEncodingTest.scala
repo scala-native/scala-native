@@ -96,6 +96,53 @@ class LambdaEncodingTest extends CodeGenSpec {
       )
   }
 
+  // Only lambdas called reflectively get their own class
+  @Test def reflectiveSignatureKeepsSharedClasses(): Unit = {
+    assumeScala2() // the Scala 3 plugin emits no reflective signatures
+    def check(call: String, expectedSpecialized: Int): Unit = optimize(
+      entry = "Test",
+      sources = Map(
+        "Test.scala" ->
+          s"""
+             |import scala.language.reflectiveCalls
+             |object Test {
+             |  @noinline def opaque[T](x: T): T = x
+             |  def main(args: Array[String]): Unit = {
+             |    val a = args.length
+             |    val f = opaque((x: String) => x + a)
+             |    val g = opaque((x: Symbol) => x.name + a)
+             |    val h = opaque((x: Array[Int]) => a + "")
+             |    println(f("x") + g(Symbol("y")) + h(Array(1)))
+             |    $call
+             |  }
+             |}
+             |""".stripMargin
+      ),
+      setupConfig = _.withMode(Mode.debug)
+    ) {
+      case (_, result) =>
+        val ops = lambdaOps(findEntry(result.defns).get)
+        assertEquals(3, ops.map(_.impl).distinct.size)
+        assertEquals(1, ops.map(_.desc.shape).distinct.size)
+        val desc = ops.head.desc
+        val specialized = ops
+          .map { op =>
+            desc.specializedClassName(
+              op.impl.name.asInstanceOf[nir.Global.Member]
+            )
+          }
+          .toSet[nir.Global]
+        val classes = lambdaClasses(result.defns).map(_.name)
+        assertTrue(classes.contains(desc.genericClassName))
+        assertEquals(expectedSpecialized, classes.count(specialized))
+    }
+    check("", expectedSpecialized = 0)
+    check(
+      "println(f.asInstanceOf[{ def apply(x: String): String }].apply(\"x\"))",
+      expectedSpecialized = 1
+    )
+  }
+
   @Test def lambdaImplementsNarrowedSamAndItsBridge(): Unit = optimize(
     entry = "Test",
     sources = Map(
@@ -202,8 +249,9 @@ class LambdaEncodingTest extends CodeGenSpec {
     }
 
   // Scala 2 lambdas capture the enclosing instance, a module included
-  private def assumeScala3(): Unit =
-    Assume.assumeTrue(ScalaNativeBuildInfo.scalaVersion.startsWith("3"))
+  private def isScala3 = ScalaNativeBuildInfo.scalaVersion.startsWith("3")
+  private def assumeScala3(): Unit = Assume.assumeTrue(isScala3)
+  private def assumeScala2(): Unit = Assume.assumeFalse(isScala3)
 
   @Test def nonCapturingLambdaUsesStaticInstance(): Unit = {
     assumeScala3()

@@ -41,6 +41,10 @@ private[linker] class Reach(
   private val delayedMethods = mutable.Set.empty[DelayedMethod]
   private val lambdaDescriptors =
     mutable.Map.empty[nir.Global.Top, nir.LambdaDescriptor]
+  // Lambdas using a shared class until their reflective signature is called
+  private val reflectiveLambdas =
+    mutable.Map
+      .empty[nir.Sig, mutable.Buffer[(nir.LambdaDescriptor, nir.Val.Global)]]
   private val synthesizedNames = mutable.Set.empty[nir.Global.Top]
   // Reached classes of arrays by element type
   private val arrayClasses = mutable.Map.empty[nir.Type, nir.Global.Top]
@@ -1051,10 +1055,11 @@ private[linker] class Reach(
   def reachLambda(desc: nir.LambdaDescriptor, impl: nir.Val.Global)(implicit
       srcPosition: nir.SourcePosition
   ): Boolean = {
-    reachLambdaShape(desc)
+    reachLambdaShape(desc.shape)
     impl.name match {
       case implName: nir.Global.Member
-          if LambdaClasses.isSpecializing(config) =>
+          if LambdaClasses.isSpecializing(config) ||
+            isCalledReflectively(desc, impl) =>
         val name = desc.specializedClassName(implName)
         loadSynthesized(name) {
           // Linktime conditions are resolved before the body is embedded
@@ -1085,13 +1090,29 @@ private[linker] class Reach(
     }
   }
 
+  /** Only a specialized class has the method called reflectively. If its
+   *  signature is not called yet, the lambda is reached again once it is.
+   */
+  private def isCalledReflectively(
+      desc: nir.LambdaDescriptor,
+      impl: nir.Val.Global
+  ): Boolean = desc.reflectiveSig.exists { sig =>
+    val dynsig = sig.toProxy
+    val isCalled = dynsigs.contains(dynsig)
+    if (!isCalled)
+      reflectiveLambdas
+        .getOrElseUpdate(dynsig, mutable.UnrolledBuffer.empty)
+        .append((desc, impl))
+    isCalled
+  }
+
   private def reachGenericLambda(
       desc: nir.LambdaDescriptor
   )(implicit srcPosition: nir.SourcePosition): Boolean = {
     val name = desc.genericClassName
     loadSynthesized(name)(LambdaClasses.synthesizeGeneric(desc))
     classInfo(name).foreach { cls =>
-      cls.lambdaDescriptor = Some(desc)
+      cls.lambdaDescriptor = Some(desc.shape)
       reachGlobal(desc.implField)
       reachAllocation(cls)
     }
@@ -1210,6 +1231,9 @@ private[linker] class Reach(
           reachGlobal(impl)
         }
         dyncandidates -= dynsig
+      }
+      reflectiveLambdas.remove(dynsig).foreach {
+        _.foreach { case (desc, impl) => reachLambda(desc, impl) }
       }
     }
   }
