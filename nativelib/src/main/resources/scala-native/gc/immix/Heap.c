@@ -70,6 +70,9 @@ void Heap_Init(Heap *heap, size_t minHeapSize, size_t maxHeapSize) {
     assert(maxNumberOfBlocks > 1);
     uint32_t initialBlockCount = minHeapSize / SPACE_USED_PER_BLOCK;
     atomic_init(&heap->collectionGeneration, 0);
+#ifdef SCALANATIVE_GC_STICKY
+    atomic_init(&heap->fullCollections, 0);
+#endif
     heap->maxHeapSize = maxHeapSize;
     heap->blockCount = initialBlockCount;
     heap->maxBlockCount = maxNumberOfBlocks;
@@ -391,6 +394,11 @@ static bool Heap_collect(Heap *heap, Stack *stack, size_t allocationSize,
     }
     atomic_fetch_add_explicit(&heap->collectionGeneration, 1,
                               memory_order_release);
+#ifdef SCALANATIVE_GC_STICKY
+    if (full)
+        atomic_fetch_add_explicit(&heap->fullCollections, 1,
+                                  memory_order_release);
+#endif
     end_ns = Time_current_nanos();
     heap->lastCollectionEndNs = end_ns;
     jmx_stats_record_collection(start_ns, end_ns);
@@ -413,7 +421,18 @@ static bool Heap_collect(Heap *heap, Stack *stack, size_t allocationSize,
 }
 
 void Heap_Collect(Heap *heap, Stack *stack, bool clearSoftReferences) {
+#ifdef SCALANATIVE_GC_STICKY
+    // Another thread may be collecting already. That collection serves this
+    // request too, but only if it is a full one.
+    uint_fast64_t before =
+        atomic_load_explicit(&heap->fullCollections, memory_order_acquire);
+    do {
+        Heap_collect(heap, stack, 0, 0, clearSoftReferences);
+    } while (atomic_load_explicit(&heap->fullCollections,
+                                  memory_order_acquire) == before);
+#else
     Heap_collect(heap, stack, 0, 0, clearSoftReferences);
+#endif
 }
 
 bool Heap_RecoverAllocation(Heap *heap, size_t size, uint64_t generation) {

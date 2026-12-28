@@ -19,6 +19,9 @@ typedef struct {
     atomic_size_t heapSize;
     // Collection completion epoch, used to reject obsolete allocation retries.
     atomic_uint_fast64_t collectionGeneration;
+#ifdef SCALANATIVE_GC_STICKY
+    atomic_uint_fast64_t fullCollections;
+#endif
     size_t maxHeapSize;
     uint32_t blockCount;
     uint32_t maxBlockCount;
