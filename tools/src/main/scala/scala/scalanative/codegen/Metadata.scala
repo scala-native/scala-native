@@ -32,6 +32,10 @@ private[scalanative] class Metadata(
   final lazy val sanitizesRelocatedFrames: Boolean =
     sanitizesAddress && usesMultiShotContinuations
 
+  /** See `build.TargetFunctionAttributes` */
+  final val targetFunctionAttributes: Seq[(String, String)] =
+    build.TargetFunctionAttributes(buildConfig, analysis)
+
   /** Whole-program facts that code generation reads besides the definitions
    *  emitted to a file. Files generated with other facts are not reused, see
    *  IncrementalCodeGenContext.
@@ -41,6 +45,7 @@ private[scalanative] class Metadata(
       keepFramePointers,
       sanitizesAddress,
       sanitizesRelocatedFrames,
+      targetFunctionAttributes,
       usesCompactClassRefs,
       usesCompactHeaders,
       listsStringLiterals

@@ -5,6 +5,7 @@ package scalanative
 
 import java.io.File
 import java.net.URLClassLoader
+import java.nio.file.Paths
 import java.util.concurrent.TimeUnit
 
 import scala.tools.partest.nest._
@@ -51,6 +52,19 @@ class ScalaNativeSBTRunner(
 
   // Stuff we provide
 
+  private lazy val linker = new NativeLinker(
+    workDir = Paths.get(
+      sys.props.getOrElse(
+        "scalanative.partest.workDir",
+        throw new IllegalStateException(
+          "Missing system property scalanative.partest.workDir, it should be set by the build"
+        )
+      )
+    ),
+    parallelism = PartestDefaults.numThreads,
+    options.compilerConfig
+  )
+
   override def banner: String = {
     import scala.scalanative.nir.Versions.{current => currentVersion}
 
@@ -65,7 +79,7 @@ class ScalaNativeSBTRunner(
     // Mostly copy-pasted from SuiteRunner.runTest(), unfortunately :-(
     val start = System.nanoTime()
     val info = new NativeTestInfo(testFile, listDir)
-    val runner = new ScalaNativeRunner(info, this, options)
+    val runner = new ScalaNativeRunner(info, this, options, linker)
     var stopwatchDuration: Option[Long] = None
 
     // when option "--failed" is provided execute test only if log
