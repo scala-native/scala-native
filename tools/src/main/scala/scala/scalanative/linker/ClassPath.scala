@@ -2,6 +2,7 @@ package scala.scalanative
 package linker
 
 import java.io.{BufferedReader, ByteArrayInputStream, InputStreamReader}
+import java.nio.charset.StandardCharsets
 import java.nio.file.Path
 
 import scala.collection.mutable
@@ -42,7 +43,9 @@ object ClassPath {
   private final class Impl(directory: VirtualDirectory, log: Logger)
       extends ClassPath {
     val nirFiles = mutable.Map.empty[nir.Global.Top, Path]
-    val serviceProviders = mutable.Map.empty[nir.Global.Top, Path]
+    // A service may have files in several directories of META-INF/services
+    val serviceProviders =
+      mutable.Map.empty[nir.Global.Top, mutable.ArrayBuffer[Path]]
 
     directory.files
       .foreach {
@@ -50,12 +53,18 @@ object ClassPath {
           val name = nir.Global.Top(io.packageNameFromPath(path))
           nirFiles.update(name, path)
 
-        // First variant for jars, seconds for local directories
+        // First variant for jars, seconds for local directories.
+        // Files in subdirectories count too (documented): a JVM reads only
+        // META-INF/services/<name>, so providers in for example
+        // META-INF/services/scala-native/ are seen by Scala Native alone.
         case path
             if (path.startsWith("/META-INF/services/") ||
               path.startsWith("META-INF/services/")) =>
           val serviceName = nir.Global.Top(path.getFileName().toString())
-          serviceProviders.update(serviceName, path)
+          serviceProviders.getOrElseUpdate(
+            serviceName,
+            mutable.ArrayBuffer.empty[Path]
+          ) += path
 
         case _ => ()
       }
@@ -94,21 +103,28 @@ object ClassPath {
     lazy val definedServicesProviders
         : Map[nir.Global.Top, Seq[nir.Global.Top]] = {
       serviceProviders.map {
-        case (name, path) =>
+        case (name, paths) =>
           val b = Seq.newBuilder[nir.Global.Top]
-          val reader = new BufferedReader(
-            new InputStreamReader(
-              new ByteArrayInputStream(directory.read(path).array())
+          paths.foreach { path =>
+            val reader = new BufferedReader(
+              new InputStreamReader(
+                new ByteArrayInputStream(directory.read(path).array()),
+                StandardCharsets.UTF_8
+              )
             )
-          )
-          try
-            reader
-              .lines()
-              .map[String](_.trim())
-              .filter(_.nonEmpty)
-              .forEach(b += nir.Global.Top(_))
-          finally reader.close()
-          name -> b.result()
+            try
+              reader
+                .lines()
+                // What follows # is a comment
+                .map[String] { line =>
+                  val hash = line.indexOf('#')
+                  (if (hash < 0) line else line.substring(0, hash)).trim()
+                }
+                .filter(_.nonEmpty)
+                .forEach(b += nir.Global.Top(_))
+            finally reader.close()
+          }
+          name -> b.result().distinct
       }.toMap
     }
   }

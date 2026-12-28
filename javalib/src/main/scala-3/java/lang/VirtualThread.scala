@@ -679,8 +679,10 @@ private[java] final class VirtualThread(
     if (lazily) scheduler.lazyExecute(runLoop)
     else scheduler.execute(runLoop)
 
-  /** The one task this thread is scheduled with; it holds no state of a run. */
-  private val runLoop = new VirtualThread.RunLoop(this)
+  /** A new task for every submission: a ForkJoinPool worker claims a queue slot by comparing the task in it, so a task
+   *  queued again could be claimed with an outdated queue position.
+   */
+  private def runLoop: VirtualThread.RunLoop = new VirtualThread.RunLoop(this)
 
   /** Ensures the run loop is queued: coordinates `runDispatchState`, pins during self-submit, and picks lazy vs eager
    *  `execute` when permitted.
@@ -1122,7 +1124,7 @@ object VirtualThread {
    */
   private final class RunLoop(vt: VirtualThread) extends ForkJoinTask[Void] with Runnable {
 
-    // A ForkJoinTask, so that the default scheduler needs no wrapper. It never completes: it is submitted again.
+    // A ForkJoinTask, so that the default scheduler needs no wrapper. It never completes.
     override def getRawResult(): Void = null
     override protected def setRawResult(value: Void): Unit = ()
     override protected def exec(): scala.Boolean = {

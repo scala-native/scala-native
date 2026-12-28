@@ -106,7 +106,8 @@ private[runtime] object PE {
           name = name,
           virtualAddress = virtualAddress.toLong,
           offset = pointerToRawData.toLong,
-          size = sizeOfRawData.toLong
+          // Raw data is padded to the file alignment
+          size = sizeOfRawData.toLong.min(virtualSize.toLong)
         )
       )
       i += 1

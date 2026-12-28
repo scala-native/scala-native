@@ -3,7 +3,6 @@ package org.scalanative.testsuite.javalib.net
 import java.net._
 
 import org.junit.Assert._
-import org.junit.Assume._
 import org.junit.Test
 
 import org.scalanative.testsuite.utils.Platform
@@ -16,6 +15,7 @@ class NetworkInterfaceTestOnJDK9 {
 
   val localhostIf =
     if (Platform.isLinux) "lo"
+    else if (Platform.isWindows) "loopback_0"
     else "lo0"
 
   val osIPv6LoopbackSuffix =
@@ -37,8 +37,6 @@ class NetworkInterfaceTestOnJDK9 {
 // Test instance method(s)
 
   @Test def instanceInetAddresses(): Unit = {
-    assumeFalse("Not implemented in Windows", Platform.isWindows)
-
     val lbIf = NetworkInterface.getByName(localhostIf)
     assertNotNull(lbIf)
 
@@ -74,6 +72,17 @@ class NetworkInterfaceTestOnJDK9 {
       if (Platform.isOpenBSD || Platform.isNetBSD) 1
       else 2
     assertTrue(s"count ${count} not >= ${atLeast}", count >= atLeast)
+  }
+
+  @Test def networkInterfaces(): Unit = {
+    val names = NetworkInterface.networkInterfaces().map[String](_.getName())
+    assertTrue(names.anyMatch(_ == localhostIf))
+  }
+
+  @Test def subInterfaces(): Unit = {
+    val lbIf = NetworkInterface.getByName(localhostIf)
+    assertNotNull(lbIf)
+    assertEquals(0L, lbIf.subInterfaces().count())
   }
 
 }

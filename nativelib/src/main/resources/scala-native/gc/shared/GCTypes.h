@@ -8,12 +8,13 @@
 #define NOINLINE __attribute__((noinline))
 #define INLINE __attribute__((always_inline))
 
-// Allocation entry points stay out of Scala code when thread-locals are behind
-// accessors, so they can read them directly
-#ifdef SN_THREAD_LOCALS_OUT_OF_LINE
+// LTO decides whether to inline the allocation of small objects into Scala
+// code, unless the build optimizes for size. Entry points stay out of Scala
+// code when thread-locals are behind accessors, so they can read them directly
+#if defined(SN_THREAD_LOCALS_OUT_OF_LINE) || defined(__OPTIMIZE_SIZE__)
 #define GC_ALLOC_INLINE NOINLINE
 #else
-#define GC_ALLOC_INLINE INLINE
+#define GC_ALLOC_INLINE
 #endif
 
 #if defined(__has_feature)

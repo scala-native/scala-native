@@ -238,6 +238,7 @@ class RandomAccessFile private (
 
 private object RandomAccessFile {
   private def fileDescriptor(file: File, _flags: String) = {
+    file.requireValidPath()
     if (_flags == "r" && !file.exists())
       throw new FileNotFoundException(file.getName())
 

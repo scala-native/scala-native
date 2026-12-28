@@ -2,13 +2,23 @@ package scala.scalanative.nio.fs.windows
 
 import java.io.File
 import java.net.{URI, URISyntaxException}
+import java.nio.charset.StandardCharsets.UTF_16LE
 import java.nio.file.{
-  FileSystem, Files, LinkOption, NoSuchFileException, Path,
-  ProviderMismatchException, WatchEvent, WatchKey, WatchService
+  FileSystem, LinkOption, Path, ProviderMismatchException, WatchEvent, WatchKey,
+  WatchService
 }
 import java.util.Iterator
+import java.util.WindowsHelperMethods.toWindowsPath
+
+import scala.annotation.tailrec
 
 import scalanative.annotation.alwaysinline
+import scalanative.nio.fs.PathNames
+import scalanative.unsafe._
+import scalanative.windows.FileApi._
+import scalanative.windows.FileApiExt._
+import scalanative.windows.FileApiOps._
+import scalanative.windows.HandleApiExt.INVALID_HANDLE_VALUE
 
 class WindowsPath private[windows] (
     val pathType: WindowsPath.PathType,
@@ -136,13 +146,14 @@ class WindowsPath private[windows] (
   private def sameNames(names: List[String], others: List[String]): Boolean =
     names.zip(others).forall { case (a, b) => a.equalsIgnoreCase(b) }
 
-  private def hasPrefixNames(p: WindowsPath, prefix: WindowsPath): Boolean =
-    p.segments.length >= prefix.segments.length &&
-      p.segments.zip(prefix.segments).forall {
-        case (a, b) => compareIgnoringCase(a, b) == 0
-      }
+  private lazy val normalizedNames = PathNames.normalize(
+    segments,
+    rooted = root.isDefined && pathType != PathType.DriveRelative
+  )
 
-  private lazy val normalizedPath = WindowsPathParser(normalized(this))
+  private lazy val normalizedPath =
+    if (root.isDefined) new WindowsPath(pathType, root, normalizedNames)
+    else new WindowsPath(normalizedNames)
 
   override def normalize(): Path = normalizedPath
 
@@ -194,20 +205,17 @@ class WindowsPath private[windows] (
       throw new IllegalArgumentException("'other' is different type of Path")
     } else if (!sameRoot(other.asInstanceOf[WindowsPath])) {
       throw new IllegalArgumentException("'other' has different root")
-    } else {
-      val normThis = WindowsPathParser(WindowsPath.normalized(this))
-      if (normThis.toString.isEmpty()) {
-        other
-      } else if (hasPrefixNames(other.asInstanceOf[WindowsPath], normThis)) {
-        val prefixCount = normThis.getNameCount()
-        if (prefixCount >= other.getNameCount()) new WindowsPath(Nil)
-        else other.subpath(prefixCount, other.getNameCount())
-      } else if (normThis.getParent() == null) {
-        WindowsPathParser("../" + other.toString())
-      } else {
-        val next = normThis.getParent().relativize(other).toString()
-        if (next.isEmpty()) new WindowsPath("..")
-        else WindowsPathParser("../" + next)
+    } else if (path.isEmpty()) other
+    else {
+      val target = other.asInstanceOf[WindowsPath]
+      PathNames.relativize(normalizedNames, target.normalizedNames)(
+        compareIgnoringCase(_, _) == 0
+      ) match {
+        case Some(names) => new WindowsPath(names)
+        case None        =>
+          throw new IllegalArgumentException(
+            s"Unable to compute relative path from $path to $other"
+          )
       }
     }
   }
@@ -218,15 +226,40 @@ class WindowsPath private[windows] (
 
   override def toAbsolutePath(): Path = absPath
 
-  override def toRealPath(options: Array[LinkOption]): Path = {
-    if (options.contains(LinkOption.NOFOLLOW_LINKS)) toAbsolutePath()
-    else {
-      WindowsPathParser(toFile().getCanonicalPath()) match {
-        case p if Files.exists(p, Array.empty) => p
-        case p => throw new NoSuchFileException(p.path)
-      }
-    }
+  // Like the JDK, names are looked up in each directory, until the first link.
+  override def toRealPath(options: Array[LinkOption]): Path = Zone.acquire {
+    implicit z =>
+      val followLinks = !options.contains(LinkOption.NOFOLLOW_LINKS)
+      val file = absPath.normalizedPath
+      val data = alloc[Win32FindDataW]()
+
+      @tailrec def loop(parent: WindowsPath, names: List[String]): Path =
+        names match {
+          case Nil          => parent
+          case name :: rest =>
+            val lookup = toWindowsPath(parent.append(name).toString)
+            val handle = FindFirstFileW(lookup, data)
+            if (handle == INVALID_HANDLE_VALUE) throw WindowsLinks.onPath(file)
+            FindClose(handle)
+            if (followLinks && WindowsLinks.isLink(data))
+              WindowsLinks.finalPath(file)
+            else {
+              val realName = fromCWideString(data.fileName, UTF_16LE)
+              loop(parent.append(realName), rest)
+            }
+        }
+
+      if (file.segments.isEmpty &&
+          GetFileAttributesW(toWindowsPath(file.toString)) ==
+            INVALID_FILE_ATTRIBUTES) throw WindowsLinks.onPath(file)
+      val realRoot =
+        if (file.pathType == PathType.Absolute) file.root.map(_.toUpperCase())
+        else file.root
+      loop(new WindowsPath(file.pathType, realRoot, Nil), file.segments)
   }
+
+  private def append(name: String): WindowsPath =
+    new WindowsPath(pathType, root, segments :+ name)
 
   def register(
       watcher: WatchService,
@@ -341,27 +374,4 @@ private[windows] object WindowsPath {
     }
     a.length - b.length
   }
-
-  def normalized(path: WindowsPath): String = {
-    if (path.path.length < 2) return path.path
-    val components = path.segments
-      .foldLeft(List.empty[String]) {
-        case (acc, "..") =>
-          if (acc.isEmpty) {
-            if (path.root.isDefined && path.pathType != PathType.DriveRelative)
-              Nil
-            else List("..")
-          } else if (acc.head == "..") ".." :: acc
-          else acc.tail
-        case (acc, ".") => acc
-        case (acc, "")  => acc
-        case (acc, seg) => seg :: acc
-      }
-      .reverse
-
-    path.root.fold(components.mkString(path.separator)) {
-      components.mkString(_, path.separator, "")
-    }
-  }
-
 }

@@ -30,7 +30,9 @@ private[codegen] class VirtualTable(cls: linker.Class)(implicit
     slots.foreach { sig => addImpl(sig) }
     // Sorted: slot order must not follow hash order of calls
     cls.calls.toSeq
-      .filter(sig => !impls.contains(sig) && cls.targets(sig).size > 1)
+      .filter(sig =>
+        !impls.contains(sig) && meta.analysis.targets(cls, sig).size > 1
+      )
       .sortBy(_.mangle)
       .foreach { sig =>
         addSlot(sig)

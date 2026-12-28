@@ -98,6 +98,46 @@ class ServerSocketTest {
     )
   }
 
+  // Scala Native Issue #5826
+  @Test def receiveBufferSize_verify(): Unit = {
+    val s = new ServerSocket()
+
+    try {
+      val prevValue = s.getReceiveBufferSize()
+      assertTrue(prevValue > 0)
+
+      val newValue = Math.max(3072, prevValue / 2)
+
+      s.setReceiveBufferSize(newValue)
+
+      val verifyValue = s.getReceiveBufferSize()
+
+      assertEquals(
+        "receiveBufferSize",
+        newValue,
+        verifyValue
+      )
+    } finally {
+      s.close()
+    }
+  }
+
+  @Test def bufferSizeNotPositive(): Unit = {
+    val s = new ServerSocket()
+    try {
+      val receiveSize = s.getReceiveBufferSize()
+      Seq(0, -1).foreach { size =>
+        assertThrows(
+          classOf[IllegalArgumentException],
+          s.setReceiveBufferSize(size)
+        )
+      }
+      assertEquals(receiveSize, s.getReceiveBufferSize())
+    } finally {
+      s.close()
+    }
+  }
+
   @Test def soTimeout(): Unit = {
     val s = new ServerSocket(0)
     try {

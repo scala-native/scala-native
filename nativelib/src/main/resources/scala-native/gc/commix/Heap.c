@@ -100,6 +100,8 @@ void Heap_Init(Heap *heap, size_t minHeapSize, size_t maxHeapSize) {
     heap->maxHeapSize = maxHeapSize;
     heap->blockCount = initialBlockCount;
     heap->maxBlockCount = maxNumberOfBlocks;
+    heap->minBlockCount = initialBlockCount;
+    heap->blockDirty = (ubyte_t *)memoryMapOrExitOnError(maxNumberOfBlocks);
     heap->emergencyBlockStart = NULL;
     heap->emergencyBlockMeta = NULL;
     atomic_init(&heap->emergencyBlockClaimed, false);
@@ -238,12 +240,15 @@ bool Heap_Collect(Heap *heap, bool allowHeapGrowth, bool clearSoftReferences) {
     MutatorThread *mutatorThread = currentMutatorThread;
     // Stopping the other mutators and finishing the previous sweep are part
     // of the pause.
-    Stats_RecordTime(Stats_OrNull(heap->stats), request_ns);
+    uint64_t request_ns = Time_current_nanos();
 #ifdef SCALANATIVE_MULTITHREADING_ENABLED
     if (!Synchronizer_acquire())
         return false;
     Stats_RecordTime(Stats_OrNull(heap->stats), stopped_ns);
-    while (!Sweeper_IsSweepDone(heap)) {
+    // A GC thread still active in a finished phase could otherwise take work of
+    // this collection: nullify weak references before marking is done, or sweep
+    // a batch unnoticed by coalescing
+    while (!Sweeper_IsSweepDone(heap) || GCThread_AnyActive(heap)) {
         // Unlock mutator threads list to allow registration of new threads
         // WriteLock has higher priority then ReadLock - it does NOT wait until
         // all readers would release a resource GC Threads executing sweep might
@@ -262,12 +267,13 @@ bool Heap_Collect(Heap *heap, bool allowHeapGrowth, bool clearSoftReferences) {
     // GC sweep workers also run in a single-mutator build. Explicit System.gc
     // can arrive before the preceding concurrent sweep finishes; starting a
     // new mark/sweep cycle then would race with its allocator metadata updates.
-    while (!Sweeper_IsSweepDone(heap))
+    while (!Sweeper_IsSweepDone(heap) || GCThread_AnyActive(heap))
         thread_yield();
 #endif
     // Stored before the phase change, so the sweeping thread sees it.
     atomic_store_explicit(&heap->growAfterCollection, allowHeapGrowth,
                           memory_order_release);
+    heap->collectionRequest_ns = request_ns;
     heap->gcCollectionStart_ns = Time_current_nanos();
     Stats *stats = Stats_OrNull(heap->stats);
     Stats_CollectionStarted(stats);
@@ -315,17 +321,34 @@ bool Heap_shouldGrow(Heap *heap) {
         heap->maxMarkTimeRatio, heap->minFreeRatio, heap->maxFreeRatio,
         blockCount, unavailableBlockCount, freeBlockCount, recycledBlockCount);
 
+    // Free space in lines: allocation also fills holes of recycled blocks.
+    uint64_t totalLines = (uint64_t)blockCount * LINE_COUNT;
+    uint64_t freeLines =
+        (uint64_t)freeBlockCount * LINE_COUNT +
+        atomic_load_explicit(&blockAllocator.recycledFreeLineCount,
+                             memory_order_relaxed);
+
     uint64_t timeInMark = heap->mark.currentEnd_ns - heap->mark.currentStart_ns;
     uint64_t timeTotal = heap->mark.currentEnd_ns - heap->mark.lastEnd_ns;
 
     // Growing does not shorten marking; skip it while the heap is mostly free
     bool markTooLong = timeInMark >= heap->maxMarkTimeRatio * timeTotal &&
-                       freeBlockCount < heap->maxFreeRatio * blockCount;
-    return markTooLong || freeBlockCount < heap->minFreeRatio * blockCount ||
+                       freeLines < heap->maxFreeRatio * totalLines;
+
+    // With little alive the mark is short, but the rest of the pause is not
+    uint64_t timeInPause =
+        heap->mark.currentEnd_ns - heap->collectionRequest_ns;
+    bool pauseTooLong = heap->heapSize < EARLY_GROWTH_THRESHOLD &&
+                        timeInPause >= heap->maxMarkTimeRatio * timeTotal;
+    return markTooLong || pauseTooLong ||
+           freeLines < heap->minFreeRatio * totalLines ||
            (unavailableBlockCount > blockCount * MAX_UNAVAILABLE_RATIO &&
-            freeBlockCount <
-                blockCount * MIN_FREE_RATIO_TO_DEFER_UNAVAILABLE_GROWTH);
+            freeLines <
+                totalLines * MIN_FREE_RATIO_TO_DEFER_UNAVAILABLE_GROWTH);
 }
+
+static bool Heap_grow(Heap *heap, uint32_t increment, bool contiguous,
+                      bool sweepDone);
 
 void Heap_GrowIfNeeded(Heap *heap) {
     // make all writes to block counts visible
@@ -342,63 +365,81 @@ void Heap_GrowIfNeeded(Heap *heap) {
         uint32_t blocks = blockCount * (growth - 1);
         // Mutators may grow the heap meanwhile: a failed attempt is harmless
         if (blockCount + blocks <= heap->maxBlockCount) {
-            Heap_TryGrow(heap, blocks);
+            Heap_grow(heap, blocks, false, true);
         } else {
             uint32_t remainingGrowth = heap->maxBlockCount - blockCount;
             if (remainingGrowth > 0) {
-                Heap_TryGrow(heap, remainingGrowth);
+                Heap_grow(heap, remainingGrowth, false, true);
             }
         }
     }
 }
 
-bool Heap_TryGrow(Heap *heap, uint32_t incrementInBlocks) {
+void Heap_ReleaseIfNeeded(Heap *heap, bool explicitCollection) {
     BlockAllocator_Acquire(&blockAllocator);
     mutex_lock(&heap->sweep.growMutex);
-    if (!Heap_isGrowingPossible(heap, incrementInBlocks)) {
-        BlockAllocator_Release(&blockAllocator);
-        mutex_unlock(&heap->sweep.growMutex);
-        return false;
+    // As for growth, blocks that mutators took during the sweep are not live
+    // data: how many they are depends on how long the sweep took.
+    uint32_t count = Heap_ReleasableBlocks(
+        heap, (uint32_t)blockAllocator.sweptFreeBlockCount, explicitCollection);
+    // Blocks that share a page with others stay out until the end, or they
+    // would be polled again
+    LocalBlockList kept[SUPERBLOCK_LIST_SIZE];
+    for (int i = 0; i < SUPERBLOCK_LIST_SIZE; i++)
+        LocalBlockList_Clear(&kept[i]);
+    uint32_t minCount = Heap_MinReleasedBlocks();
+    bool accepted = true;
+    while (accepted && count >= minCount) {
+        uint32_t size;
+        BlockMeta *first =
+            BlockAllocator_PollForRelease(&blockAllocator, count, &size);
+        if (first == NULL)
+            break;
+        BlockMeta *released = first;
+        uint32_t releasedCount = size;
+        if (Heap_AlignToPages(heap, &released, &releasedCount))
+            accepted = Heap_ReleaseBlocks(heap, released, releasedCount);
+        else
+            releasedCount = 0;
+        if (!accepted)
+            releasedCount = 0;
+        BlockMeta *rest = released + releasedCount;
+        BlockAllocator_KeepPolled(&blockAllocator, kept, first,
+                                  (uint32_t)(released - first));
+        BlockAllocator_KeepPolled(&blockAllocator, kept, rest,
+                                  (uint32_t)(first + size - rest));
+        count -= releasedCount;
     }
-    size_t incrementInBytes = incrementInBlocks * SPACE_USED_PER_BLOCK;
-
-    GC_LOG_INFO("Growing heap by %zu bytes, to %zu bytes", incrementInBytes,
-                heap->heapSize + incrementInBytes);
-
-    word_t *heapEnd = heap->heapEnd;
-    heap->heapEnd = heapEnd + incrementInBlocks * WORDS_IN_BLOCK;
-    heap->heapSize += incrementInBytes;
-    word_t *blockMetaEnd = heap->blockMetaEnd;
-    heap->blockMetaEnd =
-        (word_t *)(((BlockMeta *)heap->blockMetaEnd) + incrementInBlocks);
-    heap->lineMetaEnd +=
-        incrementInBlocks * LINE_COUNT * LINE_METADATA_SIZE / WORD_SIZE;
-
-#ifdef _WIN32
-    // Windows does not allow for over-committing, therefore we commit the
-    // next chunk of memory when growing the heap. Without this, the process
-    // might take over all available memory leading to OutOfMemory errors for
-    // other processes. Also when using UNLIMITED heap size it might try to
-    // commit more memory than is available.
-    if (!memoryCommit(heapEnd, incrementInBytes)) {
-        Heap_exitWithOutOfMemory("grow heap, commit memmory");
-    };
-#endif // WIN32
-
-#ifdef GC_ASSERTIONS
-    BlockMeta *end = (BlockMeta *)blockMetaEnd;
-    for (BlockMeta *block = end; block < end + incrementInBlocks; block++) {
-        block->debugFlag = dbg_free;
-    }
-#endif
-
-    BlockAllocator_AddFreeBlocks(&blockAllocator, (BlockMeta *)blockMetaEnd,
-                                 incrementInBlocks);
-
-    __atomic_fetch_add(&heap->blockCount, incrementInBlocks, __ATOMIC_RELEASE);
+    BlockAllocator_ReturnKept(&blockAllocator, kept);
+    Heap_TrimReleasedTail(heap);
     BlockAllocator_Release(&blockAllocator);
     mutex_unlock(&heap->sweep.growMutex);
-    return true;
+}
+
+bool Heap_TryGrow(Heap *heap, uint32_t increment) {
+    return Heap_grow(heap, increment, true, Sweeper_IsSweepDone(heap));
+}
+
+/** Released blocks are reused first, but not while a sweep could see them. */
+static bool Heap_grow(Heap *heap, uint32_t increment, bool contiguous,
+                      bool sweepDone) {
+    BlockAllocator_Acquire(&blockAllocator);
+    mutex_lock(&heap->sweep.growMutex);
+    size_t sizeBefore = heap->heapSize;
+    bool grown = (contiguous || Heap_isGrowingPossible(heap, increment)) &&
+                 Heap_AddBlocks(heap, increment, contiguous, sweepDone);
+    // The block allocator keeps a run whole only as the one added last, or if
+    // its size is a power of 2
+    bool canAddMore = !contiguous || (increment & (increment - 1)) == 0;
+    if (grown && sweepDone && canAddMore)
+        Heap_Regrow(heap);
+    if (heap->heapSize > sizeBefore)
+        GC_LOG_INFO("Growing heap by %zu bytes, to %zu bytes",
+                    (size_t)heap->heapSize - sizeBefore,
+                    (size_t)heap->heapSize);
+    BlockAllocator_Release(&blockAllocator);
+    mutex_unlock(&heap->sweep.growMutex);
+    return grown;
 }
 
 #endif

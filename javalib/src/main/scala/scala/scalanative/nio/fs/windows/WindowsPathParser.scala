@@ -1,6 +1,7 @@
 package scala.scalanative.nio.fs.windows
 
 import java.nio.file.InvalidPathException
+import java.util.WindowsHelperMethods.fromWindowsPath
 
 import scala.annotation.tailrec
 
@@ -9,7 +10,9 @@ import scalanative.annotation.alwaysinline
 object WindowsPathParser {
   import WindowsPath.PathType._
 
-  def apply(rawPath: String)(implicit fs: WindowsFileSystem): WindowsPath = {
+  def apply(path: String)(implicit fs: WindowsFileSystem): WindowsPath = {
+    val rawPath = dropLongPathPrefix(path)
+
     @alwaysinline
     def charAtIdx(n: Int, pred: Char => Boolean): Boolean = {
       rawPath.size > n && pred(rawPath.charAt(n))
@@ -23,7 +26,7 @@ object WindowsPathParser {
           UNC -> Some(getUNCRoot(rawPath))
         else if (charAtIdx(1, isASCIILetter) && charAtIdx(2, _ == ':'))
           // URI specific, absolute path starts with / followed by absolute path
-          Absolute -> Some(rawPath.substring(1, 4))
+          Absolute -> Some(substringAndCheck(rawPath, 1, 4, ":/\\"))
         else
           DirectoryRelative -> Some(rawPath.substring(0, 1))
       } else if (charAtIdx(0, isASCIILetter) && charAtIdx(1, _ == ':')) {
@@ -44,6 +47,20 @@ object WindowsPathParser {
 
     new WindowsPath(tpe, root.map(fixSlashes), segments)
   }
+
+  private def dropLongPathPrefix(path: String): String =
+    if (!path.startsWith("\\\\?\\")) path
+    else {
+      val plain = fromWindowsPath(path)
+      val hasDrive = plain.length > 2 && isASCIILetter(plain.charAt(0)) &&
+        plain.charAt(1) == ':' && isSlash(plain.charAt(2))
+      if (!hasDrive && !path.startsWith("\\\\?\\UNC\\"))
+        throw new InvalidPathException(
+          plain,
+          "Long path prefix can only be used with an absolute path"
+        )
+      plain
+    }
 
   private def fixSlashes(str: String): String = str.replace('/', '\\')
 

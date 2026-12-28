@@ -51,8 +51,15 @@ private[codegen] object ReflectiveProxyTable {
         }
       )
 
+    // All arrays of references use the proxies of ObjectArray. dyndispatch.c
+    // finds it at this lineage index.
+    meta.analysis.infos.get(nir.Rt.ObjectArray.name).foreach {
+      case cls: Class =>
+        assert(meta.superclassCount(cls) == 2, "ObjectArray at lineage index 2")
+      case _ => ()
+    }
     val entries = for {
-      cls <- meta.classes
+      cls <- meta.classes if !cls.isSyntheticArray
       proxy <- proxiesOf(cls)
     } yield (cls, StableHash.dynsigKey(proxy.sig), proxy)
 

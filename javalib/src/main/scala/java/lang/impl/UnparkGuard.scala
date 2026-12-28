@@ -3,9 +3,9 @@ package java.lang.impl
 import scala.scalanative.annotation.alwaysinline
 import scala.scalanative.libc.stdatomic.AtomicInt
 
-/** Lets unpark run without the target thread's monitor while termination
- *  releases its native park resources. The guard holds a Closed bit and the
- *  number of unpark calls still using those resources.
+/** Lets unpark, and setPriority on POSIX, run without the target thread's
+ *  monitor while termination releases its native resources. The guard holds a
+ *  Closed bit and the number of calls still using those resources.
  */
 private[impl] object UnparkGuard {
   private final val Closed = Int.MinValue
@@ -21,7 +21,7 @@ private[impl] object UnparkGuard {
     ()
   }
 
-  /** Rejects new unpark calls and waits for in-flight ones to finish. */
+  /** Rejects new calls and waits for in-flight ones to finish. */
   def close(guard: AtomicInt): Unit = {
     guard.fetchOr(Closed)
     while (guard.load() != Closed) Thread.`yield`()

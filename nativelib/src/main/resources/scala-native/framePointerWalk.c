@@ -154,9 +154,6 @@ handOffToLibunwind(uintptr_t *record, uintptr_t pc, int count) {
             frames[count++] = tail.frames[i];
         return count;
     }
-#ifdef __NetBSD__
-    return count; // libunwind does not step there, see unwind.c
-#endif
     // Our frame's CFA is computed from its frame pointer, so libunwind can
     // step out of it without the stack pointer: its caller's stack pointer,
     // frame pointer and return address follow from the record. Other

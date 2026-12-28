@@ -26,6 +26,8 @@ object BinaryIncompatibilities {
     exclude[DirectMissingMethodProblem]("scala.scalanative.nir.Global#None.member"),
     // Internal state of the NIR writer, not meant for subclasses
     exclude[DirectMissingMethodProblem]("scala.scalanative.nir.serialization.InternedBinarySectionWriter.entries"),
+    // Val.ClassOf has an explicit companion with an additional apply
+    exclude[MissingTypesProblem]("scala.scalanative.nir.Val$ClassOf$"),
   )
 
   final val Tools: Filters = Seq(
@@ -62,7 +64,11 @@ object BinaryIncompatibilities {
     exclude[Problem]("scala.scalanative.memory.SafeZone*"),
     exclude[Problem]("scala.scalanative.runtime.SafeZoneAllocator*"),
     exclude[Problem]("scala.scalanative.runtime.Backtrace*"),
+    exclude[Problem]("scala.scalanative.runtime.dwarf.BinaryFile*"),
+    exclude[Problem]("scala.scalanative.runtime.dwarf.SeekableBufferedInputStream*"),
+    exclude[Problem]("scala.scalanative.runtime.dwarf.CommonParsers*"),
     exclude[Problem]("scala.scalanative.runtime.dwarf.DWARF*"),
+    exclude[Problem]("scala.scalanative.runtime.dwarf.ELF*"),
     exclude[Problem]("scala.scalanative.runtime.StackTraceElement*"),
     exclude[ReversedMissingMethodProblem]("scala.scalanative.runtime.NativeThread.companion"),
     exclude[ReversedMissingMethodProblem]("scala.scalanative.runtime.NativeThread.stackSize"),

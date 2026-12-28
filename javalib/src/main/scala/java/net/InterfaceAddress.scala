@@ -1,5 +1,7 @@
 package java.net
 
+import java.util.Objects
+
 class InterfaceAddress private[net] (
     inetAddr: InetAddress,
     broadcastAddr: Option[Array[Byte]],
@@ -7,8 +9,11 @@ class InterfaceAddress private[net] (
 ) {
 
   override def equals(that: Any): Boolean = that match {
-    case that: InterfaceAddress => this.hashCode() == that.hashCode()
-    case _                      => false
+    case that: InterfaceAddress =>
+      getAddress() == that.getAddress() &&
+        getBroadcast() == that.getBroadcast() &&
+        getNetworkPrefixLength() == that.getNetworkPrefixLength()
+    case _ => false
   }
 
   def getAddress(): InetAddress = inetAddr
@@ -27,7 +32,7 @@ class InterfaceAddress private[net] (
   override def hashCode(): Int = {
     var res = 1
     res = 31 * res + inetAddr.hashCode()
-    res = 31 * res + broadcastAddr.hashCode()
+    res = 31 * res + Objects.hashCode(getBroadcast())
     res = 31 * res + prefixLength
     res
   }

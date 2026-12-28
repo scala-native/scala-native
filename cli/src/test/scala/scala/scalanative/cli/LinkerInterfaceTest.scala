@@ -273,6 +273,12 @@ class LinkerInterfaceTest {
         "true"
       ).nativeConfig.semanticsConfig.strictExternCallSemantics
     )
+    assertFalse(
+      parse(
+        "--strict-array-casts",
+        "false"
+      ).nativeConfig.semanticsConfig.strictArrayCasts
+    )
   }
 
   @Test def sourceLevelDebuggingOptions(): Unit = {

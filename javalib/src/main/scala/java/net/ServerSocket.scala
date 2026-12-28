@@ -141,6 +141,7 @@ class ServerSocket(
   // def setPerformancePreferences(connectionTime: Int, latency: Int, bandwith: Int): Unit
 
   def setReceiveBufferSize(size: Int): Unit = {
+    SocketHelpers.checkBufferSize(size)
     checkClosedAndCreate
     impl.setOption(SocketOptions.SO_RCVBUF, Integer.valueOf(size))
   }

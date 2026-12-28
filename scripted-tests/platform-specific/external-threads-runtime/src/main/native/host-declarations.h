@@ -6,6 +6,7 @@ extern "C" {
 int ScalaNativeInit(void);
 void external_test_track_identity(void);
 void external_test_check_reclaimed(int);
+void external_test_set_priority_later(int64_t (*)(void), int64_t (*)(void));
 void external_altstack_race(void (*ready)(void), int (*done)(void));
 void external_bootstrap_race(void);
 void external_bootstrap_failure(int);

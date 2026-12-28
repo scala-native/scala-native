@@ -20,22 +20,22 @@ abstract class Throwable @noinline protected (
     Throwable.exceptionWrapperFfi.sizeOfExceptionWrapper match {
       case 0    => null // unused
       case size =>
-        // Not null only when we use custom exception handling without C++
-        // struct ExceptionWrapper { Throwable, _UnwindException }
-        val blob = BlobArray.alloc(size)
-        Intrinsics.storeObject(blob.atRawUnsafe(0), this)
-        blob
+        // Not null only when we use custom exception handling without C++.
+        // Room for an aligned struct ExceptionWrapper, see eh.c: the throw
+        // sets its fields
+        BlobArray.alloc(size)
     }
 
   if (writableStackTrace)
     fillInStackTrace()
 
   def fillInStackTrace(): Throwable = {
-    // currentStackTrace should be handling exclusion in its own
+    // currentRawStackTrace should be handling exclusion in its own
     // critical section, but does not. So do
     if (writableStackTrace) this.synchronized {
       // Collect stack trace lazilly (only IP addresses), materialize StackTraceElements on demand
       this.rawStackTrace = StackTrace.currentRawStackTrace()
+      this.stackTrace = null
     }
     this
   }
@@ -81,7 +81,8 @@ abstract class Throwable @noinline protected (
     else
       this.synchronized {
         if (stackTrace == null && rawStackTrace != null) {
-          stackTrace = StackTrace.materializeStackTrace(rawStackTrace)
+          stackTrace =
+            StackTrace.materializeStackTrace(rawStackTrace, getClass())
           rawStackTrace = null
         }
         val st = stackTrace

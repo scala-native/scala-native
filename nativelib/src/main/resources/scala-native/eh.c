@@ -3,9 +3,11 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <string.h>
 #include "string_constants.h"
 #include "unwind.h"
+#include "lsda.h"
 #include "externalThreads.h"
 #include "externalThreadGC.h"
 #define SCALANATIVE_EXCEPTIONS_EXPORT
@@ -24,7 +26,7 @@ __attribute__((used)) static void *const scalanative_unwind_api =
 /* Land in the first handler without _Unwind_RaiseException's cleanup phase
  * (throwToFirstHandler). Not on ARM EHABI, whose personality steps frames
  * itself, nor with shadow stacks, which the cleanup phase pops frame by frame
- * (_LIBUNWIND_USE_CET/GCS), nor on NetBSD, whose frames lack CFI (unwind.c).
+ * (_LIBUNWIND_USE_CET/GCS), nor on NetBSD, where it was not tested.
  */
 #if (defined(__unix__) || defined(__APPLE__)) && !defined(__arm__) &&          \
     !defined(__NetBSD__) && !(defined(__CET__) && defined(__SHSTK__)) &&       \
@@ -228,11 +230,22 @@ void *scalanative_current_exception(void) {
 extern OnCatchHandler scalanative_Throwable_onCatchHandler(Exception exception);
 extern char *scalanative_Throwable_describe(Exception exception,
                                             int withStackTrace);
-extern ExceptionWrapper *
-scalanative_Throwable_exceptionWrapper(Exception exception);
+// Start of the byte array a Throwable reserves for its wrapper, or NULL
+extern void *scalanative_Throwable_exceptionWrapper(Exception exception);
 
+/* The array data may be aligned to only 8 bytes (4 on 32-bit targets),
+ * depending on the object header, less than _Unwind_Exception requires:
+ * reserve room to align the wrapper within it. */
 size_t scalanative_Throwable_sizeOfExceptionWrapper() {
-    return sizeof(ExceptionWrapper);
+    return sizeof(ExceptionWrapper) + _Alignof(ExceptionWrapper) - 1;
+}
+
+static inline ExceptionWrapper *embeddedExceptionWrapper(Exception obj) {
+    uintptr_t storage = (uintptr_t)scalanative_Throwable_exceptionWrapper(obj);
+    if (storage == 0)
+        return NULL;
+    uintptr_t mask = _Alignof(ExceptionWrapper) - 1;
+    return (ExceptionWrapper *)((storage + mask) & ~mask);
 }
 
 static void Exception_cleanup(Exception *self) {
@@ -266,130 +279,6 @@ void generic_exception_cleanup(_Unwind_Reason_Code code,
     releaseExceptionWrapper(exceptionWrapper);
     if (!nativeAllocated)
         Exception_cleanup(obj);
-}
-
-typedef const uint8_t *LSDA_ptr;
-
-static inline uint64_t read_uleb_128(LSDA_ptr *data) {
-    uint64_t result = 0;
-    int shift = 0;
-    uint8_t byte = 0;
-    do {
-        byte = **data;
-        (*data)++;
-        result |= (uint64_t)(byte & 0x7f) << shift;
-        shift += 7;
-    } while (byte & 0x80);
-    return result;
-}
-
-static inline int64_t read_sleb_128(LSDA_ptr *data) {
-    uint64_t result = 0;
-    int shift = 0;
-    uint8_t byte = 0;
-    do {
-        byte = **data;
-        (*data)++;
-        result |= (uint64_t)(byte & 0x7f) << shift;
-        shift += 7;
-    } while (byte & 0x80);
-    if ((byte & 0x40) && shift < 64)
-        result |= ~(uint64_t)0 << shift;
-    return (int64_t)result;
-}
-
-static inline uint64_t read_call_site_value(LSDA_ptr *data, uint8_t encoding) {
-    switch (encoding) {
-    case 0x01: // DW_EH_PE_uleb128: LLVM's default call-site encoding.
-        return read_uleb_128(data);
-    case 0x02: { // DW_EH_PE_udata2: compact fixed-width call-site offsets.
-        uint16_t result;
-        memcpy(&result, *data, sizeof(result));
-        *data += sizeof(result);
-        return result;
-    }
-    case 0x03: { // DW_EH_PE_udata4: used by LLVM's RISC-V backend.
-        uint32_t result;
-        memcpy(&result, *data, sizeof(result));
-        *data += sizeof(result);
-        return result;
-    }
-    case 0x04: { // DW_EH_PE_udata8: large fixed-width call-site offsets.
-        uint64_t result;
-        memcpy(&result, *data, sizeof(result));
-        *data += sizeof(result);
-        return result;
-    }
-    default:
-        fprintf(stderr,
-                "ScalaNative Fatal Error: Unsupported LSDA call-site encoding "
-                "during exception handling: 0x%02x\n",
-                encoding);
-        abort();
-    }
-}
-
-typedef struct CallSite {
-    uintptr_t landingPad; // 0 if the call site has none
-    uint8_t handlerType;  // Selector of the first handler, 0 if none
-    bool hasCleanup;      // A cleanup action in the chain
-} CallSite;
-
-/* Finds the call site of the frame's IP in its LSDA. */
-static void findCallSite(LSDA_ptr lsda, uintptr_t funcStart, uintptr_t ip,
-                         CallSite *result) {
-    result->landingPad = 0;
-    result->handlerType = 0;
-    result->hasCleanup = false;
-    if (lsda == NULL)
-        return;
-    // The call returns to IP, the call itself is one byte earlier
-    ip = ip - 1 - funcStart;
-
-    // Header: landing pad base encoding (omitted), type table encoding and
-    // offset, call-site table encoding and length.
-    uint8_t typeEncoding = lsda[1];
-    lsda += 2;
-    if (typeEncoding != 0xff)
-        (void)read_uleb_128(&lsda);
-    uint8_t callSiteEncoding = *lsda++;
-    uint64_t callSiteTableLength = read_uleb_128(&lsda);
-    LSDA_ptr callSite = lsda;
-    LSDA_ptr callSiteTableEnd = lsda + callSiteTableLength;
-    LSDA_ptr actionTable = callSiteTableEnd;
-
-    // The call-site table is sorted by start address
-    while (callSite < callSiteTableEnd) {
-        uint64_t start = read_call_site_value(&callSite, callSiteEncoding);
-        uint64_t length = read_call_site_value(&callSite, callSiteEncoding);
-        uint64_t landingPad = read_call_site_value(&callSite, callSiteEncoding);
-        uint64_t action = read_uleb_128(&callSite);
-        if (ip < start)
-            return;
-        if (ip >= start + length)
-            continue;
-        if (landingPad == 0)
-            return;
-        result->landingPad = funcStart + landingPad;
-        if (action == 0) {
-            result->hasCleanup = true;
-            return;
-        }
-        // The first handler of the action chain, and whether it has a cleanup
-        LSDA_ptr entry = actionTable + action - 1;
-        while (true) {
-            uint8_t typeIndex = *entry++;
-            LSDA_ptr next = entry;
-            int64_t nextOffset = read_sleb_128(&next);
-            if (typeIndex == 0)
-                result->hasCleanup = true;
-            else if (result->handlerType == 0)
-                result->handlerType = typeIndex;
-            if (nextOffset == 0)
-                return;
-            entry += nextOffset;
-        }
-    }
 }
 
 static _Unwind_Reason_Code set_landing_pad(_Unwind_Context *context,
@@ -488,11 +377,10 @@ _Unwind_Reason_Code scalanative_personality(int version, _Unwind_Action actions,
 // A Throwable can be thrown concurrently (e.g. shared ControlThrowable), only
 // one throw at a time may use its embedded unwind header.
 static ExceptionWrapper *acquireExceptionWrapper(Exception obj) {
-    ExceptionWrapper *wrapper = scalanative_Throwable_exceptionWrapper(obj);
+    ExceptionWrapper *wrapper = embeddedExceptionWrapper(obj);
     if (wrapper == NULL)
         return &fallbackExceptionWrapper;
     if (tryClaimWrapper(wrapper)) {
-        wrapper->nativeAllocated = false;
         atomic_store_explicit(&wrapper->cleanupFrame, NULL,
                               memory_order_relaxed);
         return wrapper;
@@ -609,6 +497,7 @@ static bool escapeToContinuation(ExceptionWrapper *exceptionWrapper) {
 __attribute__((noreturn)) static void
 unhandledException(ExceptionWrapper *exceptionWrapper) {
     Exception obj = exceptionWrapper->obj;
+    bool nativeAllocated = exceptionWrapper->nativeAllocated;
     bool released = false;
 #if defined(__SCALANATIVE_DELIMCC_MULTISHOT)
     released = escapeToContinuation(exceptionWrapper);
@@ -617,7 +506,7 @@ unhandledException(ExceptionWrapper *exceptionWrapper) {
     if (!released)
         generic_exception_cleanup(_URC_END_OF_STACK,
                                   &exceptionWrapper->unwindException);
-    else if (!exceptionWrapper->nativeAllocated)
+    else if (!nativeAllocated)
         Exception_cleanup(obj);
     // Thrown from Scala code, still in managed state
     reportUnhandledException(obj, false, _URC_END_OF_STACK);
@@ -737,7 +626,7 @@ Exception scalanative_enter_cleanup(_Unwind_Exception *unwindException,
 __attribute__((noreturn)) void
 scalanative_rethrow(Exception obj, _Unwind_Exception *unwindException,
                     void *frame) {
-    ExceptionWrapper *embedded = scalanative_Throwable_exceptionWrapper(obj);
+    ExceptionWrapper *embedded = embeddedExceptionWrapper(obj);
     if (embedded == NULL || unwindException != &embedded->unwindException ||
         !atomic_compare_exchange_strong_explicit(
             &embedded->cleanupFrame, &frame, NULL, memory_order_relaxed,

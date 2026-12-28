@@ -4186,7 +4186,7 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
   ): Array[scala.AnyRef] = {
     checkArrayLength(newLength)
     val copyLength = Math.min(newLength, original.length)
-    val ret = new Array[scala.AnyRef](newLength)
+    val ret = allocLike(original, newLength)
     System.arraycopy(original, 0, ret, 0, copyLength)
     ret
   }
@@ -4201,7 +4201,7 @@ private[util] trait ArraysSpecializedMethods { self: Arrays.type =>
       throw new IllegalArgumentException("" + start + " > " + end)
     val retLength = end - start
     val copyLength = Math.min(retLength, original.length - start)
-    val ret = new Array[scala.AnyRef](retLength)
+    val ret = allocLike(original, retLength)
     System.arraycopy(original, start, ret, 0, copyLength)
     ret
   }

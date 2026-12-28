@@ -81,6 +81,52 @@ class WindowsPathTest {
     assertEquals("file://[::1]/share/x", ipv6.toUri.toString)
   }
 
+  @Test def longPathPrefix(): Unit = {
+    def check(path: String, root: String, names: Int, expected: String) = {
+      val p = Paths.get(path)
+      assertEquals(expected, p.toString)
+      assertEquals(root, p.getRoot.toString)
+      assertEquals(names, p.getNameCount)
+      assertTrue(p.isAbsolute)
+      assertEquals(Paths.get(expected), p)
+      assertTrue(p.startsWith(Paths.get(root)))
+    }
+    val share = "\\\\srv\\share\\"
+    check("\\\\?\\UNC\\srv\\share\\dir", share, 1, share + "dir")
+    check("\\\\?\\UNC\\srv\\share", share, 0, share)
+    check("\\\\?\\C:\\dir", "C:\\", 1, "C:\\dir")
+    check("\\\\?\\c:\\", "c:\\", 0, "c:\\")
+
+    Seq("", "foo", "C:", "C:dir", "UNC", "UNC\\", "UNC\\srv", "unc\\srv\\share")
+      .foreach { rest =>
+        assertThrows(classOf[InvalidPathException], Paths.get("\\\\?\\" + rest))
+      }
+  }
+
+  @Test def toRealPathOfLongPathPrefix(): Unit = {
+    val windows = Paths.get(System.getenv("SystemRoot")).toRealPath()
+    val path = Paths.get("\\\\?\\" + windows)
+    assertEquals(windows.toString, path.toRealPath().toString)
+    assertEquals(
+      windows.toString,
+      path.toRealPath(LinkOption.NOFOLLOW_LINKS).toString
+    )
+  }
+
+  @Test def toRealPathOnShare(): Unit = {
+    val root = "\\\\localhost\\C$\\"
+    val dir = root + "Windows"
+    assumeTrue("administrative share", Files.isDirectory(Paths.get(dir)))
+    for {
+      (path, real) <- Seq(
+        root -> root,
+        dir -> dir,
+        "\\\\?\\UNC\\localhost\\C$\\Windows" -> dir
+      )
+      options <- Seq(Seq.empty, Seq(LinkOption.NOFOLLOW_LINKS))
+    } assertEquals(real, Paths.get(path).toRealPath(options: _*).toString)
+  }
+
   @Test def uriWithInvalidAuthority(): Unit = {
     def check(uri: String) = assertThrows(
       classOf[IllegalArgumentException],
@@ -402,6 +448,47 @@ class WindowsPathTest {
     assertTrue(Paths.get("x:/").startsWith(Paths.get("x:\\")))
     assertFalse(Paths.get("/").startsWith("/foo"))
     assertFalse(Paths.get("x:/").startsWith("x:/foo"))
+  }
+
+  @Test def normalizeRedundantNames(): Unit =
+    for ((path, expected) <- Seq(
+          "a/b/c/../d" -> "a\\b\\d",
+          "." -> "",
+          "/." -> "\\",
+          "../a/.." -> "..",
+          "../a/b/.." -> "..\\a",
+          "../../a/../.." -> "..\\..\\..",
+          "a/../../b" -> "..\\b",
+          "/../a/b/.." -> "\\a"
+        ))
+      assertEquals(path, expected, Paths.get(path).normalize().toString)
+
+  @Test def relativizeRedundantNames(): Unit = {
+    for ((base, target, expected) <- Seq(
+          ("x:/a/./b", "x:/a/./b/c/../d", "d"),
+          ("x:/a/b", "x:/a/./b/c", "c"),
+          ("x:/a/b", "x:/a/b/c/../d", "d"),
+          ("x:/", "x:/a/../b", "b"),
+          ("a", "a/b/..", ""),
+          ("a/.", "a/b", "b"),
+          ("a/../..", "../a", "a"),
+          ("../a", "../../b", "..\\..\\b"),
+          ("a/b", "", "..\\.."),
+          ("", "./a", ".\\a"),
+          (".", "a/./b", "a\\b"),
+          ("A/./b", "a/B/../c", "..\\c")
+        ))
+      assertEquals(
+        s"$base to $target",
+        expected,
+        Paths.get(base).relativize(Paths.get(target)).toString
+      )
+    for ((base, target) <- Seq(".." -> "a", "../a" -> "b", "a/../.." -> ""))
+      assertThrows(
+        s"$base to $target",
+        classOf[IllegalArgumentException],
+        Paths.get(base).relativize(Paths.get(target))
+      )
   }
 
   @Test def pathRelativize(): Unit = {

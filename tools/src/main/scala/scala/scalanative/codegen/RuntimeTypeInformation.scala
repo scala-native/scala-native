@@ -25,24 +25,7 @@ private[codegen] class RuntimeTypeInformation(info: ScopeInfo)(implicit
       meta.analysis.infos(nir.Rt.Class.name).asInstanceOf[Class]
     )
 
-  private def typeName = {
-    if (isScalaNativeRuntimeType) info.name.id match {
-      case "scala.scalanative.runtime.PrimitiveByte"    => "byte"
-      case "scala.scalanative.runtime.PrimitiveShort"   => "short"
-      case "scala.scalanative.runtime.PrimitiveInt"     => "int"
-      case "scala.scalanative.runtime.PrimitiveLong"    => "long"
-      case "scala.scalanative.runtime.PrimitiveChar"    => "char"
-      case "scala.scalanative.runtime.PrimitiveFloat"   => "float"
-      case "scala.scalanative.runtime.PrimitiveDouble"  => "double"
-      case "scala.scalanative.runtime.PrimitiveBoolean" => "boolean"
-      case "scala.scalanative.runtime.PrimitiveUnit"    => "void"
-      case "scala.scalanative.runtime.RawSize"          => "size"
-      case "scala.scalanative.runtime.RawPtr"           => "pointer"
-      case "scala.scalanative.runtime.BoxedUnit$" => "scala.runtime.BoxedUnit"
-      case name                                   => name
-    }
-    else info.name.id
-  }
+  private def typeName = javaName(info.name)
 
   private def typeSize = {
     if (isPrimitiveType) info.name.id match {
@@ -75,6 +58,9 @@ private[codegen] class RuntimeTypeInformation(info: ScopeInfo)(implicit
         .genLayout(vtable = meta.vtable(cls).ty)
     case _ => meta.layouts.Rtti.layout
   }
+
+  def size: Int = MemoryLayout.sizeOf(struct).toInt
+
   lazy val value: nir.Val.StructValue = {
     val flags = nir.Val.Int(Flags(info))
     val typeStr = nir.Val.String(typeName)
@@ -118,11 +104,11 @@ private[codegen] class RuntimeTypeInformation(info: ScopeInfo)(implicit
   private def referenceMapOrComponentType(cls: Class): nir.Val =
     if (cls.name == nir.Rt.GenericArray.name) nir.Val.Null
     else
-      nir.Type.fromArrayClass(cls.name) match {
+      cls.arrayElement match {
         case None         => meta.layout(cls).referenceOffsetsValue
         case Some(elemTy) =>
           meta.analysis.infos
-            .get(nir.Type.typeToName(elemTy))
+            .get(nir.Type.classOfClassName(elemTy))
             .map(info => meta.rtti(info).const)
             .getOrElse(nir.Val.Null)
       }
@@ -148,7 +134,29 @@ private[codegen] class RuntimeTypeInformation(info: ScopeInfo)(implicit
   }
 }
 
-private[codegen] object RuntimeTypeInformation {
+private[scalanative] object RuntimeTypeInformation {
+
+  /** Result of `Class.getName` for the class `name`. */
+  def javaName(name: nir.Global.Top): String = {
+    if (name.id.startsWith("scala.scalanative.runtime.")) name.id match {
+      case "scala.scalanative.runtime.PrimitiveByte"    => "byte"
+      case "scala.scalanative.runtime.PrimitiveShort"   => "short"
+      case "scala.scalanative.runtime.PrimitiveInt"     => "int"
+      case "scala.scalanative.runtime.PrimitiveLong"    => "long"
+      case "scala.scalanative.runtime.PrimitiveChar"    => "char"
+      case "scala.scalanative.runtime.PrimitiveFloat"   => "float"
+      case "scala.scalanative.runtime.PrimitiveDouble"  => "double"
+      case "scala.scalanative.runtime.PrimitiveBoolean" => "boolean"
+      case "scala.scalanative.runtime.PrimitiveUnit"    => "void"
+      case "scala.scalanative.runtime.RawSize"          => "size"
+      case "scala.scalanative.runtime.RawPtr"           => "pointer"
+      case "scala.scalanative.runtime.BoxedUnit$" => "scala.runtime.BoxedUnit"
+      case _ if name == nir.Rt.BlobArray.name     => name.id
+      case _                                      =>
+        nir.Type.fromArrayClass(name).fold(name.id)(nir.Type.arrayDescriptor)
+    }
+    else name.id
+  }
 
   /** Bits of the RTTI flags word. Keep in sync with ObjectHeader.h and
    *  scala.scalanative.runtime.Class.
@@ -182,12 +190,25 @@ private[codegen] object RuntimeTypeInformation {
     // Classes, bits 16-31: StableHash.classKey, for reflective proxy lookups
     final val ClassKeyShift = 16
 
-    private val ObjectArray =
-      nir.Global.Top("scala.scalanative.runtime.ObjectArray")
     // The only class with an object tracer: it owns the stacks of a
     // suspended continuation
     private val SuspendedStacks =
       nir.Global.Top("scala.scalanative.runtime.SuspendedStacks")
+
+    final val MaxArrayDimensions = 255
+
+    private def dimensions(cls: Class): Int = {
+      def loop(elem: Option[nir.Type]): Int = elem match {
+        case Some(nir.Type.Array(elem, _)) => 1 + loop(Some(elem))
+        case _                             => 0
+      }
+      val dims = 1 + loop(cls.arrayElement)
+      if (dims > MaxArrayDimensions)
+        util.unsupported(
+          s"${cls.name.id}: arrays have at most $MaxArrayDimensions dimensions"
+        )
+      dims
+    }
 
     /** Computed from the type and its ancestors only. */
     def apply(info: ScopeInfo)(implicit meta: Metadata): Int = info match {
@@ -195,13 +216,15 @@ private[codegen] object RuntimeTypeInformation {
         IsInterface | (meta.traitKey(trt) & TraitKeyMask) << TraitKeyShift
       case cls: Class =>
         def flag(cond: Boolean, bits: Int) = if (cond) bits else 0
-        // runtime.Array is a direct subclass of Object
-        val isArray = meta.isAt(cls, 1, nir.Rt.GenericArray.name)
+        // Subclasses of runtime.Array, a direct subclass of Object. It is
+        // abstract and has no element type, so it is not an array itself.
+        val isArray = cls.name != nir.Rt.GenericArray.name &&
+          meta.isAt(cls, 1, nir.Rt.GenericArray.name)
         val arrayFlags =
           if (!isArray) 0
           else
-            IsArray | (1 << ArrayDimensionsShift) | {
-              if (cls.name == ObjectArray) ArrayScanReferences
+            IsArray | (dimensions(cls) << ArrayDimensionsShift) | {
+              if (nir.Type.isReferenceArrayClass(cls.name)) ArrayScanReferences
               else if (cls.name == nir.Rt.BlobArray.name) ArrayScanConservative
               else ArrayScanNone
             }

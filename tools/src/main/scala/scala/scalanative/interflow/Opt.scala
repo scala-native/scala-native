@@ -103,6 +103,7 @@ private[interflow] trait Opt { self: Interflow =>
           )
         ) {
           // Run a merge processor starting from the entry basic block.
+          val frame = Frame.of(origdefn)
           val blocks =
             try {
               pushBlockFresh(fresh)
@@ -125,7 +126,7 @@ private[interflow] trait Opt { self: Interflow =>
                 retTy = origRetTy,
                 parentScopeId = nir.ScopeId.TopLevel,
                 inOuterRegion = false,
-                frame = Frame.of(origdefn)
+                frame = frame
               )
             } finally {
               popBlockFresh()
@@ -133,7 +134,7 @@ private[interflow] trait Opt { self: Interflow =>
 
           // Collect instructions, materialize all returned values
           // and compute the result type.
-          val insts = blocks.flatMap { block =>
+          val insts = frame.withEntryAllocations(blocks.flatMap { block =>
             block.cf = block.cf match {
               case inst @ nir.Inst.Ret(retv) =>
                 nir.Inst.Ret(block.end.materialize(retv))(inst.pos)
@@ -143,7 +144,7 @@ private[interflow] trait Opt { self: Interflow =>
                 cf
             }
             block.toInsts()
-          }
+          })
           val debugInfo: DebugInfo = if (preserveDebugInfo) {
             val localNames = mutable.OpenHashMap.empty[nir.Local, nir.LocalName]
             MergeProcessor

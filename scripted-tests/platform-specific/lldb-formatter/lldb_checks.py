@@ -252,6 +252,10 @@ def check_collections(c):
     c.expect_children('bytes', [('[0]', '1'), ('[1]', '2'), ('[2]', '3')])
     c.expect('manyInts', 'Array(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, ... 90 more)')
     c.expect_child_count('manyInts', 100)
+    c.expect('rows', 'Array(Array(1, 2), Array(3))')
+    c.expect_children('rows/[0]', [('[0]', '1'), ('[1]', '2')])
+    c.expect_command('sn obj strs', 'class [Ljava.lang.String; extends [Ljava.lang.Object; ',
+                     '2 elements', '[0] = "a"')
     c.expect('list', 'List(1, 2, 3)')
     c.expect_children('list', [('[0]', '1'), ('[1]', '2'), ('[2]', '3')])
     c.expect('listStr', 'List("a", "b")')

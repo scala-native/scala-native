@@ -168,11 +168,11 @@ NOINLINE static ModuleRef __scalanative_startAndWaitForModuleInitialization(
     }
 }
 
-/* Load module, if required.  The fast path is inlined into the caller. While
- * the slow path not-inlined to avoid pressure on the instruction cache.
+/* Load module, if required. Generated code checks the slot first and calls this
+ * only when that fails, see Generate.scala.
  */
-INLINE ModuleRef __scalanative_loadModule(ModuleSlot slot, void *classInfo,
-                                          size_t size, ModuleCtor ctor) {
+NOINLINE ModuleRef __scalanative_loadModule(ModuleSlot slot, void *classInfo,
+                                            size_t size, ModuleCtor ctor) {
     ModuleRef module = atomic_load_explicit(slot, memory_order_acquire);
 
     if (module == NULL)

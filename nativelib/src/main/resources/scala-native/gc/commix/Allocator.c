@@ -44,7 +44,8 @@ void Allocator_Clear(Allocator *allocator) {
 
 // A batch grows with the blocks this thread took since the last collection,
 // so a thread that allocates little does not keep free blocks from others.
-static BlockMeta *Allocator_takeFreeBlock(Allocator *allocator) {
+// Sets `zeroed` when the block's memory is known to be zero
+static BlockMeta *Allocator_takeFreeBlock(Allocator *allocator, bool *zeroed) {
     if (allocator->freeBlocks == allocator->freeBlocksLimit) {
         uint32_t max = allocator->blocksTaken + 1;
         if (max > BLOCK_BATCH_MAX)
@@ -63,6 +64,7 @@ static BlockMeta *Allocator_takeFreeBlock(Allocator *allocator) {
 #ifdef GC_ASSERTIONS
     block->debugFlag = dbg_in_use;
 #endif
+    *zeroed = Heap_takeZeroedBlock(&heap, block);
     BlockMeta_SetFlag(block, block_simple);
     allocator->blocksTaken++;
     return block;
@@ -236,7 +238,8 @@ static word_t *Allocator_allocRecycled(Allocator *allocator, size_t size) {
 }
 
 bool Allocator_newOverflowBlock(Allocator *allocator) {
-    BlockMeta *largeBlock = Allocator_takeFreeBlock(allocator);
+    bool zeroed;
+    BlockMeta *largeBlock = Allocator_takeFreeBlock(allocator, &zeroed);
     if (largeBlock == NULL) {
         return false;
     }
@@ -396,7 +399,8 @@ bool Allocator_newBlock(Allocator *allocator) {
         assert(limit <= Block_GetBlockEnd(blockStart));
         Allocator_setRun(allocator, line, limit);
     } else {
-        block = Allocator_takeFreeBlock(allocator);
+        bool zeroed;
+        block = Allocator_takeFreeBlock(allocator, &zeroed);
         GC_LOG_DEBUG("Allocator_newBlock %p %" PRIu32 " for %p", block,
                      BlockMeta_GetBlockIndex(blockMetaStart, block), allocator);
         if (block == NULL) {
@@ -405,7 +409,12 @@ bool Allocator_newBlock(Allocator *allocator) {
         blockStart = BlockMeta_GetBlockStart(blockMetaStart,
                                              allocator->heapStart, block);
 
-        Allocator_setRun(allocator, blockStart, Block_GetBlockEnd(blockStart));
+        if (zeroed)
+            Allocator_setZeroedRun(allocator, blockStart,
+                                   Block_GetBlockEnd(blockStart));
+        else
+            Allocator_setRun(allocator, blockStart,
+                             Block_GetBlockEnd(blockStart));
         BlockMeta_SetFirstFreeLine(block, LAST_HOLE);
     }
 
@@ -420,15 +429,10 @@ word_t *Allocator_lazySweep(Allocator *allocator, Heap *heap, uint32_t size) {
     word_t *object = NULL;
     Stats_DefineOrNothing(stats, heap->stats);
     Stats_RecordTime(stats, start_ns);
-    // mark as active
-    heap->lazySweep.lastActivity = BlockRange_Pack(1, heap->sweep.cursor);
     while (object == NULL && heap->sweep.cursor < heap->sweep.limit) {
-        Sweeper_Sweep(heap->stats, &heap->lazySweep.cursorDone,
-                      LAZY_SWEEP_MIN_BATCH, currentMutatorThread);
+        Sweeper_LazySweep(heap);
         object = Allocator_tryAlloc(allocator, size);
     }
-    // mark as inactive
-    heap->lazySweep.lastActivity = BlockRange_Pack(0, heap->sweep.cursor);
     while (object == NULL && !Sweeper_IsSweepDone(heap)) {
         object = Allocator_tryAlloc(allocator, size);
         if (object == NULL) {
@@ -545,10 +549,14 @@ INLINE word_t *Allocator_Alloc(Heap *heap, uint32_t size) {
     Allocator *allocator =
         &SN_THREAD_LOCAL_DIRECT(currentMutatorThread)->allocator;
     word_t *start = allocator->cursor;
+    // No run yet: test before offsetting, adding to NULL is undefined
+    if (start == NULL) {
+        return Allocator_allocSlow(allocator, heap, size);
+    }
     word_t *end = (word_t *)((uint8_t *)start + size);
 
     // Checks if the end of the block overlaps with the limit
-    if (start == NULL || end > allocator->limit) {
+    if (end > allocator->limit) {
         return Allocator_allocSlow(allocator, heap, size);
     }
 

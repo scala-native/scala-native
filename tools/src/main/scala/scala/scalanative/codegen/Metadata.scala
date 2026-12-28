@@ -21,6 +21,10 @@ private[scalanative] class Metadata(
   final val keepFramePointers: Boolean =
     buildConfig.keepsFramePointers
 
+  /** See `build.TargetFunctionAttributes` */
+  final val targetFunctionAttributes: Seq[(String, String)] =
+    build.TargetFunctionAttributes(buildConfig, analysis)
+
   /** Whole-program facts that code generation reads besides the definitions
    *  emitted to a file. Files generated with other facts are not reused, see
    *  IncrementalCodeGenContext.
@@ -28,6 +32,7 @@ private[scalanative] class Metadata(
   def emissionFacts: Seq[Any] =
     Seq(
       keepFramePointers,
+      targetFunctionAttributes,
       usesCompactClassRefs,
       usesCompactHeaders,
       listsStringLiterals
@@ -63,7 +68,9 @@ private[scalanative] class Metadata(
   private val lineages = mutable.Map.empty[Class, Vector[Class]]
   val classes: Seq[Class] = initClasses()
   val traits: Seq[Trait] = analysis.infos.valuesIterator
-    .collect { case info: Trait => info }
+    .collect {
+      case info: Trait if isEmitted(info) => info
+    }
     .toIndexedSeq
     .sortBy(_.name.mangle)
   private val traitKeys: Map[Trait, Int] =
@@ -102,7 +109,7 @@ private[scalanative] class Metadata(
   private val shiftedTraits: Set[Trait] =
     classes.iterator
       .filter(itable(_).shift != 0)
-      .flatMap(interfaces(_))
+      .flatMap(itableTraits(_))
       .toSet
 
   lazy val linkedEnums: Seq[(nir.Global.Top, nir.Global.Member)] =
@@ -207,12 +214,33 @@ private[scalanative] class Metadata(
   /** Key of a trait in itables, see StableHash.traitKey */
   def traitKey(trt: Trait): Int = traitKeys(trt)
 
-  /** Traits implemented by the class or trait, ordered by name */
+  /** Traits implemented by the class or trait, ordered by name, as seen by
+   *  reflection: without array markers.
+   */
   def interfaces(info: ScopeInfo): Seq[Trait] =
+    implementedTraits(info)(!isArrayMarker(_))
+
+  /** Traits in the itable of the class: its interfaces and the array markers
+   *  used by type tests.
+   */
+  def itableTraits(cls: Class): Seq[Trait] =
+    implementedTraits(cls)(traitKeys.contains)
+
+  private def implementedTraits(
+      info: ScopeInfo
+  )(isIncluded: Trait => Boolean): Seq[Trait] =
     info.linearized
-      .collect { case trt: Trait if trt != info => trt }
+      .collect { case trt: Trait if trt != info && isIncluded(trt) => trt }
       .distinct
       .sortBy(_.name.mangle)
+
+  private def isArrayMarker(trt: Trait): Boolean =
+    nir.Type.isArrayMarker(trt.name)
+
+  // A type test against T[] makes the class of T[] reachable
+  private def isEmitted(trt: Trait): Boolean =
+    !isArrayMarker(trt) ||
+      analysis.infos.contains(nir.Type.arrayClassOfMarker(trt.name))
 
   // Classes in pre-order of the class hierarchy, primitive types first
   private def initClasses(): Seq[Class] = {

@@ -73,16 +73,20 @@ private[interflow] trait Inline { self: Interflow =>
             !isSmall && !state.inTryRegion
           case _ => false
         }
+        // A throw of an exception that the callee does not allocate, such
+        // as a preallocated signal, becomes a jump to the handler of the call
+        def throwsToHandler = state.inTryRegion && throwsPreallocated(defn)
         val shall = mode match {
           case build.Mode.Debug =>
             alwaysInline || isCtor
           case build.Mode.ReleaseFast =>
             alwaysInline || hintInline || isSmall || isCtor ||
-              hasVirtualLambdaArgs
+              hasVirtualLambdaArgs || throwsToHandler
           case build.Mode.ReleaseSize =>
             alwaysInline || isSmall || isCtor
           case build.Mode.ReleaseFull =>
-            alwaysInline || hintInline || isSmall || isCtor || hasVirtualArgs
+            alwaysInline || hintInline || isSmall || isCtor ||
+              hasVirtualArgs || throwsToHandler
         }
         lazy val shallNot = {
           def hardLimits =
@@ -129,6 +133,22 @@ private[interflow] trait Inline { self: Interflow =>
 
         shall && !shallNot
       }
+  }
+
+  /** Whether a method throws, out of it, an exception read from a field or a
+   *  module rather than allocated: an exception used for control flow, which is
+   *  cheap to pass to a handler. A rethrow of a caught exception does not
+   *  count.
+   */
+  private def throwsPreallocated(defn: nir.Defn.Define): Boolean = {
+    val thrown = defn.insts.collect {
+      case nir.Inst.Throw(nir.Val.Local(id, _), nir.Next.None) => id
+    }
+    thrown.nonEmpty && defn.insts.exists {
+      case nir.Inst.Let(id, _: nir.Op.Fieldload | _: nir.Op.Module, _) =>
+        thrown.contains(id)
+      case _ => false
+    }
   }
 
   private def lambdaClasses(args: Seq[nir.Val])(implicit
@@ -198,16 +218,52 @@ private[interflow] trait Inline { self: Interflow =>
     }
   }
 
-  def `inline`(name: nir.Global.Member, args: Seq[nir.Val])(implicit
+  /** The code of a constructor of a throwable, positioned at its call: stack
+   *  traces are captured in there, but start at the caller.
+   */
+  private def positionedAt(
+      callPosition: nir.SourcePosition,
+      defn: nir.Defn.Define
+  ): nir.Defn.Define = {
+    implicit val pos: nir.SourcePosition = callPosition
+    defn.copy(
+      insts = defn.insts.map {
+        case inst: nir.Inst.Let         => inst.copy()(pos, inst.scopeId)
+        case inst: nir.Inst.Label       => inst.copy()
+        case inst: nir.Inst.Ret         => inst.copy()
+        case inst: nir.Inst.Jump        => inst.copy()
+        case inst: nir.Inst.If          => inst.copy()
+        case inst: nir.Inst.Switch      => inst.copy()
+        case inst: nir.Inst.Throw       => inst.copy()
+        case inst: nir.Inst.Unreachable => inst.copy()
+        case inst                       => inst
+      },
+      debugInfo = defn.debugInfo.copy(
+        lexicalScopes =
+          defn.debugInfo.lexicalScopes.map(_.copy(srcPosition = pos))
+      )
+    )
+  }
+
+  def `inline`(
+      name: nir.Global.Member,
+      args: Seq[nir.Val],
+      callPosition: nir.SourcePosition
+  )(implicit
       state: State,
       analysis: ReachabilityAnalysis.Result,
       parentScopeId: nir.ScopeId
   ): nir.Val =
     in(s"inlining ${name.show}") {
-      val defn = mode match {
+      val original = mode match {
         case build.Mode.Debug      => getOriginal(name)
         case _: build.Mode.Release => getDone(name)
       }
+      def isThrowable = Sub.is(nir.Type.Ref(name.owner), nir.Rt.Throwable)
+      val defn =
+        if (preserveDebugInfo && name.sig.isCtor && isThrowable)
+          positionedAt(callPosition, original)
+        else original
       val nir.Type.Function(_, origRetTy) = defn.ty
 
       implicit val srcPosition: nir.SourcePosition = defn.pos
@@ -216,19 +272,20 @@ private[interflow] trait Inline { self: Interflow =>
       val inTryRegion = state.inTryRegion
       val adaptedArgs = adapt(args, defn.ty)
       val frame = mergeProcessor.frame
-      frame.inlined(defn)
-      val blocks = inliningBacktrace.tracked(name, lambdaClasses(args)) {
-        process(
-          insts = defn.insts.toArray,
-          debugInfo = defn.debugInfo,
-          args = adaptedArgs,
-          state = state,
-          doInline = true,
-          retTy = origRetTy,
-          parentScopeId = parentScopeId,
-          inOuterRegion = inTryRegion,
-          frame = frame
-        )
+      val blocks = frame.inlining(defn) {
+        inliningBacktrace.tracked(name, lambdaClasses(args)) {
+          process(
+            insts = defn.insts.toArray,
+            debugInfo = defn.debugInfo,
+            args = adaptedArgs,
+            state = state,
+            doInline = true,
+            retTy = origRetTy,
+            parentScopeId = parentScopeId,
+            inOuterRegion = inTryRegion,
+            frame = frame
+          )
+        }
       }
 
       val emit = new nir.InstructionBuilder()(state.fresh)
@@ -247,12 +304,35 @@ private[interflow] trait Inline { self: Interflow =>
 
       def emitBlock(block: MergeBlock): Unit = block.cf match {
         case nir.Inst.Throw(value, nir.Next.None)
-            if inTryRegion && isNonNull(value)(block.end) =>
+            if inTryRegion && (isNonNull(value)(block.end) ||
+            value.ty.isInstanceOf[nir.Type.RefKind] &&
+            value.ty != nir.Type.Null) =>
           // The exception goes to its handler without unwinding, and without
-          // being allocated if the handler does not let it escape
-          val site = block.end.newThrownSite(value)
-          emit ++= body(block).init
-          emit.jump(nir.Next.Label(site.trampoline, Seq.empty))
+          // being allocated if the handler does not let it escape. Throwing
+          // null throws a NullPointerException instead, which unwinds as usual
+          val end = block.end
+          if (isNonNull(value)(end)) {
+            val site = end.newThrownSite(value)
+            emit ++= body(block).init
+            emit.jump(nir.Next.Label(site.trampoline, Seq.empty))
+          } else {
+            val excv = end.materialize(value)
+            val isNull = end.emit(
+              nir.Op.Comp(nir.Comp.Ieq, nir.Rt.Object, excv, nir.Val.Null),
+              mayThrow = false
+            )
+            val npe = end.newUnwindSite()
+            val site = end.newThrownSite(excv)
+            val throwsNull = state.fresh()
+            emit ++= body(block).init
+            emit.branch(
+              isNull,
+              nir.Next(throwsNull),
+              nir.Next.Label(site.trampoline, Seq.empty)
+            )
+            emit.label(throwsNull, Seq.empty)
+            emit.raise(excv, npe.unwind)
+          }
         case nir.Inst.Throw(value, nir.Next.None) =>
           val excv = block.end.materialize(value)
           val unwind =
@@ -315,18 +395,18 @@ private[interflow] trait Inline { self: Interflow =>
           .foreach(names => endState.virtualNames.addMissing(names))
 
         // Adapt result of inlined call
-        // Replace the calle scopeId with the scopeId of caller function, to represent that result of this call is available in parent
+        // Replace the callee position and scopeId with these of the call, to represent that result of this call is available in parent
         res match {
           case nir.Val.Local(id, _) =>
-            emit.updateLetInst(id)(i => i.copy()(i.pos, parentScopeId))
+            emit.updateLetInst(id)(_.copy()(callPosition, parentScopeId))
           case nir.Val.Virtual(addr) =>
             endState.heap(addr) = endState.deref(addr) match {
               case inst: EscapedInstance =>
-                inst.copy()(inst.srcPosition, parentScopeId)
+                inst.copy()(callPosition, parentScopeId)
               case inst: DelayedInstance =>
-                inst.copy()(inst.srcPosition, parentScopeId)
+                inst.copy()(callPosition, parentScopeId)
               case inst: VirtualInstance =>
-                inst.copy()(inst.srcPosition, parentScopeId)
+                inst.copy()(callPosition, parentScopeId)
             }
           case _ => ()
         }

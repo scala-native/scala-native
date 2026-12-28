@@ -73,10 +73,14 @@ static INLINE word_t *Allocator_AllocInline(Allocator *allocator, Heap *heap,
     assert(size < MIN_BLOCK_SIZE);
 
     word_t *start = allocator->cursor;
+    // No run yet: test before offsetting, adding to NULL is undefined
+    if (UNLIKELY(start == NULL)) {
+        return Allocator_allocSlow(allocator, heap, size);
+    }
     word_t *end = (word_t *)((uint8_t *)start + size);
 
     // Checks if the end of the block overlaps with the limit
-    if (UNLIKELY(start == NULL || end > allocator->limit)) {
+    if (UNLIKELY(end > allocator->limit)) {
         return Allocator_allocSlow(allocator, heap, size);
     }
 

@@ -121,6 +121,31 @@ class SocketTest {
     }
   }
 
+  // Scala Native Issue #5826, part 1
+  @Test def receiveBufferSize_verify(): Unit = {
+    val s = new Socket()
+
+    try {
+      val prevValue = s.getReceiveBufferSize()
+      assertTrue(prevValue > 0)
+
+      // Differs from the default, to catch a get returning stale data
+      val newValue = Math.max(3072, prevValue / 2)
+
+      s.setReceiveBufferSize(newValue)
+
+      val verifyValue = s.getReceiveBufferSize()
+
+      assertEquals(
+        "receiveBufferSize",
+        newValue,
+        verifyValue
+      )
+    } finally {
+      s.close()
+    }
+  }
+
   @Test def sendBufferSize(): Unit = {
     // This test basically checks that getSendBufferSize &
     // setSendBufferSize do not unexpectedly throw and that the former
@@ -133,6 +158,52 @@ class SocketTest {
       val prevValue = s.getSendBufferSize
       assertTrue(prevValue > 0)
       s.setSendBufferSize(prevValue + 100)
+    } finally {
+      s.close()
+    }
+  }
+
+  // Scala Native Issue #5826, part 2
+  @Test def sendBufferSize_verify(): Unit = {
+    val s = new Socket()
+
+    try {
+      val prevValue = s.getSendBufferSize()
+      assertTrue(prevValue > 0)
+
+      val newValue = Math.max(3072, prevValue / 2)
+
+      s.setSendBufferSize(newValue)
+
+      val verifyValue = s.getSendBufferSize()
+
+      assertEquals(
+        "sendBufferSize",
+        newValue,
+        verifyValue
+      )
+    } finally {
+      s.close()
+    }
+  }
+
+  @Test def bufferSizeNotPositive(): Unit = {
+    val s = new Socket()
+    try {
+      val receiveSize = s.getReceiveBufferSize()
+      val sendSize = s.getSendBufferSize()
+      Seq(0, -1).foreach { size =>
+        assertThrows(
+          classOf[IllegalArgumentException],
+          s.setReceiveBufferSize(size)
+        )
+        assertThrows(
+          classOf[IllegalArgumentException],
+          s.setSendBufferSize(size)
+        )
+      }
+      assertEquals(receiveSize, s.getReceiveBufferSize())
+      assertEquals(sendSize, s.getSendBufferSize())
     } finally {
       s.close()
     }

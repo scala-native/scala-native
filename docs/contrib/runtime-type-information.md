@@ -7,7 +7,8 @@ Each object starts with a pointer to the RTTI of its class.
 
 The contents of an RTTI structure depend only on the type and its ancestors,
 never on other classes of the program. Adding a class or a trait does not
-change the RTTI of unrelated types, nor the code that tests against them.
+change the RTTI of unrelated types, nor the code that tests against them. The
+one exception are the itables of array classes, see [Array classes](#array-classes).
 
 ## Layout
 
@@ -75,14 +76,80 @@ of the reference map; the collectors mark soft referents themselves.
 
 Arrays have no fields to scan, the GC uses the element scan kind from the flags
 instead. In array RTTI the same slot holds the RTTI of the element type, read
-by `Class.getComponentType`. Reference arrays are all `ObjectArray` today, with
-`java.lang.Object` as element type; one RTTI per array type would only change
-this slot and the dimensions in the flags.
+by `Class.getComponentType`.
+
+## Array classes
+
+Every array type has its own class, named as on the JVM: `[I`,
+`[Ljava.lang.Object;`, `[[Ljava.lang.String;`.
+
+- Arrays of primitives use `IntArray` and the like.
+- Arrays of `Object` use `ObjectArray`.
+- Every other array type the program uses gets a class from the linker: in the
+  type of a value, an allocation, a `classOf` or a type test. The class has no
+  members of its own and inherits `ObjectArray`'s methods, so arrays of
+  references share code. Its RTTI holds the component class and the number of
+  dimensions.
+
+### Hierarchy
+
+Array classes mirror covariance:
+
+- The class of `X[]` extends the class of `P[]`, where `P` is the superclass
+  of `X`. When `P` is `Object` it extends `ObjectArray`. For example,
+  `[[Ljava.lang.String;` extends `[[Ljava.lang.Object;`, which extends
+  `ObjectArray`. Superclasses missing from the program get a class too.
+- For each trait `T` of `X`, the class of `X[]` implements a marker trait
+  `#[LT;` that stands for `T[]`. Markers extend the markers of the
+  super-traits, and `#[[LT;` stands for `T[][]`. Array components have the
+  traits `Cloneable` and `Serializable`.
+- Markers are invisible to reflection: they are not in the interfaces of RTTI
+  or in the class list. Itables keep a marker only when the class of `T[]` is
+  in the program, which every type test against `T[]` ensures.
+
+### Classes created at runtime
+
+`runtime.ArrayClasses` finds the class of arrays of a component for
+reflection: `java.lang.reflect.Array.newInstance`, `Class.arrayType` and
+`Class.forName`. It looks first among the classes defined by the linker, listed
+with their RTTI size in the `sn_arrayclasses` section.
+
+An array type the linker never saw gets a class on first use:
+
+- It is a copy of `ObjectArray`'s RTTI with its own name, component and
+  dimensions. It shares `ObjectArray`'s lineage and itables, so type tests
+  against `ObjectArray` and virtual calls work as for any array of references.
+  Reflective calls on arrays of references always use `ObjectArray`'s proxies.
+- It lives in a fixed space in static storage, within reach of compact class
+  references, and is never freed. Its name is a GC root.
+- The space holds 8 bytes per class of the program, from 4 KiB to 64 KiB, about
+  200 bytes per array class. When it is full, `OutOfRuntimeClassSpaceError`
+  lists the array types created at runtime. Naming such a type in code, for
+  example with `classOf[Array[T]]` or an allocation, makes the linker define
+  its class instead.
+
+### Type tests and casts
+
+- Against an array type whose element has no subtypes (`String[]`,
+  `int[][]`), a type test compares the class.
+- Against other arrays of references it is a class test: a lineage test
+  against the class of `C[]` for a class `C`, or an itable test for the marker
+  of `T[]` for a trait `T`.
+- When that fails on a class created at runtime, `Class.isAssignableFrom`
+  compares the components. Such classes are recognized by their lineage,
+  which stops at `ObjectArray`. Casts, which rarely fail, call it on any
+  failure instead, to keep the inline code short.
+- Poly-inlined calls reach `ObjectArray` last, without a test: it stands for all
+  arrays of references, including those with classes created at runtime.
+- With `SemanticsConfig.strictArrayCasts` disabled, casts to arrays of
+  references accept any array of references, as in earlier releases. Casts to
+  arrays of primitives, type tests and reflection are exact either way.
 
 ## Class list
 
-Every class and trait also has `<Name>$G9classlist`, a pointer to its RTTI in
-the `sn_classlist` section. `Class.forName` iterates that section.
+Every linked class and trait, except array markers, also has `<Name>$G9classlist`, a pointer to its
+RTTI in the `sn_classlist` section. `Class.forName` iterates that section. It resolves names of arrays
+with `ArrayClasses` instead, which also covers array classes created at runtime.
 
 ## Class instance tests
 

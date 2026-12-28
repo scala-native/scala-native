@@ -8,7 +8,9 @@ import scala.annotation.nowarn
 
 import scala.scalanative.annotation.alwaysinline
 import scala.scalanative.concurrent.NativeExecutionContext
-import scala.scalanative.meta.LinktimeInfo.{isMultithreadingEnabled, isWindows}
+import scala.scalanative.meta.LinktimeInfo.{
+  isLinux, isMultithreadingEnabled, isWindows
+}
 import scala.scalanative.runtime.GC.{ThreadRoutineArg, ThreadStartRoutine}
 import scala.scalanative.runtime.Intrinsics._
 import scala.scalanative.runtime.ffi.stdatomic.atomic_thread_fence
@@ -23,6 +25,16 @@ trait NativeThread {
   def stackSize: Int
   def companion: NativeThread.Companion
   protected def isExternalThread: Boolean = false
+
+  /** The OS thread belongs to the host, which can end it at any time. */
+  protected final def isHostThread: scala.Boolean =
+    isExternalThread || (isLibrary && isMainThread)
+
+  /** Overridden with the final `Thread.threadId()`, which nativelib cannot use:
+   *  it also compiles with JDKs older than 19. `getId` can be overridden.
+   */
+  @nowarn // Thread.getId is deprecated since JDK 19
+  protected def threadId: scala.Long = thread.getId()
 
   /** The identifier the operating system gives to the thread that runs this
    *  one, 0 until it starts. Debuggers list threads by it, which is how
@@ -135,6 +147,40 @@ trait NativeThread {
   def interrupt(): Unit
   def setPriority(priority: CInt): Unit
 
+  /** Names the OS thread, best effort. Unless called by this thread, the caller
+   *  holds the monitor of `thread`, which keeps the OS thread from exiting.
+   */
+  final def setName(name: String): Unit = {
+    val isCurrent = NativeThread.currentNativeThread eq this
+    // The main thread has no handle on Windows, and names the process on Linux
+    def canBeNamed =
+      if (isLinux) !isMainThread
+      else isCurrent || !isMainThread
+    // External threads belong to the host
+    if (!isExternalThread && (state ne State.Terminated) && canBeNamed)
+      trySetOSThreadName(name, isCurrent)
+  }
+
+  /** Called by this thread when it starts. Must not run user code, e.g.
+   *  `Thread.getId`, nor take the monitor of `thread`: the caller of
+   *  `Thread.start` can hold it and wait for this thread.
+   */
+  private[runtime] final def setInitialName(): Unit = {
+    var name: String = null
+    // Repeated if Thread.setName, which sets the field first, ran meanwhile
+    while (name ne thread.getName()) {
+      name = thread.getName()
+      trySetOSThreadName(name, isCurrent = true)
+    }
+  }
+
+  @nowarn("msg=Catching Throwable")
+  private def trySetOSThreadName(name: String, isCurrent: Boolean): Unit =
+    try setOSThreadName(name, isCurrent)
+    catch { case _: jl.Throwable => () }
+
+  protected def setOSThreadName(name: String, isCurrent: Boolean): Unit = ()
+
   @alwaysinline
   final def park(): Unit =
     if (isMultithreadingEnabled) park(0, isAbsolute = false)
@@ -160,8 +206,7 @@ trait NativeThread {
     }
 
   @alwaysinline
-  @nowarn // Thread.getId is deprecated since JDK 19
-  protected final def isMainThread = thread.getId() == MainThreadId
+  protected final def isMainThread = threadId == MainThreadId
 
   protected def onTermination(): Unit = if (isMultithreadingEnabled) {
     state = NativeThread.State.Terminated
@@ -234,6 +279,10 @@ object NativeThread {
   }
 
   private def MainThreadId = 0L
+
+  // Set before any other thread starts
+  private[runtime] var isLibrary: scala.Boolean = false
+
   private final val MaxDurationMillis = Long.MaxValue / 1000000L
 
   def calculateStackSize(
@@ -326,10 +375,10 @@ object NativeThread {
     private val _aliveThreads = new ConcurrentHashMap[Long, NativeThread]
 
     private[NativeThread] def add(thread: NativeThread): Unit =
-      _aliveThreads.put(thread.thread.getId(): @nowarn, thread)
+      _aliveThreads.put(thread.threadId, thread)
 
     private[NativeThread] def remove(thread: NativeThread): Unit = {
-      _aliveThreads.remove(thread.thread.getId(): @nowarn)
+      _aliveThreads.remove(thread.threadId)
     }
 
     /** Returns `Some` when a thread with the given id is present in the
@@ -391,6 +440,7 @@ object NativeThread {
       // Ensure Java Thread already assigned the Native Thread instance
       // Otherwise park/unpark events might be lost
       while (thread.getState() == Thread.State.NEW) onSpinWait()
+      nativeThread.setInitialName()
       thread.run()
     } catch {
       case ex: jl.Throwable =>

@@ -5,6 +5,7 @@ import java.{lang => jl}
 
 import scala.annotation.nowarn
 
+import scala.scalanative.meta.LinktimeInfo
 import scala.scalanative.meta.LinktimeInfo.isMultithreadingEnabled
 import scalanative.annotation.alwaysinline
 import scalanative.runtime.Intrinsics._
@@ -56,6 +57,7 @@ package object runtime {
     // A library must not replace the host's alternate signal stack or guards.
     OutOfMemory.preallocateFallback()
     Thread.currentThread()
+    NativeThread.isLibrary = true
     NativeThread.TLS.currentThreadInfo().isInitialized = true
   }
 
@@ -66,6 +68,7 @@ package object runtime {
       argc: Int,
       rawargv: RawPtr
   ): scala.Array[String] = {
+    if (LinktimeInfo.isNetBSD) unwind.end_main_stack(rawargv)
     NativeThread.TLS.setupCurrentThreadInfo(
       stackBottom = Intrinsics.stackalloc[Byte](),
       isMainThread = true,

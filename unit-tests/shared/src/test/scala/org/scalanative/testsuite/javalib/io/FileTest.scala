@@ -84,6 +84,26 @@ class FileTest {
     userDir
   }
 
+  @Test def getAbsolutePathForRelativePath(): Unit = {
+    val sep = File.separator
+    val cwd = System.getProperty("user.dir").stripSuffix(sep)
+    val expected = Seq(cwd, "foo", "bar").mkString(sep)
+    val files = Seq(
+      new File(s"foo${sep}bar"),
+      new File("foo", "bar"),
+      new File(new File("foo"), "bar"),
+      new File(s"foo${sep}bar${sep}baz").getParentFile()
+    )
+    for (file <- files) {
+      assertFalse(file.isAbsolute())
+      assertEquals(s"foo${sep}bar", file.getPath())
+      assertEquals(expected, file.getAbsolutePath())
+      assertEquals(expected, file.getAbsolutePath())
+      assertEquals(expected, file.getAbsoluteFile().getPath())
+      assertEquals(files.head, file)
+    }
+  }
+
   @Test def createNewFileReturnsFalseIfPathExists(): Unit = {
     val file = File.createTempFile("test", ".tmp")
     try {
@@ -94,6 +114,28 @@ class FileTest {
       assertEquals("length", 3L, file.length())
       assertFalse("directory", file.getParentFile().createNewFile())
     } finally file.delete()
+  }
+
+  // Since JDK 25 the empty path is the current directory
+  @Test def attributesOfEmptyPath(): Unit = {
+    val file = new File("")
+    val cwd = new File(".")
+    val isCwd = file.canRead()
+    assertEquals("length", if (isCwd) cwd.length() else 0L, file.length())
+    val lastModified = if (isCwd) cwd.lastModified() else 0L
+    assertEquals("lastModified", lastModified, file.lastModified())
+    assertEquals("setLastModified", isCwd, file.setLastModified(lastModified))
+  }
+
+  @Test def listReturnsNullUnlessDirectory(): Unit = {
+    val file = File.createTempFile("test", ".tmp")
+    try assertNull(file.list())
+    finally file.delete()
+    assertNull(file.list())
+    assertNull(file.listFiles())
+    assertTrue(file.mkdir())
+    try assertEquals(0, file.list().length)
+    finally file.delete()
   }
 
   @Test def rootRelativePathResolvesAgainstCurrentDrive(): Unit = {

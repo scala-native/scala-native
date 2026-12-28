@@ -3,7 +3,6 @@ package java.net
 import java.io.{FileDescriptor, IOException}
 
 import scala.scalanative.javalib.io.ObjectHandle
-import scala.scalanative.posix.errno._
 import scala.scalanative.posix.sys.{socket => unixSocket}
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
@@ -41,8 +40,9 @@ private[net] class WindowsPlainDatagramSocketImpl
           broadcastPrt.asInstanceOf[Ptr[Byte]],
           sizeof[CInt].toUInt
         ) < 0) {
+      val err = WSAGetLastError()
       closeSocket(socket)
-      throw new IOException(s"Could not set SO_BROADCAST on socket: $errno")
+      throw new IOException(s"Could not set SO_BROADCAST on socket: $err")
     }
 
     // Do not fail later receives with WSAECONNRESET after ICMP port unreachable

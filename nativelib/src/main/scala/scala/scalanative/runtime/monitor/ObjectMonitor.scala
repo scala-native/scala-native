@@ -4,7 +4,7 @@ import java.lang.Thread
 import java.lang.ref.WeakReference
 import java.util.concurrent.locks.LockSupport
 
-import scala.annotation.{nowarn, switch, tailrec}
+import scala.annotation.{switch, tailrec}
 
 import scala.scalanative.annotation.alwaysinline
 import scala.scalanative.meta.LinktimeInfo
@@ -510,10 +510,12 @@ private[monitor] class ObjectMonitor(obj: Object)
 
     // Read while this thread owns the monitor. Later, notify may set
     // WaitingOnMonitorEnter on this thread while it is parked.
-    val stateBeforeWait = NativeThread.currentNativeThread.state
+    val currentNativeThread = NativeThread.currentNativeThread
+    val stateBeforeWait = currentNativeThread.state
     // A monitor kept inflated stays so while it is waited on
     if (contendedAt != 0L) keepInflated()
     val node = new WaiterNode(currentThread, WaiterNode.Waiting)
+    node.nativeThread = currentNativeThread
     atomic_thread_fence(memory_order_seq_cst)
 
     acquireWaitList()
@@ -641,7 +643,7 @@ private[monitor] class ObjectMonitor(obj: Object)
       case node =>
         node.isNotified = true
         node.state = WaiterNode.InEnterQueue
-        markBlockedOnMonitorEnter(node.thread)
+        markBlockedOnMonitorEnter(node)
         val isVT = node.thread.isInstanceOf[VirtualThread]
         var forceTimedRecheck = false
         if (isVT) {
@@ -732,14 +734,12 @@ private[monitor] class ObjectMonitor(obj: Object)
     LockSupport.unpark(threadToUnpark)
   }
 
-  @alwaysinline private def markBlockedOnMonitorEnter(thread: Thread): Unit =
-    thread match {
+  @alwaysinline private def markBlockedOnMonitorEnter(node: WaiterNode): Unit =
+    node.thread match {
       case vt: VirtualThread =>
         vt.markBlockedOnMonitorEnter()
       case _ =>
-        NativeThread.Registry.getById(thread.getId(): @nowarn).foreach {
-          _.state = NativeThread.State.WaitingOnMonitorEnter
-        }
+        node.nativeThread.state = NativeThread.State.WaitingOnMonitorEnter
     }
 
   @alwaysinline private def casOwnerThread(
@@ -931,6 +931,9 @@ private object ObjectMonitor {
       @volatile var next: WaiterNode = null,
       @volatile var prev: WaiterNode = null
   ) {
+
+    /** Of a thread in `Object.wait`, null in other nodes. */
+    var nativeThread: NativeThread = null
 
     /** Set by VT blockForMonitorWait so notify can schedule the VT without
      *  parking the carrier.
