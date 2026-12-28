@@ -34,65 +34,94 @@ private[junit] final class JUnitTask(
       bootstrapper: Bootstrapper,
       reporter: Reporter
   ): Unit = {
-    reporter.reportRunStarted()
+    val classMetadata = bootstrapper.testClassMetadata()
+    val allTests = bootstrapper.tests().toList
+    val fqcn = taskDef().fullyQualifiedName()
+    val selectors = taskDef().selectors()
 
-    var failed = 0
-    var ignored = 0
-    var total = 0
-
-    @tailrec
-    def runTests(
-        tests: List[TestMetadata],
-        testClass: TestClassMetadata
-    ): Try[Unit] = {
-      val (nextIgnored, other) = tests.span(_.ignored)
-
-      if (testClass.ignored) {
-        reporter.reportIgnored(None)
-        ignored += 1
-        Success(())
-      } else {
-        nextIgnored.foreach(t => reporter.reportIgnored(Some(t.name)))
-        ignored += nextIgnored.size
-
-        other match {
-          case t :: ts =>
-            total += 1
-
-            val fc = executeTestMethod(bootstrapper, t, reporter)
-            failed += fc
-            runTests(ts, testClass)
-
-          case Nil =>
-            Success(())
+    val selectedTests =
+      if (classMetadata.ignored) allTests
+      else {
+        val globMatched =
+          allTests.filter(t => runSettings.matchesGlob(fqcn, t.name))
+        if (!runSettings.hasMethodFilter(selectors)) globMatched
+        else {
+          val (matched, rejected) = globMatched.partition { t =>
+            runSettings.matchesMethodFilter(fqcn, t.name, selectors)
+          }
+          rejected.foreach(t => reporter.reportIgnored(Some(t.name)))
+          matched
         }
       }
-    }
 
-    val result = runTestLifecycle {
-      Success(())
-    } { _ => catchAll(bootstrapper.beforeClass()) } { _ =>
-      runTests(bootstrapper.tests().toList, bootstrapper.testClassMetadata())
-    } { _ => catchAll(bootstrapper.afterClass()) }
+    reporter.reportRunStarted()
 
-    val (errors, timeInSeconds) = result
+    if (!classMetadata.ignored && selectedTests.isEmpty && allTests.nonEmpty) {
+      reporter.reportRunFinished(
+        failed = 0,
+        ignored = 0,
+        total = 0,
+        timeInSeconds = 0.0
+      )
+    } else {
+      var failed = 0
+      var ignored = 0
+      var total = 0
 
-    errors match {
-      case e :: Nil if isAssumptionViolation(e) =>
-        reporter.reportAssumptionViolation(None, timeInSeconds, e)
+      @tailrec
+      def runTests(
+          tests: List[TestMetadata],
+          testClass: TestClassMetadata
+      ): Try[Unit] = {
+        val (nextIgnored, other) = tests.span(_.ignored)
 
-      case es =>
-        val errorsWithSkipped = es.map {
-          case error: org.junit.internal.AssumptionViolatedException =>
-            new TestCouldNotBeSkippedException(error)
-          case error =>
-            error
+        if (testClass.ignored) {
+          reporter.reportIgnored(None)
+          ignored += 1
+          Success(())
+        } else {
+          nextIgnored.foreach(t => reporter.reportIgnored(Some(t.name)))
+          ignored += nextIgnored.size
+
+          other match {
+            case t :: ts =>
+              total += 1
+
+              val fc = executeTestMethod(bootstrapper, t, reporter)
+              failed += fc
+              runTests(ts, testClass)
+
+            case Nil =>
+              Success(())
+          }
         }
-        failed += es.size
-        reporter.reportErrors("Test ", None, timeInSeconds, errorsWithSkipped)
-    }
+      }
 
-    reporter.reportRunFinished(failed, ignored, total, timeInSeconds)
+      val result = runTestLifecycle {
+        Success(())
+      } { _ => catchAll(bootstrapper.beforeClass()) } { _ =>
+        runTests(selectedTests, classMetadata)
+      } { _ => catchAll(bootstrapper.afterClass()) }
+
+      val (errors, timeInSeconds) = result
+
+      errors match {
+        case e :: Nil if isAssumptionViolation(e) =>
+          reporter.reportAssumptionViolation(None, timeInSeconds, e)
+
+        case es =>
+          val errorsWithSkipped = es.map {
+            case error: org.junit.internal.AssumptionViolatedException =>
+              new TestCouldNotBeSkippedException(error)
+            case error =>
+              error
+          }
+          failed += es.size
+          reporter.reportErrors("Test ", None, timeInSeconds, errorsWithSkipped)
+      }
+
+      reporter.reportRunFinished(failed, ignored, total, timeInSeconds)
+    }
   }
 
   private def executeTestMethod(

@@ -5,6 +5,8 @@ package junit
 
 import sbt.testing._
 
+import scala.collection.mutable.ListBuffer
+
 final class JUnitFramework extends Framework {
 
   override def name(): String = "Scala Native JUnit test framework"
@@ -42,6 +44,8 @@ final class JUnitFramework extends Framework {
     var logAssert = true
     var logExceptionClass = true
     var verbosity: RunSettings.Verbosity = RunSettings.Verbosity.Terse
+    val globPatterns = ListBuffer.empty[String]
+    var testFilter = ""
 
     def unsupported(name: String) =
       throw new UnsupportedOperationException(name)
@@ -62,7 +66,7 @@ final class JUnitFramework extends Framework {
         case s if s.startsWith("--summary=") =>
           unsupported("--summary=")
         case s if s.startsWith("--tests=") =>
-          unsupported("--tests")
+          testFilter = s.stripPrefix("--tests=")
         case s if s.startsWith("--ignore-runners=") =>
           unsupported("--ignore-runners")
         case s if s.startsWith("--run-listener=") =>
@@ -74,7 +78,7 @@ final class JUnitFramework extends Framework {
         case s if s.startsWith("-D") && s.contains("=") =>
           unsupported("-Dkey=value")
         case s if !s.startsWith("-") && !s.startsWith("+") =>
-          unsupported(s)
+          globPatterns += s
         case _ => ()
       }
     }
@@ -88,12 +92,16 @@ final class JUnitFramework extends Framework {
         case _    => ()
       }
     }
+    val parsedTestFilter =
+      if (testFilter.isEmpty) Nil else testFilter.split(",").toList
     new RunSettings(
-      !noColor,
-      decodeScalaNames,
-      verbosity,
-      logAssert,
-      logExceptionClass
+      color = !noColor,
+      decodeScalaNames = decodeScalaNames,
+      verbosity = verbosity,
+      logAssert = logAssert,
+      logExceptionClass = logExceptionClass,
+      globPatterns = globPatterns.toList,
+      testFilter = parsedTestFilter
     )
   }
 }
