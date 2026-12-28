@@ -143,6 +143,51 @@ class LambdaEncodingTest extends CodeGenSpec {
     )
   }
 
+  // Optimized code might be specialized for the exact class of the lambda
+  @Test def lambdaKeepsItsClassWhenReflectiveCallIsRemoved(): Unit = {
+    assumeScala2()
+    optimize(
+      entry = "Test",
+      sources = Map(
+        "Test.scala" ->
+          """
+            |import scala.language.reflectiveCalls
+            |object Test {
+            |  def isEnabled: Boolean = false
+            |  @noinline def run(f: String => String): String = f("x")
+            |  def main(args: Array[String]): Unit = {
+            |    val a = args.length
+            |    val f = (x: String) => x + a
+            |    if (isEnabled)
+            |      println(f.asInstanceOf[{ def apply(x: String): String }].apply("y"))
+            |    println(run(f))
+            |  }
+            |}
+            |""".stripMargin
+      ),
+      setupConfig = _.withMode(Mode.releaseSize)
+    ) {
+      case (_, result) =>
+        val entry = findEntry(result.defns).get
+        assertFalse(
+          s"Reflective call was not removed:\n${entry.show}",
+          entry.insts.exists {
+            case nir.Inst.Let(_, _: nir.Op.Dynmethod, _) => true
+            case _                                       => false
+          }
+        )
+        val Seq(op) = lambdaOps(entry)
+        val allocated =
+          linker.LambdaClasses.classOf(result, op.desc, op.impl.name).name
+        val exactTypes = entry.insts.collect {
+          case nir.Inst.Let(_, nir.Op.Conv(_, ty: nir.Type.Ref, _), _)
+              if isLambdaClass(ty.name) =>
+            ty.name
+        }
+        assertEquals(entry.show, Set(allocated), exactTypes.toSet)
+    }
+  }
+
   @Test def lambdaImplementsNarrowedSamAndItsBridge(): Unit = optimize(
     entry = "Test",
     sources = Map(

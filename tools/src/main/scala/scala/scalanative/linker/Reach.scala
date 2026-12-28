@@ -1059,7 +1059,7 @@ private[linker] class Reach(
     impl.name match {
       case implName: nir.Global.Member
           if LambdaClasses.isSpecializing(config) ||
-            isCalledReflectively(desc, impl) =>
+            isCalledReflectively(desc, implName) =>
         val name = desc.specializedClassName(implName)
         loadSynthesized(name) {
           // Linktime conditions are resolved before the body is embedded
@@ -1095,14 +1095,20 @@ private[linker] class Reach(
    */
   private def isCalledReflectively(
       desc: nir.LambdaDescriptor,
-      impl: nir.Val.Global
+      impl: nir.Global.Member
   ): Boolean = desc.reflectiveSig.exists { sig =>
     val dynsig = sig.toProxy
-    val isCalled = dynsigs.contains(dynsig)
+    // Optimized code relies on the class chosen before, even without the call
+    def wasCalled = loader match {
+      case loader: ClassLoader.FromMemory =>
+        loader.load(desc.specializedClassName(impl)).isDefined
+      case _ => false
+    }
+    val isCalled = dynsigs.contains(dynsig) || wasCalled
     if (!isCalled)
       reflectiveLambdas
         .getOrElseUpdate(dynsig, mutable.UnrolledBuffer.empty)
-        .append((desc, impl))
+        .append((desc, nir.Val.Global(impl, nir.Type.Ptr)))
     isCalled
   }
 
