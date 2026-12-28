@@ -449,8 +449,9 @@ object Settings {
         builder.environment().put("SCALA_NATIVE_ENV_PROBE", unicodeEnvValue)
         val process = builder.start()
         val received = process.getInputStream().readAllBytes()
-        process.waitFor()
-        java.util.Arrays.equals(received, unicodeEnvValue.getBytes("UTF-8"))
+        // A failed shell says nothing about the encoding
+        process.waitFor() != 0 ||
+          java.util.Arrays.equals(received, unicodeEnvValue.getBytes("UTF-8"))
       }
       .getOrElse(true) // Without an answer let the test tell
 
