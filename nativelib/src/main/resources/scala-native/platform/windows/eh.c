@@ -48,13 +48,16 @@ typedef struct HostException {
     bool rooted; // Only when leaving Scala code through a guarded entry
 } HostException;
 
+__attribute__((noreturn)) static void rootAllocationFailure(void) {
+    fprintf(stderr, "Scala Native external thread: exception root "
+                    "allocation failure\n");
+    abort();
+}
+
 static void addRoot(HostException *exception) {
-    if (exception->rooted && !scalanative_externalGC_addRoots(
-                                 &exception->obj, &exception->obj + 1)) {
-        fprintf(stderr, "Scala Native external thread: exception root "
-                        "allocation failure\n");
-        abort();
-    }
+    if (exception->rooted &&
+        !scalanative_externalGC_addRoots(&exception->obj, &exception->obj + 1))
+        rootAllocationFailure();
 }
 
 static HostException *copyHostException(HostException *copy,
@@ -111,6 +114,8 @@ static void setOffset(ImageOffset *offset, const void *target) {
 #define CXX_EXCEPTION 0xE06D7363u
 #define CXX_MAGIC 0x19930520u
 enum { CXX_VERSION, CXX_OBJECT, CXX_THROW_INFO, CXX_IMAGE, CXX_PARAMETERS };
+// Not a parameter: a free slot of the record, used when landing in Scala code
+#define LANDING_EXCEPTION CXX_PARAMETERS
 
 __attribute__((noreturn)) static void
 raiseHostException(HostException *exception) {
@@ -135,13 +140,16 @@ static bool isCxxException(const EXCEPTION_RECORD *record) {
            record->NumberParameters >= CXX_PARAMETERS;
 }
 
+// A `throw;` of the exception owned by the innermost host catch block
+static bool isRethrow(const EXCEPTION_RECORD *record) {
+    return record->ExceptionInformation[CXX_THROW_INFO] == 0;
+}
+
 // The Scala exception raised, or NULL for other exceptions
 static HostException *hostExceptionOf(const EXCEPTION_RECORD *record) {
-    if (isCxxException(record) &&
-        record->ExceptionInformation[CXX_THROW_INFO] == 0) // `throw;`
+    if (isCxxException(record) && isRethrow(record))
         record = *__current_exception();
-    if (!isCxxException(record) ||
-        record->ExceptionInformation[CXX_THROW_INFO] == 0)
+    if (!isCxxException(record) || isRethrow(record))
         return NULL;
     uintptr_t image = record->ExceptionInformation[CXX_IMAGE];
     const ThrowInfo *info =
@@ -367,13 +375,39 @@ scalanative_leave_managed_and_throw(scalanative_thread_scope_t scope,
     raiseHostException(&hostException);
 }
 
+/* Keeps an exception about to land in Scala code alive until the thread is
+ * admitted. On the heap, as a host cleanup may abandon the unwinding. */
+static HostException *copyForLanding(const HostException *exception) {
+    if (!exception->rooted)
+        return NULL;
+    HostException *landing = malloc(sizeof(HostException));
+    if (landing == NULL)
+        rootAllocationFailure();
+    return copyHostException(landing, exception);
+}
+
+static void finishLanding(HostException *landing) {
+    scalanative_externalGC_admit();
+    if (landing != NULL) {
+        destroyHostException(landing);
+        free(landing);
+    }
+}
+
 // Called by the system for raised exceptions, those of the host pass through
 EXCEPTION_DISPOSITION
 scalanative_personality(EXCEPTION_RECORD *record, void *frame, CONTEXT *context,
                         DISPATCHER_CONTEXT *dispatcher) {
     (void)context;
-    if (record->ExceptionFlags & EXCEPTION_UNWIND)
+    if (record->ExceptionFlags & EXCEPTION_UNWIND) {
+        // Last call before the landing pad: all host cleanups, which must run
+        // in unmanaged state, are done
+        if ((record->ExceptionFlags & EXCEPTION_TARGET_UNWIND) &&
+            isCxxException(record))
+            finishLanding((HostException *)
+                              record->ExceptionInformation[LANDING_EXCEPTION]);
         return ExceptionContinueSearch;
+    }
     HostException *hostException = hostExceptionOf(record);
     if (hostException == NULL)
         return ExceptionContinueSearch;
@@ -387,10 +421,11 @@ scalanative_personality(EXCEPTION_RECORD *record, void *frame, CONTEXT *context,
                  dispatcher->ControlPc, &callSite);
     if (callSite.handlerType == 0)
         return ExceptionContinueSearch;
-    // The exception may lose its root, make its stack slots visible to the GC
-    scalanative_externalGC_admit();
     Exception exception = hostException->obj;
-    destroyHostException(hostException);
+    record->ExceptionInformation[LANDING_EXCEPTION] =
+        (ULONG_PTR)copyForLanding(hostException);
+    if (!isRethrow(record))
+        destroyHostException(hostException);
     // Unwinding ends in the landing pad, with the exception in Rax or X0
     RtlUnwindEx(frame, (PVOID)callSite.landingPad, record, exception,
                 dispatcher->ContextRecord, dispatcher->HistoryTable);
