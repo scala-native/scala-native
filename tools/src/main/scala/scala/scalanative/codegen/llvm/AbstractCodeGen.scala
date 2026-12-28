@@ -945,7 +945,7 @@ private[codegen] abstract class AbstractCodeGen(
           val section = meta.globalSections.forGlobal(name)
           // Of the type of the value, which may not be the declared one
           val init = value(rhs)
-          val sectionAlign = ir.Alignment(platform.sizeOfPtr)
+          val sectionAlign = storageAlignment(rhs.ty)
           val globalAttrs = section match {
             case Some(section) if section.anonymous =>
               ir.GlobalAttrs(
@@ -1479,9 +1479,7 @@ private[codegen] abstract class AbstractCodeGen(
           t,
           result(),
           count = value(n),
-          align = ir.Alignment(
-            MemoryLayout.variableAlignmentOf(ty).toInt.max(platform.sizeOfPtr)
-          )
+          align = storageAlignment(ty)
         )
         dbgLocalVariable(inst.id, ty)(inst.pos, inst.scopeId)
 
@@ -1782,6 +1780,12 @@ private[codegen] abstract class AbstractCodeGen(
           .getOrElse(unsupported(order))
       case _ => unsupported(order)
     }
+
+  /** Alignment of stack slots and of globals placed in a section */
+  private def storageAlignment(ty: nir.Type): ir.Alignment =
+    ir.Alignment(
+      MemoryLayout.variableAlignmentOf(ty).toInt.max(platform.sizeOfPtr)
+    )
 
   private def atomicAlignment(ty: nir.Type): ir.Alignment =
     ir.Alignment(MemoryLayout.sizeOf(ty).toInt)

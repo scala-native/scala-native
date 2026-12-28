@@ -91,6 +91,19 @@ class LongAlignmentTest extends CodeGenSpec {
         )
 
         val ir = emittedIr(outfiles)
+        val longCache = Lower
+          .BoxCaches(nir.Global.Top("java.lang.Long"))
+          .name
+          .mangle
+        val cache = ir.linesIterator
+          .find { line =>
+            line.contains("_S" + longCache + "\" = ") && !line.contains(
+              " external "
+            )
+          }
+          .getOrElse("")
+        assertTrue(s"$clue\n$cache", cache.contains(", align 8"))
+
         val start = ir.indexOf("""define hidden i64 @"_SM5Main$D4slot""")
         assertTrue(clue, start >= 0)
         val slot = ir.substring(start, ir.indexOf("\n}\n", start))
