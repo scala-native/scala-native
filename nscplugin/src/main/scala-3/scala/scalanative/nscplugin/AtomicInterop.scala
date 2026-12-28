@@ -8,6 +8,7 @@ import dotty.tools.dotc.core.StdNames.nme
 import dotty.tools.dotc.core.Symbols._
 import dotty.tools.dotc.core.TypeErasure
 import dotty.tools.dotc.core.Types._
+import dotty.tools.dotc.plugins.PluginPhase
 import dotty.tools.dotc.report
 
 import scala.scalanative.nscplugin.CompilerCompat.SymUtils._
@@ -33,7 +34,7 @@ object AtomicInterop {
  *  }}}
  *  `AtomicInt` is a value class, so there is only the address at runtime.
  */
-trait AtomicInterop { self: NativeInteropUtil =>
+trait AtomicInterop { self: PluginPhase & NativeInteropUtil =>
   import AtomicInterop.NotVariable
 
   private val atomicName = termName("atomic")
