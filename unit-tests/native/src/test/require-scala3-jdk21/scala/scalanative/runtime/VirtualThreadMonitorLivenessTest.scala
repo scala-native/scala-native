@@ -772,17 +772,6 @@ class VirtualThreadMonitorLivenessTest {
 
     val lock = new Object
     val scheduler = new SingleCarrierScheduler
-    @volatile var carrierBusy = false
-    // Runs on the carrier until `carrierBusy` is reset
-    def occupyCarrier(): Unit = {
-      val busy = new CountDownLatch(1)
-      carrierBusy = true
-      scheduler.execute { () =>
-        busy.countDown()
-        while (carrierBusy) Thread.sleep(1)
-      }
-      await(busy)
-    }
 
     try {
       val entrant = scheduler.newThread(() => lock.synchronized {})
@@ -791,14 +780,14 @@ class VirtualThreadMonitorLivenessTest {
         entrant.start()
         awaitState(entrant, Thread.State.BLOCKED)
         scheduler.awaitUnmounted()
-        occupyCarrier()
+        scheduler.occupyCarrier()
         Thread.sleep(10) // more than the time after which a thread is starving
       }
       lock.synchronized {
         // Woken by the exit above, `entrant` fails to enter and is starving
-        carrierBusy = false
+        scheduler.freeCarrier()
         scheduler.awaitUnmounted()
-        occupyCarrier()
+        scheduler.occupyCarrier()
       }
       val entries = 2000
       val start = System.nanoTime()
@@ -808,10 +797,61 @@ class VirtualThreadMonitorLivenessTest {
       }
       val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)
       assertTrue(s"$entries entries took $elapsedMs ms", elapsedMs < entries)
-      carrierBusy = false
+      scheduler.freeCarrier()
       join(entrant)
     } finally {
-      carrierBusy = false
+      scheduler.freeCarrier()
+      scheduler.shutdown()
+    }
+  }
+
+  /** While the monitor is kept for a starving thread, the others have to stay
+   *  suspended. A thread that resumed itself at once, only to find that it may
+   *  not enter yet, would keep the starving thread from its carrier.
+   */
+  @Test def entrantDoesNotSpinWhileMonitorIsKeptForStarvingThread(): Unit = {
+    AssumesHelper.assumeSupportsVirtualThreads()
+
+    val lock = new Object
+    val unmounts = new AtomicInteger(0)
+    val scheduler = new SingleCarrierScheduler {
+      override def afterYieldOnCarrier(carrier: Thread): Unit =
+        unmounts.incrementAndGet()
+    }
+    val mounted = new CountDownLatch(1)
+    @volatile var released = false
+
+    try {
+      val starving = scheduler.newThread(() => lock.synchronized {})
+      val entrant = scheduler.newThread { () =>
+        mounted.countDown()
+        while (!released) Thread.onSpinWait()
+        lock.synchronized {}
+      }
+      lock.synchronized {
+        inflate(lock)
+        starving.start()
+        awaitState(starving, Thread.State.BLOCKED)
+        scheduler.awaitUnmounted()
+        scheduler.occupyCarrier()
+        Thread.sleep(10) // more than the time after which a thread is starving
+      }
+      lock.synchronized {
+        // Woken by the exit above, `starving` fails to enter
+        scheduler.freeCarrier()
+        scheduler.awaitUnmounted()
+        entrant.start()
+        await(mounted)
+        unmounts.set(0)
+      }
+      // The monitor is kept for `starving`, the carrier is taken by `entrant`
+      released = true
+      join(starving)
+      join(entrant)
+      assertTrue(s"${unmounts.get()} unmounts", unmounts.get() <= 10)
+    } finally {
+      released = true
+      scheduler.freeCarrier()
       scheduler.shutdown()
     }
   }
@@ -960,6 +1000,7 @@ private object VirtualThreadMonitorLivenessTest {
     private val timers = new ConcurrentLinkedQueue[Runnable]()
     private val cancelLock = new Object
     @volatile private var cancelStarted: CountDownLatch = null
+    @volatile private var carrierBusy = false
 
     override def execute(task: Runnable): Unit = pool.execute(task)
 
@@ -998,6 +1039,19 @@ private object VirtualThreadMonitorLivenessTest {
         body
       }
     }
+
+    /** Keeps the carrier busy until `freeCarrier`. */
+    def occupyCarrier(): Unit = {
+      val busy = new CountDownLatch(1)
+      carrierBusy = true
+      pool.execute { () =>
+        busy.countDown()
+        while (carrierBusy) Thread.sleep(1)
+      }
+      await(busy)
+    }
+
+    def freeCarrier(): Unit = carrierBusy = false
 
     /** Returns once the threads started before have left the carrier. */
     def awaitUnmounted(): Unit = {

@@ -418,7 +418,10 @@ private[monitor] class ObjectMonitor(obj: Object)
                   // markDeflated/wakeEntrants; also catches barging when onExit
                   // already nominated this thread as successorThread.
                   if (((ownerThread eq null) &&
-                        canAcquireUnderStarvationLease(currentThread)) ||
+                        canAcquireUnderStarvationLease(
+                          currentThread,
+                          suspending = true
+                        )) ||
                       isDeflated ||
                       (ownerThread eq currentThread) ||
                       (successorThread eq currentThread)) {
@@ -1197,16 +1200,23 @@ private[monitor] class ObjectMonitor(obj: Object)
     } else false
   }
 
+  /** @param suspending
+   *    `thread` is leaving its carrier, so it does not count as pinned.
+   *    `isPinned` is true for it, it has left its continuation stack.
+   */
   @alwaysinline private def canAcquireUnderStarvationLease(
-      thread: Thread
+      thread: Thread,
+      suspending: Boolean = false
   ): Boolean = {
     val leaseStart = starvingLeaseStartNanos
-    (leaseStart == 0L) || canAcquireUnderStarvationLeaseSlow(thread, leaseStart)
+    (leaseStart == 0L) ||
+      canAcquireUnderStarvationLeaseSlow(thread, leaseStart, suspending)
   }
 
   @noinline private def canAcquireUnderStarvationLeaseSlow(
       thread: Thread,
-      leaseStart: Long
+      leaseStart: Long,
+      suspending: Boolean
   ): Boolean = {
     val starving = starvingThread
     if (starving == null) {
@@ -1221,7 +1231,7 @@ private[monitor] class ObjectMonitor(obj: Object)
       // Allow carriers and pinned VTs to acquire a free monitor immediately so
       // a carrier task is never delayed from freeing the carrier for `starving`.
       thread match {
-        case vt: VirtualThread => vt.isPinned
+        case vt: VirtualThread => !suspending && vt.isPinned
         case _                 =>
           starving match {
             case svt: VirtualThread =>
