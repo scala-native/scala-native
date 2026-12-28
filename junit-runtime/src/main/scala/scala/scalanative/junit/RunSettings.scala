@@ -77,22 +77,23 @@ private[junit] final class RunSettings(
     val passesSelectors =
       if (!hasMethodSelectors(className, selectors)) true
       else {
-        /* Compare decoded names, whether -s is set or not. With -s Reporter
-         * puts the encoded class name before the decoded method name, and a
-         * rerun can have other options than the run that reported the name.
+        /* Accept each name encoded and decoded, whether -s is set or not. With
+         * -s Reporter puts the encoded class name before the decoded method
+         * name, and a rerun can have other options than the run that reported
+         * the name. The name in the selector itself is not decoded, because
+         * op$plus and op$u002B are two methods, but both decode to op+.
          */
-        val suite = decode(className)
-        val method = decode(methodName)
+        val suites = encodedAndDecoded(className)
+        val methods = encodedAndDecoded(methodName)
+        val qualified = for (s <- suites; m <- methods) yield s"$s.$m"
         selectors.exists {
           case sel: TestSelector =>
-            val target = decode(sel.testName())
-            target == method || target == s"$suite.$method"
+            val target = sel.testName()
+            methods.contains(target) || qualified.contains(target)
           case sel: NestedTestSelector =>
-            decode(sel.suiteId()) == suite && decode(sel.testName()) == method
+            suites.contains(sel.suiteId()) && methods.contains(sel.testName())
           case sel: TestWildcardSelector =>
-            val wildcard = sel.testWildcard()
-            s"$className.$methodName".contains(wildcard) ||
-              s"$suite.$method".contains(decode(wildcard))
+            qualified.exists(_.contains(sel.testWildcard()))
           case _ =>
             false
         }
@@ -121,6 +122,9 @@ object RunSettings {
   private def decode(name: String): String =
     Try(scala.reflect.NameTransformer.decode(name)).getOrElse(name)
 
+  private def encodedAndDecoded(name: String): List[String] =
+    List(name, decode(name)).distinct
+
   private def hasMethodSelectors(
       className: String,
       selectors: Array[Selector]
@@ -130,8 +134,9 @@ object RunSettings {
     !selectors.exists {
       case _: SuiteSelector | _: NestedSuiteSelector => true
       // Reporter names class level failures, like in @BeforeClass, this way
-      case sel: TestSelector => decode(sel.testName()) == decode(className)
-      case _                 => false
+      case sel: TestSelector =>
+        encodedAndDecoded(className).contains(sel.testName())
+      case _ => false
     }
   }
 

@@ -50,6 +50,8 @@ class `SelectorMultiSelectSample_+` {
   @Test def plain(): Unit = ()
   @Test def `op+`(): Unit = ()
   @Test def `op-`(): Unit = ()
+  // Not the encoded form of op+, but it has the same decoded form
+  @Test def op$u002B(): Unit = ()
 }
 
 class SelectorMultiSelectAssertions {
@@ -255,18 +257,22 @@ class SelectorMultiSelectAssertions {
       for (firstArgs <- argss; secondArgs <- argss) {
         val first =
           runSample(firstArgs, Array(new SuiteSelector()), className)
-        assertEquals(3, first.events.size)
+        assertEquals(4, first.events.size)
         first.events.foreach {
           case (status, name) =>
             assertEquals(Status.Success, status)
             val second =
               runSample(secondArgs, Array(new TestSelector(name)), className)
+            // The names have another form if only one of the runs has -s
+            def comparable(names: List[String]): List[String] =
+              if (firstArgs == secondArgs) names
+              else names.map(NameTransformer.decode)
             assertEquals(
               s"$name, $firstArgs, $secondArgs",
-              List(name).map(NameTransformer.decode),
-              second.events.collect {
-                case (Status.Success, n) => NameTransformer.decode(n)
-              }
+              comparable(first.events.map(_._2).filter(_ == name)),
+              comparable(
+                second.events.collect { case (Status.Success, n) => n }
+              )
             )
         }
       }
