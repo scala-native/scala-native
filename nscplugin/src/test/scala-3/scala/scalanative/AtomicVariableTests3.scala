@@ -39,4 +39,50 @@ class AtomicVariableTests3 {
       error.getMessage.contains("on a variable of type")
     )
   }
+
+  @Test def castToSameType(): Unit = NIRCompiler(
+    _.compile(
+      """
+        |import scala.scalanative.concurrent.atomic.*
+        |class Foo { var value = 0; def f = value.asInstanceOf[Int].atomic.fetchAdd(1) }
+        |""".stripMargin
+    )
+  )
+
+  @Test def opaqueAliases(): Unit = {
+    def compile(body: String): Unit = NIRCompiler(
+      _.compile(
+        s"""
+           |import scala.scalanative.concurrent.atomic.*
+           |import scala.scalanative.concurrent.AtomicInt
+           |object Mask {
+           |  opaque type Handle = AtomicInt
+           |  opaque type Nested = Handle
+           |  def of(a: AtomicInt): Handle = a
+           |  def nested(a: AtomicInt): Nested = a
+           |  extension (h: Handle) def get: Int = h.load()
+           |}
+           |class Foo { var value = 0; $body }
+           |""".stripMargin
+      )
+    )
+    def assertError(expected: String)(body: String): Unit = {
+      val error = assertThrows(
+        body,
+        classOf[CompilationFailedException],
+        () => compile(body)
+      )
+      assertTrue(error.getMessage, error.getMessage.contains(expected))
+    }
+    compile("def f = { val h = Mask.of(value.atomic); Mask.get(h) }")
+    assertError("cannot be stored in")(
+      "val h: Mask.Handle = Mask.of(value.atomic)"
+    )
+    assertError("cannot be stored in")(
+      "val h: Mask.Nested = Mask.nested(value.atomic)"
+    )
+    assertError("cannot be captured")(
+      "def f = { val h = Mask.of(value.atomic); () => Mask.get(h) }"
+    )
+  }
 }

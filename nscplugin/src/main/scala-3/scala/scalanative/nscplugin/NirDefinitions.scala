@@ -1,6 +1,7 @@
 package scala.scalanative.nscplugin
 
 import dotty.tools.dotc.core
+import dotty.tools.dotc.core.Flags.Opaque
 import dotty.tools.dotc.util.Property.StickyKey
 import scala.annotation.{threadUnsafe => tu}
 
@@ -197,8 +198,12 @@ final class NirDefinitions()(using ctx: Context) {
       .map(_.info.finalResultType.typeSymbol)
       .toSet
   }
-  def isAtomic(tpe: Type)(using Context): Boolean =
-    AtomicClasses.contains(tpe.widenDealias.typeSymbol)
+
+  /** Also an opaque alias of an atomic */
+  def isAtomic(tpe: Type)(using Context): Boolean = tpe.widenDealias match {
+    case tpe: TypeProxy if tpe.typeSymbol.is(Opaque) => isAtomic(tpe.translucentSuperType)
+    case tpe                                         => AtomicClasses.contains(tpe.typeSymbol)
+  }
   @tu lazy val Ptr_load = PtrClass.requiredMethod("unary_!")
   @tu lazy val RuntimePackage_toRawPtr = RuntimePackageClass.requiredMethod("toRawPtr")
   @tu lazy val AtomicFieldUpdaterFactoryModule = requiredModule("scala.scalanative.runtime.AtomicFieldUpdater")
