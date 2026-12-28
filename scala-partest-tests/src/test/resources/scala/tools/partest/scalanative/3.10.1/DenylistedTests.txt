@@ -290,9 +290,6 @@ run/enum-values.scala
 # scala.util.Properties.versionNumberString is not a Scala 3 version
 run/properties-version-string.scala
 
-# Class.getInterfaces contains inherited interfaces
-run/redundantParents.scala
-
 # Stack trace of an exception starts with its constructor
 run-macros/splice-position
 
