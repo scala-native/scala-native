@@ -92,8 +92,9 @@ final class JUnitFramework extends Framework {
         case _    => ()
       }
     }
+    // Keep empty patterns: "," selects no test, but no pattern at all is no filter
     val parsedTestFilter =
-      if (testFilter.isEmpty) Nil else testFilter.split(",").toList
+      if (testFilter.isEmpty) Nil else testFilter.split(",", -1).toList
     new RunSettings(
       color = !noColor,
       decodeScalaNames = decodeScalaNames,

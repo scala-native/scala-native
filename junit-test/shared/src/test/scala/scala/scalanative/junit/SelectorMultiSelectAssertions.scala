@@ -224,6 +224,23 @@ class SelectorMultiSelectAssertions {
     )
   }
 
+  @Test def cliTestsOptionWithoutAnyNameSelectsNoTest(): Unit = {
+    val res = runSample(
+      List("-v", "-n", "--tests=,"),
+      Array(new SuiteSelector())
+    )
+    assertTrue(res.lifecycle.isEmpty)
+    assertEquals(
+      List("alpha", "beta", "delta", "gammaIgnored", "op$plus$times").map {
+        name => (Status.Ignored, s"$sampleFqcn.$name")
+      },
+      res.events.sortBy(_._2)
+    )
+    assertTrue(
+      res.logs.exists(_.contains("0 failed, 0 ignored, 0 total"))
+    )
+  }
+
   @Test def nativeEnhancedWildcardAndSymbolicTestSelectors(): Unit = {
     if (!JUnitTestPlatformImpl.isJVM) {
       val byWildcardAndDecoded = runSample(
