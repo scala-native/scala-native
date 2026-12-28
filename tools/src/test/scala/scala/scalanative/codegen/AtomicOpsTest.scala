@@ -36,6 +36,11 @@ class AtomicOpsTest extends CodeGenSpec {
          |  @noinline def dynamic(p: Ptr[Int], order: MemoryOrder): Int =
          |    atomicLoadInt(toRawPtr(p), order)
          |
+         |  @noinline def fence(p: Ptr[Int], order: MemoryOrder): Int = {
+         |    atomicThreadFence(order)
+         |    !p
+         |  }
+         |
          |  @noinline def invalid(p: Ptr[Int]): Int =
          |    atomicLoadInt(toRawPtr(p), MemoryOrder.Release)
          |
@@ -47,18 +52,23 @@ class AtomicOpsTest extends CodeGenSpec {
          |    if (atomicCompareAndSet(toRawPtr(p), 1, 2, success, failure)) 1
          |    else 0
          |
+         |  @noinline def order(p: Ptr[Int], order: MemoryOrder): Int =
+         |    if (atomicCompareAndSet(toRawPtr(p), 1, 2, order, order)) 1
+         |    else 0
+         |
          |  def main(args: Array[String]): Unit = {
          |    val p = stackalloc[Int]()
          |    val b = stackalloc[Boolean]()
          |    val q = stackalloc[Ptr[Byte]]()
          |    val l = stackalloc[CLong]()
-         |    println(direct(p, b, q, l) + dynamic(p, MemoryOrder.SeqCst) + invalid(p) + cas(p) +
-         |      orders(p, args.length, args.length + 1))
+         |    println(direct(p, b, q, l) + dynamic(p, MemoryOrder.SeqCst) + fence(p, args.length) + invalid(p) + cas(p) +
+         |      orders(p, args.length, args.length + 1) + order(p, args.length))
          |  }
          |}""".stripMargin
   )
 
-  private val names = Seq("direct", "dynamic", "invalid", "cas", "orders")
+  private val names =
+    Seq("direct", "dynamic", "fence", "invalid", "cas", "orders", "order")
 
   /** The body of each function of Main, by method name. */
   private def functions(
@@ -129,6 +139,11 @@ class AtomicOpsTest extends CodeGenSpec {
     assertEmits(dynamic, "switch i32")
     Seq(" monotonic, align 4", " acquire, align 4", " seq_cst, align 4")
       .foreach(assertEmits(dynamic, _))
+    // None of the 5 for relaxed
+    assertEquals(
+      4,
+      fns("fence").linesIterator.count(_.contains(" fence "))
+    )
     // An invalid one is seq_cst
     assertEmits(fns("invalid"), " seq_cst, align 4")
 
@@ -140,6 +155,8 @@ class AtomicOpsTest extends CodeGenSpec {
       success <- Seq("monotonic", "acquire", "release", "acq_rel", "seq_cst")
       failure <- Seq("monotonic", "acquire", "seq_cst")
     } assertEmits(fns("orders"), s" $success $failure, align 4")
+    // The same one is a single switch
+    assertEquals(5, fns("order").linesIterator.count(_.contains("cmpxchg ")))
   }
 
   @Test def inDebugMode(): Unit = atomics(Mode.debug)
