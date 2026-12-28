@@ -562,8 +562,10 @@ class SocketChannelTest {
     assertEquals("peer received a byte", 1, one.position())
     Thread.sleep(SettleMillis) // the writer fills the buffer and waits
     // Windows loopback may take the whole buffer: then nothing is in flight.
-    if (writer.done && writer.failure != null) throw writer.failure
-    assumeFalse("the write completed before shutdown", writer.done)
+    if (writer.done) {
+      if (writer.failure != null) throw writer.failure
+      assumeTrue("the write completed before shutdown", false)
+    }
     a.shutdownOutput()
     if (Platform.executingInScalaNative)
       writer.assertFailedWith(classOf[AsynchronousCloseException])
