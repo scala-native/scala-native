@@ -82,6 +82,24 @@ class IssuesTestScala3 {
     assertEquals("7 42", (paramLast: Show[VC]).show(new VC(42)))
     assertEquals("7 42", (paramLast: ShowVC).show(new VC(42)))
   }
+
+  @Test def throwingSamInheritingFromUnrelatedTraits(): Unit = {
+    import unrelatedSamParents.*
+    def fail(): Nothing = throw new IllegalStateException()
+    def assertFails(fn: () => Any): Unit =
+      assertThrows(classOf[IllegalStateException], fn())
+
+    val int: IntFirst = () => fail()
+    assertFails(() => (int: Getter[Int]).get())
+    assertFails(() => (int: IntGetter).get())
+
+    val getter: IntGetter = () => fail()
+    assertFails(() => getter.get())
+
+    val vc: VCFirst = () => fail()
+    assertFails(() => (vc: Getter[VC]).get().i)
+    assertFails(() => (vc: VCGetter).get().i)
+  }
 }
 
 object unrelatedSamParents:
