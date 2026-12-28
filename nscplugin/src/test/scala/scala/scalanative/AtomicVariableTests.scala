@@ -48,6 +48,9 @@ class AtomicVariableTests {
        |  def char: Char = foo.char.atomic.compareAndExchange('a', 'b')
        |  def inherited: String = foo.inherited.atomic.load()
        |  def global = Global.count.atomic.load(MemoryOrder.Relaxed)
+       |  class Box[T](var value: T)
+       |  def generic(b: Box[String]) = b.value.atomic.compareAndSet("a", "b")
+       |  class Alias { type T = Int; var value: T = 0; def f = value.atomic.fetchAdd(1) }
        |  def named = foo.param.atomic.compareAndSet(expected = 1, value = 2)
        |}"""
   )
@@ -143,6 +146,14 @@ class AtomicVariableTests {
     assertError("cannot be captured")(s"class Foo { var value = 0; $body }")
   }
 
+  // Rejected by the compiler, the check sees the reference first
+  @Test def capturedBeforeDefinition(): Unit = assertError("forward reference")(
+    """|class Foo {
+       |  var value = 0
+       |  def f = { def g() = a.load(); val a: AtomicInt = value.atomic; () => g() }
+       |}"""
+  )
+
   @Test def storedInHeap(): Unit = {
     Seq(
       "class Foo { var value = 0; val a = value.atomic }",
@@ -176,6 +187,15 @@ class AtomicVariableTests {
         s"class Foo { def f(a: Array[$tpe]) = a(0).atomic.load() }"
       )
     }
+    for (tpe <- Seq("Int", "Boolean", "Long"))
+      assertError("it is boxed there")(
+        s"""|class Box[T](var value: T)
+            |object Test { def f(b: Box[$tpe]) = b.value.atomic.load() }"""
+      )
+    assertError("it is boxed there")(
+      """|class Box[T](var value: T)
+         |class IntBox extends Box[Int](0) { def f = value.atomic.fetchAdd(1) }"""
+    )
     assertError("not supported on the value of a")(
       "class Foo { def f(p: Ptr[CFuncPtr0[Int]]) = (!p).atomic.load() }"
     )

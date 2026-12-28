@@ -6,6 +6,7 @@ import dotty.tools.dotc.core.Flags._
 import dotty.tools.dotc.core.Names.termName
 import dotty.tools.dotc.core.StdNames.nme
 import dotty.tools.dotc.core.Symbols._
+import dotty.tools.dotc.core.TypeErasure
 import dotty.tools.dotc.core.Types._
 import dotty.tools.dotc.report
 
@@ -163,7 +164,8 @@ trait AtomicInterop { self: NativeInteropUtil =>
           Left(s"Atomic operations need a field of a class, but $name is a member of ${sym.owner.show}")
         else if sym.is(JavaDefined) || sym.isExtern then
           Left(s"Atomic operations need a field of a Scala class, use a pointer to $name")
-        else if isBoxed then Left(boxed(tpe, "a field"))
+        // An object in a field of a generic type, also of a primitive one, e.g. in Box[Int]
+        else if isBoxed || (cls.isPrimitiveValueClass && !isStoredAsPrimitive(sym)) then Left(boxed(tpe, "a field"))
         else exactly(ref(fieldRawPtr(cls)).appliedTo(variable))
 
       case _: Ident if sym.is(Mutable) =>
@@ -181,6 +183,9 @@ trait AtomicInterop { self: NativeInteropUtil =>
   private def isBoxedInMemory(cls: Symbol)(using Context): Boolean =
     cls.isClass && (isNative(cls) || cls.derivesFrom(defnNir.CFuncPtrClass) ||
     cls.derivesFrom(defnNir.CArrayClass) || defnNir.CStructClasses.contains(cls))
+
+  private def isStoredAsPrimitive(field: Symbol)(using Context): Boolean =
+    TypeErasure.erasure(field.info).typeSymbol.isPrimitiveValueClass
 
   private def boxed(tpe: Type, where: String)(using Context): String =
     s"Atomic operations are not supported on a ${tpe.show} in $where: it is boxed there. " +

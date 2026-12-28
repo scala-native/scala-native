@@ -181,7 +181,8 @@ private[nscplugin] trait AtomicInterop[G <: Global with Singleton] {
           Left(s"Atomic operations need a field of a class, but $name is a member of ${sym.owner}")
         else if (sym.isJavaDefined || isExternType(sym.owner))
           Left(s"Atomic operations need a field of a Scala class, use a pointer to $name")
-        else if (isBoxed) Left(boxed(tpe, "a field"))
+        // An object in a field of a generic type, also of a primitive one, e.g. in Box[Int]
+        else if (isBoxed || (isPrimitiveValueClass(cls) && !isStoredAsPrimitive(sym))) Left(boxed(tpe, "a field"))
         else
           exactly {
             def of(cls: Symbol) = FieldRawPtrMethods.find(_.tpe.params.head.tpe.typeSymbol == cls)
@@ -196,6 +197,9 @@ private[nscplugin] trait AtomicInterop[G <: Global with Singleton] {
         Left(AtomicInterop.NotVariable)
     }
   }
+
+  private def isStoredAsPrimitive(field: Symbol): Boolean =
+    isPrimitiveValueClass(global.erasure.scalaErasure(field.tpe.finalResultType).typeSymbol)
 
   private def boxed(tpe: Type, where: String): String =
     s"Atomic operations are not supported on a $tpe in $where: it is boxed there. " +
