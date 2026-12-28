@@ -666,7 +666,7 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
       val Throw(exprp) = tree
       val res = genExpr(exprp)
       buf.raise(res, unwind)(tree.pos)
-      nir.Val.Unit
+      nir.Val.Zero(nir.Type.Nothing)
     }
 
     def genReturn(tree: Return): nir.Val = {
@@ -683,7 +683,7 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
           value
         }
       buf.ret(retv)
-      nir.Val.Unit
+      nir.Val.Zero(nir.Type.Nothing)
     }
 
     def genLiteral(lit: Literal): nir.Val = {
@@ -1443,11 +1443,11 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
         val values = self +: args
 
         val call = buf.call(signature, method, values, unwind)
-        buf.as(
-          nir.Type.box.getOrElse(methodSig.ret, methodSig.ret),
-          call,
-          unwind
-        )
+        methodSig.ret match {
+          case nir.Type.Nothing => buf.genCastToNothing(call)
+          case retty            =>
+            buf.as(nir.Type.box.getOrElse(retty, retty), call, unwind)
+        }
       }
 
       // If the signature matches an array update, tests at runtime if it really is an array update.
@@ -1494,11 +1494,12 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
           )
         case Apply(_: TypeApply, _) =>
           genApplyTypeApply(app)
-        case Apply(Select(Super(_, _), _), _) =>
+        // The qualifier is an outer reference in `Outer.super[T].method`
+        case Apply(Select(Super(qual, _), _), _) =>
           genApplyMethod(
             fun.symbol,
             statically = true,
-            curMethodThis.get.get,
+            genExpr(qual),
             args
           )
         case Apply(Select(New(_), nme.CONSTRUCTOR), _) =>
@@ -1578,8 +1579,8 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
           } else if (scalaPrimitives.isPrimitive(sym)) {
             genApplyPrimitive(app)
           } else if (currentRun.runDefinitions.isBox(sym)) {
-            val arg = args.head
-            genApplyBox(arg.tpe, arg)
+            // Not the argument type, it might be Nothing
+            genApplyBox(sym.tpe.params.head.tpe, args.head)
           } else if (currentRun.runDefinitions.isUnbox(sym)) {
             genApplyUnbox(app.tpe, args.head)
           } else {
@@ -1940,12 +1941,18 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
       }
     }
 
-    def negateInt(value: nir.Val)(implicit pos: nir.SourcePosition): nir.Val =
-      buf.bin(nir.Bin.Isub, value.ty, numOfType(0, value.ty), value, unwind)
-    def negateFloat(value: nir.Val)(implicit pos: nir.SourcePosition): nir.Val =
-      buf.bin(nir.Bin.Fmul, value.ty, numOfType(-1, value.ty), value, unwind)
-    def negateBits(value: nir.Val)(implicit pos: nir.SourcePosition): nir.Val =
-      buf.bin(nir.Bin.Xor, value.ty, numOfType(-1, value.ty), value, unwind)
+    def negateInt(value: nir.Val, ty: nir.Type)(implicit
+        pos: nir.SourcePosition
+    ): nir.Val =
+      buf.bin(nir.Bin.Isub, ty, numOfType(0, ty), value, unwind)
+    def negateFloat(value: nir.Val, ty: nir.Type)(implicit
+        pos: nir.SourcePosition
+    ): nir.Val =
+      buf.bin(nir.Bin.Fmul, ty, numOfType(-1, ty), value, unwind)
+    def negateBits(value: nir.Val, ty: nir.Type)(implicit
+        pos: nir.SourcePosition
+    ): nir.Val =
+      buf.bin(nir.Bin.Xor, ty, numOfType(-1, ty), value, unwind)
     def negateBool(value: nir.Val)(implicit pos: nir.SourcePosition): nir.Val =
       buf.bin(nir.Bin.Xor, nir.Type.Bool, nir.Val.True, value, unwind)
 
@@ -1959,9 +1966,9 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
 
       (opty, code) match {
         case (_: nir.Type.I | _: nir.Type.F, POS) => coerced
-        case (_: nir.Type.I, NOT)                 => negateBits(coerced)
-        case (_: nir.Type.F, NEG)                 => negateFloat(coerced)
-        case (_: nir.Type.I, NEG)                 => negateInt(coerced)
+        case (_: nir.Type.I, NOT)                 => negateBits(coerced, opty)
+        case (_: nir.Type.F, NEG)                 => negateFloat(coerced, opty)
+        case (_: nir.Type.I, NEG)                 => negateInt(coerced, opty)
         case (nir.Type.Bool, ZNOT)                => negateBool(coerced)
         case _ => abort("Unknown unary operation code: " + code)
       }
@@ -2720,7 +2727,9 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
           val size = genExpr(sizep)
           val sizeTy = nir.Type.normalize(size.ty)
           val unboxed =
-            if (nir.Type.unbox.contains(sizeTy)) buf.unbox(sizeTy, size, unwind)
+            if (nir.Type.isNothing(sizeTy)) nir.Val.Size(0) // unreachable
+            else if (nir.Type.unbox.contains(sizeTy))
+              buf.unbox(sizeTy, size, unwind)
             else if (nir.Type.box.contains(sizeTy)) size
             else {
               reporter.error(
@@ -3135,20 +3144,8 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
             case (_: nir.Type.PrimitiveKind, _: nir.Type.PrimitiveKind) =>
               genCoercion(value, fromty, toty)
             case _ if boxed.ty =?= boxty => boxed
-            case (_, nir.Type.Nothing)   =>
-              val runtimeNothing = genType(RuntimeNothingClass.info)
-              val isNullL, notNullL = fresh()
-              val isNull =
-                buf.comp(nir.Comp.Ieq, boxed.ty, boxed, nir.Val.Null, unwind)
-              buf.branch(isNull, nir.Next(isNullL), nir.Next(notNullL))
-              buf.label(isNullL)
-              buf.raise(nir.Val.Null, unwind)
-              buf.label(notNullL)
-              buf.as(runtimeNothing, boxed, unwind)
-              buf.unreachable(unwind)
-              buf.label(fresh())
-              nir.Val.Zero(nir.Type.Nothing)
-            case _ =>
+            case (_, nir.Type.Nothing)   => genCastToNothing(boxed)
+            case _                       =>
               val cast = buf.as(boxty, boxed, unwind)
               unboxValue(app.tpe, partial = true, cast)(app.pos)
           }
@@ -3157,6 +3154,14 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
           assert(argsp.size == 1, "synchronized with wrong number of args")
           genSynchronized(ValTree(receiverp)(boxed), argsp.head)
       }
+    }
+
+    /** Always throws: a failed cast, or a NullPointerException for null. */
+    private def genCastToNothing(
+        value: nir.Val
+    )(implicit pos: nir.SourcePosition): nir.Val = {
+      buf.raise(buf.as(nir.Rt.RuntimeNothing, value, unwind), unwind)
+      nir.Val.Zero(nir.Type.Nothing)
     }
 
     def genApplyNew(app: Apply): nir.Val = {

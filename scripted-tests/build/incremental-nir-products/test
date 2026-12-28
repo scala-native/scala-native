@@ -7,3 +7,9 @@ $ delete app/src/main/scala/shared/Greeting.scala
 > app/compile
 > app/checkRemoved
 > app/run "from lib"
+
+> renamed/compile
+> renamed/checkGenerated
+$ delete renamed/src/main/scala/RenamedCloneable.scala renamed/src/main/scala/RenamedException.scala renamed/src/main/scala/example/PrefixedCloneable.scala
+> renamed/compile
+> renamed/checkRemoved

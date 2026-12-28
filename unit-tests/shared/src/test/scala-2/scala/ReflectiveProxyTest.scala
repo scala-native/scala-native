@@ -415,4 +415,26 @@ class ReflectiveProxyTest {
     val foo: { def get: Int } = Some(42)
     assertTrue(foo.get == 42)
   }
+
+  @Test def shouldAllowNothingInReturnTypes(): Unit = {
+    class Failure extends RuntimeException
+    object Failing {
+      def f: Nothing = throw new Failure
+      def g(x: Int): Nothing = throw new Failure
+    }
+    def callF(obj: { def f: Nothing }): String =
+      try obj.f
+      catch { case _: Failure => "caught" }
+    def callG(obj: { def g(x: Int): Nothing }): Int = obj.g(1)
+
+    assertEquals("caught", callF(Failing))
+    assertThrows(classOf[Failure], callG(Failing))
+  }
+
+  @Test def shouldThrowWhenNothingMethodReturns(): Unit = {
+    class A { def f: String = "value" }
+    def callF(obj: Any): Int = obj.asInstanceOf[{ def f: Nothing }].f
+
+    assertThrows(classOf[ClassCastException], callF(new A))
+  }
 }
