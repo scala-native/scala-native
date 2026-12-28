@@ -1,0 +1,12 @@
+--- 2.13.18/scala/util/Properties.scala
++++ overrides-2/scala/util/Properties.scala
+@@ -23,6 +23,9 @@
+   /** Scala manifest attributes.
+    */
+   val ScalaCompilerVersion = new AttributeName("Scala-Compiler-Version")
++
++  // Scala Native specific: library.properties is not embedded as a resource
++  override protected lazy val scalaProps: java.util.Properties = LibraryProperties.load()
+ }
+ 
+ private[scala] trait PropertiesTrait {

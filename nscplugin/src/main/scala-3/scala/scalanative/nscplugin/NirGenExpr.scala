@@ -3453,15 +3453,39 @@ trait NirGenExpr(using Context) {
         case ty =>
           ty
       }
-      buf.call(
-        nir.Type.Function(
-          selectedValue.ty :: boxedFormalParamTypeRefs,
-          nir.Rt.Object
-        ),
-        dynMethod,
-        selectedValue :: actualArgs,
-        unwind
+      wrapInvocationTarget { unwindToWrapper =>
+        buf.call(
+          nir.Type.Function(
+            selectedValue.ty :: boxedFormalParamTypeRefs,
+            nir.Rt.Object
+          ),
+          dynMethod,
+          selectedValue :: actualArgs,
+          unwindToWrapper
+        )
+      }
+    }
+
+    /** Wraps exceptions thrown by `genCall` like
+     *  java.lang.reflect.Method.invoke
+     */
+    private def wrapInvocationTarget(
+        genCall: nir.Next => nir.Val
+    )(using nir.SourcePosition): nir.Val = {
+      val handler, normaln = fresh()
+      val thrown, exc = nir.Val.Local(fresh(), nir.Rt.Throwable)
+      val res = genCall(
+        nir.Next.Unwind(thrown, nir.Next.Label(handler, Seq(thrown)))
       )
+      buf.jump(nir.Next(normaln))
+      buf.label(handler, Seq(exc))
+      genApplyModuleMethod(
+        defnNir.RuntimePackageClass,
+        defnNir.RuntimePackage_throwInvocationTarget,
+        Seq(ValTree(exc)())
+      )
+      buf.label(normaln)
+      res
     }
 
     private def labelExcludeUnitValue(label: nir.Local, value: nir.Val.Local)(

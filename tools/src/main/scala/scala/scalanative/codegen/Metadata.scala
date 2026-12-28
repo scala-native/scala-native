@@ -214,14 +214,40 @@ private[scalanative] class Metadata(
   /** Key of a trait in itables, see StableHash.traitKey */
   def traitKey(trt: Trait): Int = traitKeys(trt)
 
-  /** Traits implemented by the class or trait, ordered by name, as seen by
-   *  reflection: without array markers.
+  /** Result of `Class.getInterfaces`: direct parents in declaration order. Like
+   *  in the bytecode of scalac, without the ones inherited through another
+   *  parent. Classes of the JDK are not compiled by scalac and keep them.
    */
-  def interfaces(info: ScopeInfo): Seq[Trait] =
-    implementedTraits(info)(!isArrayMarker(_))
+  def interfaces(info: ScopeInfo): Seq[Trait] = info match {
+    // Declared by runtime.Array, the superclass of all array classes
+    case cls: Class if isAt(cls, 1, nir.Rt.GenericArray.name) =>
+      lineage(cls)(1).traits
+    case cls: Class => directInterfaces(cls, cls.traits, cls.parent)
+    case trt: Trait => directInterfaces(trt, trt.traits, None)
+  }
 
-  /** Traits in the itable of the class: its interfaces and the array markers
-   *  used by type tests.
+  private def directInterfaces(
+      info: ScopeInfo,
+      traits: Seq[Trait],
+      superclass: Option[Class]
+  ): Seq[Trait] = {
+    val declared = traits.distinct.filterNot(isArrayMarker)
+    if (isJavaClass(info)) declared
+    else {
+      val parents = declared ++ superclass
+      declared.filterNot(trt => parents.exists(p => p != trt && p.is(trt)))
+    }
+  }
+
+  /** Traits extended by `trt` that are not in `direct`, its `interfaces` */
+  def inheritedInterfaces(trt: Trait, direct: Seq[Trait]): Seq[Trait] =
+    implementedTraits(trt)(t => !isArrayMarker(t) && !direct.contains(t))
+
+  private def isJavaClass(info: ScopeInfo): Boolean =
+    info.name.id.startsWith("java.") || info.name.id.startsWith("javax.")
+
+  /** Traits in the itable of the class: all implemented ones and the array
+   *  markers used by type tests.
    */
   def itableTraits(cls: Class): Seq[Trait] =
     implementedTraits(cls)(traitKeys.contains)
