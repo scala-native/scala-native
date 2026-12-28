@@ -456,9 +456,12 @@ class PostInlineNativeInterop extends PluginPhase with VarHandleInterop {
         args(1)
       )
     // The field stores the underlying value, while the updater would read and
-    // write it boxed.
-    if expectedPrimitiveType.isEmpty && expectedType.typeSymbol.isDerivedValueClass
-    then
+    // write it boxed. `isDerivedValueClass` is not a member of symbols in every
+    // supported version of the compiler.
+    val expectedClass = expectedType.typeSymbol
+    if expectedPrimitiveType.isEmpty && expectedClass.isValueClass &&
+        !expectedClass.isPrimitiveValueClass &&
+        expectedClass != defn.AnyValClass then
       return fail(
         s"Atomic reference field updater can not use value class ${expectedType.show} for field $fieldName",
         args(1)
