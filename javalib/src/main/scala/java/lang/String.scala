@@ -1910,11 +1910,12 @@ for (cp <- 0 to Character.MAX_CODE_POINT) {
   }
 
   private final val REGEX_METACHARACTERS = ".$()[{^?*+\\"
-  @inline private def isRegexMeta(c: Char) =
-    REGEX_METACHARACTERS.indexOf(c) >= 0
+  // Surrogates are left to the regex, which does not match a half of a pair
+  @inline private def isLiteral(c: Char) =
+    REGEX_METACHARACTERS.indexOf(c) < 0 && !Character.isSurrogate(c)
 
   // "\\" + c matches c literally, unless c is an ASCII letter or digit
-  // (a construct) or a surrogate (regex matches code points).
+  // (a construct) or a surrogate, as above.
   @inline private def isEscapedLiteral(c: Char) =
     !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
       (c >= '0' && c <= '9') || Character.isSurrogate(c))
@@ -1927,7 +1928,7 @@ for (cp <- 0 to Character.MAX_CODE_POINT) {
       Array("")
     } else {
       expr.length() match {
-        case 1 if !isRegexMeta(expr.charAt(0)) => fastSplit(expr.charAt(0), max)
+        case 1 if isLiteral(expr.charAt(0)) => fastSplit(expr.charAt(0), max)
         case 2 if expr.charAt(0) == '\\' && isEscapedLiteral(expr.charAt(1)) =>
           fastSplit(expr.charAt(1), max)
         case _ => Pattern.compile(expr).split(this, max)

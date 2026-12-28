@@ -79,6 +79,3 @@ scala/io/SourceTest.scala#loadFromResource
 
 # BoxesRunTime.equalsNumChar(null, char) throws NullPointerException
 scala/runtime/BoxesRunTimeTest.scala#`compare null Num and Char`
-
-# String.split by a surrogate character splits surrogate pairs
-scala/collection/StringOpsTest.scala#splitByChar
