@@ -1479,7 +1479,9 @@ private[codegen] abstract class AbstractCodeGen(
           t,
           result(),
           count = value(n),
-          align = ir.Alignment(platform.sizeOfPtr)
+          align = ir.Alignment(
+            MemoryLayout.variableAlignmentOf(ty).toInt.max(platform.sizeOfPtr)
+          )
         )
         dbgLocalVariable(inst.id, ty)(inst.pos, inst.scopeId)
 

@@ -577,6 +577,11 @@ def update(array: Array[Int], index: Int)(f: Int => Int): Unit = {
 `var`s of traits, and in fields and arrays for the types that are boxed there,
 e.g. `Ptr` and `UInt`. These work behind pointers.
 
+An atomic operation needs an address aligned to the size of the value. Fields of
+classes, elements of arrays and memory of `stackalloc` always are. Mind 64-bit
+values in C structs and in memory allocated by hand on 32-bit platforms: x86
+Linux aligns such a member of a struct to 4 bytes only.
+
 In Scala 2 the operations that take a value do not compile for a variable of a
 type with a wildcard, such as `Foo[_]`: declare it as e.g. `Foo[AnyRef]`.
 

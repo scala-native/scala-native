@@ -118,7 +118,7 @@ private[codegen] class CommonMemoryLayouts(implicit meta: Metadata) {
           meta.lockWordType.toList ::: // optional, multithreading only
           nir.Type.Int :: // length
           nir.Type.Int :: // stride (used only by GC)
-          Nil
+          meta.arrayHeaderPadding.map(_.ty)
       ) {
     final val RttiIdx = Common.RttiIdx
     final val LockWordIdx = Common.LockWordIdx

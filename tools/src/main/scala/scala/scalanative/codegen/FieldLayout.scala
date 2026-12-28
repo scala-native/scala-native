@@ -25,13 +25,10 @@ private[codegen] class FieldLayout(cls: Class)(implicit meta: Metadata) {
     if (usesCustomAlignment) {
       assert(!isArray) // Only regular object can have custom alignmet
       val fields = entries.sortBy(_.attrs.align.flatMap(_.group))
-      val layout = MemoryLayout.ofAlignedFields(fields)
-      (fields, layout)
-    } else {
-      val rttiHeader = if (isArray) ArrayHeader else ObjectHeader
-      val layout = MemoryLayout(rttiHeader.layout +: entries.map(_.ty))
-      (entries, layout)
-    }
+      (fields, MemoryLayout.ofFields(fields))
+    } else if (isArray)
+      (entries, MemoryLayout(ArrayHeader.layout +: entries.map(_.ty)))
+    else (entries, MemoryLayout.ofFields(entries))
   }
 
   val struct = nir.Type.StructValue(layout.tys.map(_.ty))

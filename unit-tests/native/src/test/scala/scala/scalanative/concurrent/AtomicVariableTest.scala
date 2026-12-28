@@ -7,6 +7,8 @@ import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 
 import scala.scalanative.concurrent.atomic._
 import scala.scalanative.meta.LinktimeInfo.isMultithreadingEnabled
+import scala.scalanative.runtime.Intrinsics.{castRawPtrToLong, classFieldRawPtr}
+import scala.scalanative.runtime.{RawPtr, toRawPtr}
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 
@@ -27,6 +29,14 @@ object AtomicVariableTest {
     def nextHidden() = hidden.atomic.fetchAdd(1)
     def nextState() = this.state.atomic.fetchAdd(1L)
     class Inner { def nextHidden() = hidden.atomic.fetchAdd(1) }
+  }
+
+  class Mixed {
+    var int = 1
+    var long = 1L
+    var byte: Byte = 1
+    var double = 1.0
+    var last = 1L
   }
 
   object Global { var count = 0 }
@@ -70,6 +80,31 @@ class AtomicVariableTest {
     assertEquals(7L, f.nextState())
     assertEquals(8L, f.nextState())
     assertEquals(1, f.base)
+  }
+
+  @Test def alignmentOf64BitValues(): Unit = {
+    def check(name: String, address: RawPtr) =
+      assertEquals(name, 0L, castRawPtrToLong(address) & 7)
+    val m = new Mixed
+    m.int += 1
+    m.byte = 2
+    m.double += m.int + m.byte
+    assertEquals(1L, m.long.atomic.fetchAdd(1L))
+    assertEquals(1L, m.last.atomic.fetchAdd(1L))
+    check("long", classFieldRawPtr(m, "long"))
+    check("double", classFieldRawPtr(m, "double"))
+    check("last", classFieldRawPtr(m, "last"))
+
+    val longs = new Array[Long](3)
+    val doubles = Array(1.0, 2.0)
+    assertEquals(0L, longs(1).atomic.fetchAdd(1L))
+    assertEquals(1L, longs(1))
+    check("Array[Long]", toRawPtr(longs.at(1)))
+    check("Array[Double]", toRawPtr(doubles.at(1)))
+
+    val slot = stackalloc[Long]()
+    assertEquals(0L, (!slot).atomic.fetchAdd(1L))
+    check("stackalloc", toRawPtr(slot))
   }
 
   @Test def castArray(): Unit = {

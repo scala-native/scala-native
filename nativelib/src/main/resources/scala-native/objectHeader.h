@@ -159,6 +159,9 @@ typedef struct {
     ObjectHeader header;
     int32_t length;
     int32_t stride;
+#if UINTPTR_MAX == UINT32_MAX && !defined(USES_LOCKWORD)
+    int32_t padding; // elements of 64 bits have to be 8-byte aligned
+#endif
 } ArrayHeader;
 
 typedef struct {

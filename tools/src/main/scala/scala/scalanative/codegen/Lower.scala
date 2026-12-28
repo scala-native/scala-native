@@ -2753,6 +2753,7 @@ private[scalanative] object Lower {
             meta.lockWordVals :::
             charsLength ::
             nir.Val.Int(stride) ::
+            meta.arrayHeaderPadding :::
             payload :: Nil
         )
       )
