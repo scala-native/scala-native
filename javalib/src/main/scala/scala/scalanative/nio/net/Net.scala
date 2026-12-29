@@ -44,7 +44,8 @@ import scala.scalanative.unsigned._
  *  ships NIR, not class files, so user code cannot compile against it.
  */
 object Net {
-  import IOPoller.{NoDeadline, Read, Write}
+  import IOPoller.Interest.{Read, Write}
+  import IOPoller.NoDeadline
 
   // ---------------------------------------------------------------------------
   // Protocol families (N6)

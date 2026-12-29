@@ -4,7 +4,7 @@ import java.net.{InetAddress, InetSocketAddress}
 import java.nio.ByteBuffer
 import java.nio.channels.{ServerSocketChannel, SocketChannel}
 import java.util.concurrent._
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
 
 import scala.jdk.CollectionConverters._
 
@@ -148,5 +148,35 @@ class SocketChannelParkingTest {
       assertFalse(pt.isAlive())
       assertEquals(2, results.size())
     } finally { c1.close(); s1.close(); c2.close(); s2.close(); server.close() }
+  }
+
+  /** Connections queued while nobody waits must all be accepted: the listener's
+   *  edges are kept, and accept waits only after EAGAIN.
+   */
+  @Test def blockingAcceptTakesEveryQueuedConnection(): Unit = {
+    val server = ServerSocketChannel.open()
+    server.bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0))
+    val addr = server.getLocalAddress()
+    val clients = (0 until 4).map(_ => SocketChannel.open())
+    try {
+      // The first accept parks (nothing queued yet), making the listener's
+      // entry persistent.
+      val firstError = new AtomicReference[java.lang.Throwable]()
+      val first = IOPollerTest.startVirtual {
+        try server.accept().close()
+        catch { case e: java.lang.Throwable => firstError.set(e) }
+      }
+      Thread.sleep(20)
+      clients(0).connect(addr)
+      assertTrue("first accept", joined(first, Bound))
+      assertNull("first accept failed", firstError.get())
+      clients.drop(1).foreach(_.connect(addr)) // queued in the backlog
+      IOPollerTest.inVirtual(
+        for (_ <- 1 until clients.size) server.accept().close()
+      )
+    } finally {
+      clients.foreach(_.close())
+      server.close()
+    }
   }
 }

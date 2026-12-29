@@ -11,9 +11,8 @@ import scala.scalanative.posix.sys.socket
 import scala.scalanative.posix.sys.types.pthread_t
 import scala.scalanative.posix.{fcntl, unistd}
 import scala.scalanative.runtime.IOPoller
-import scala.scalanative.runtime.io.{
-  BuiltinIOPoller, IOWait, ReadyCallback, Wakeup
-}
+import scala.scalanative.runtime.io.unix.Wakeup
+import scala.scalanative.runtime.io.{BuiltinIOPoller, IOWait, ReadyCallback}
 import scala.scalanative.unsafe._
 
 /** Owns one non-blocking socket descriptor (N1, N3).
@@ -261,7 +260,7 @@ final class NetFd(val fd: Int, stream: Boolean = true)
   }
 
   /** Before a call that may block, under a lease, by the only such thread for
-   *  `events` (`IOPoller.Read` or `IOPoller.Write`); throws
+   *  `events` (`IOPoller.Interest.Read` or `IOPoller.Interest.Write`); throws
    *  `AsynchronousCloseException` once closed. Pair with [[endDirect]]. After a
    *  close the call fails or returns early (EOF, `EINTR`, `EPIPE`, `EBADF`,
    *  `ENOTSOCK`): check [[checkNotClosed]] before reading its result.
@@ -270,7 +269,7 @@ final class NetFd(val fd: Int, stream: Boolean = true)
     val suspended = lockQuietly()
     try {
       if (closing) throw new AsynchronousCloseException()
-      if (events == IOPoller.Read) {
+      if (events == IOPoller.Interest.Read) {
         readerInCall = true
         readerThread = currentThread()
       } else {
@@ -302,7 +301,7 @@ final class NetFd(val fd: Int, stream: Boolean = true)
   def endDirect(events: Int): Unit = {
     val suspended = lockQuietly()
     try
-      if (events == IOPoller.Read) readerInCall = false
+      if (events == IOPoller.Interest.Read) readerInCall = false
       else writerInCall = false
     finally unlock(suspended)
   }
@@ -357,10 +356,10 @@ final class NetFd(val fd: Int, stream: Boolean = true)
   private def addOwner(p: IOPoller): Unit =
     if (!owners.exists(_ eq p)) owners ::= p
 
-  /** Waits until the fd may be ready for `events` (`IOPoller.Read` or
-   *  `IOPoller.Write`), the deadline passes, or the fd is closed; spurious
-   *  returns are allowed. The caller holds a lease and is the only waiter for
-   *  that direction.
+  /** Waits until the fd may be ready for `events` (`IOPoller.Interest.Read` or
+   *  `IOPoller.Interest.Write`), the deadline passes, or the fd is closed;
+   *  spurious returns are allowed. The caller holds a lease and is the only
+   *  waiter for that direction.
    */
   def await(events: Int, deadlineNanos: Long): Unit = {
     val poller = IOWait.currentPoller()
@@ -376,7 +375,7 @@ final class NetFd(val fd: Int, stream: Boolean = true)
           cancelFd = cancel.readFd
         }
       } else {
-        if (events == IOPoller.Read) readerPoller = poller
+        if (events == IOPoller.Interest.Read) readerPoller = poller
         else writerPoller = poller
         addOwner(poller)
       }
@@ -390,7 +389,7 @@ final class NetFd(val fd: Int, stream: Boolean = true)
       val suspendedAgain = lockQuietly()
       try {
         if (poller != null) {
-          if (events == IOPoller.Read) readerPoller = null
+          if (events == IOPoller.Interest.Read) readerPoller = null
           else writerPoller = null
         } else if (cancelFd >= 0) {
           cancelUsers -= 1

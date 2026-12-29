@@ -30,11 +30,11 @@ class NetFdTest {
       try {
         nfd.acquire()
         leased = true
-        nfd.beginDirect(IOPoller.Read)
+        nfd.beginDirect(IOPoller.Interest.Read)
         started.countDown()
         val rc =
           try IOTestUtils.readByte(nfd.fd)
-          finally nfd.endDirect(IOPoller.Read)
+          finally nfd.endDirect(IOPoller.Interest.Read)
         nfd.checkNotClosed()
         outcome = new AssertionError(s"read returned $rc while open")
       } catch {
