@@ -5,8 +5,8 @@ import java.nio.channels.spi.SelectorProvider
 import java.util.concurrent.locks.ReentrantLock
 
 import scala.scalanative.meta.LinktimeInfo.isWindows
-import scala.scalanative.nio.FdIO
 import scala.scalanative.nio.net.{Net, NetFd}
+import scala.scalanative.nio.{FdIO, SelectorWait}
 import scala.scalanative.runtime.io.{EventQueue, IOWait}
 
 /* The default Pipe: a pipe(2) whose ends are owned by NetFds, so they share
@@ -105,13 +105,13 @@ private[channels] object PipeImpl {
 
     private[channels] def selectorFd: Int = nfd.fd
 
-    private[channels] def eventInterest(ops: Int): Int =
-      if ((ops & SelectionKey.OP_READ) != 0) EventQueue.Read else 0
+    private[channels] def eventInterest(ops: Int): SelectorWait.Interest =
+      if ((ops & SelectionKey.OP_READ) != 0) SelectorWait.Interest.Read else 0
 
     // EOF (the sink closed) and errors make the source readable: the next
     // read reports them.
-    private[channels] def readyOps(flags: Int): Int = {
-      import EventQueue.{Error, HangUp, Readable}
+    private[channels] def readyOps(flags: EventQueue.Readiness): Int = {
+      import EventQueue.Readiness.{Error, HangUp, Readable}
       if ((flags & (Readable | Error | HangUp)) != 0) SelectionKey.OP_READ
       else 0
     }
@@ -165,12 +165,12 @@ private[channels] object PipeImpl {
 
     private[channels] def selectorFd: Int = nfd.fd
 
-    private[channels] def eventInterest(ops: Int): Int =
-      if ((ops & SelectionKey.OP_WRITE) != 0) EventQueue.Write else 0
+    private[channels] def eventInterest(ops: Int): SelectorWait.Interest =
+      if ((ops & SelectionKey.OP_WRITE) != 0) SelectorWait.Interest.Write else 0
 
     // A closed source makes the sink writable: the next write fails.
-    private[channels] def readyOps(flags: Int): Int = {
-      import EventQueue.{Error, HangUp, Writable}
+    private[channels] def readyOps(flags: EventQueue.Readiness): Int = {
+      import EventQueue.Readiness.{Error, HangUp, Writable}
       if ((flags & (Writable | Error | HangUp)) != 0) SelectionKey.OP_WRITE
       else 0
     }
