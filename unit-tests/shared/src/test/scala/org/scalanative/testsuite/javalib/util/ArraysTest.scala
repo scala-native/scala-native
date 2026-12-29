@@ -1049,6 +1049,47 @@ class ArraysTest {
     assertFalse(Arrays.equals(a1, Array[Long](1L, -7L, 11L, 20L)))
   }
 
+  // At every length around 32 bytes, where comparing the bytes inline gives
+  // way to memcmp, and with the highest bit of any one element flipped
+  @Test def equals_OneElementDiffers(): Unit = {
+    for (n <- 0 to 40) {
+      val bools = Array.tabulate[Boolean](n)(_ % 3 == 0)
+      val bytes = Array.tabulate[Byte](n)(_.toByte)
+      val chars = Array.tabulate[Char](n)(_.toChar)
+      val shorts = Array.tabulate[Short](n)(_.toShort)
+      val ints = Array.tabulate[Int](n)(identity)
+      val longs = Array.tabulate[Long](n)(_.toLong)
+      assertTrue(s"Boolean, length $n", Arrays.equals(bools, bools.clone()))
+      assertTrue(s"Byte, length $n", Arrays.equals(bytes, bytes.clone()))
+      assertTrue(s"Char, length $n", Arrays.equals(chars, chars.clone()))
+      assertTrue(s"Short, length $n", Arrays.equals(shorts, shorts.clone()))
+      assertTrue(s"Int, length $n", Arrays.equals(ints, ints.clone()))
+      assertTrue(s"Long, length $n", Arrays.equals(longs, longs.clone()))
+
+      for (i <- 0 until n) {
+        val at = s"length $n, at $i"
+        val bools2 = bools.clone()
+        bools2(i) = !bools2(i)
+        assertFalse(s"Boolean, $at", Arrays.equals(bools, bools2))
+        val bytes2 = bytes.clone()
+        bytes2(i) = (bytes2(i) ^ Byte.MinValue).toByte
+        assertFalse(s"Byte, $at", Arrays.equals(bytes, bytes2))
+        val chars2 = chars.clone()
+        chars2(i) = (chars2(i) ^ 0x8000).toChar
+        assertFalse(s"Char, $at", Arrays.equals(chars, chars2))
+        val shorts2 = shorts.clone()
+        shorts2(i) = (shorts2(i) ^ Short.MinValue).toShort
+        assertFalse(s"Short, $at", Arrays.equals(shorts, shorts2))
+        val ints2 = ints.clone()
+        ints2(i) ^= Int.MinValue
+        assertFalse(s"Int, $at", Arrays.equals(ints, ints2))
+        val longs2 = longs.clone()
+        longs2(i) ^= Long.MinValue
+        assertFalse(s"Long, $at", Arrays.equals(longs, longs2))
+      }
+    }
+  }
+
   @Test def equals_Floats(): Unit = {
     val a1 = Array[Float](1.1f, -7.4f, 10.0f)
 

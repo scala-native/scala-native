@@ -201,20 +201,61 @@ class ClassTest {
     assertTrue(classOf[java.lang.Runnable].isInterface)
   }
 
+  private def assertInterfaces(cls: Class[_], expected: Class[_]*): Unit =
+    assertEquals(cls.toString, expected.toList, cls.getInterfaces().toList)
+
   @Test def getInterfaces(): Unit = {
-    def hasInterfaces(cls: Class[_], expected: Set[Class[_]]) = {
-      val interfaces = cls.getInterfaces().toSet
-      val diff = interfaces.diff(expected)
-      assertTrue(
-        s"For ${cls}\nExpected: ${expected}\nGot:${interfaces}",
-        diff.isEmpty
-      )
-    }
-    hasInterfaces(classOf[A], Set(classOf[X]))
-    hasInterfaces(classOf[B], Set(classOf[X], classOf[Y]))
-    hasInterfaces(classOf[C], Set())
-    hasInterfaces(classOf[X], Set())
-    hasInterfaces(classOf[Y], Set(classOf[X]))
+    assertInterfaces(classOf[A], classOf[X])
+    assertInterfaces(classOf[B], classOf[Y])
+    assertInterfaces(classOf[C])
+    assertInterfaces(classOf[X])
+    assertInterfaces(classOf[Y], classOf[X])
+  }
+
+  @Test def getInterfacesDropsRedundantParents(): Unit = {
+    import ClassTestInterfaces._
+    assertInterfaces(classOf[C1], classOf[T2])
+    assertInterfaces(classOf[C2], classOf[T4], classOf[T5])
+    assertInterfaces(classOf[C3], classOf[T5])
+    assertInterfaces(classOf[C4])
+    assertInterfaces(classOf[C5], classOf[T5], classOf[T2])
+    assertInterfaces(classOf[T6], classOf[T5], classOf[T3])
+  }
+
+  @Test def getInterfacesOfJavaClasses(): Unit = {
+    // Scala 2.12 compiles Cloneable in javalib to scala.Cloneable
+    val arrayListInterfaces = classOf[java.util.ArrayList[_]]
+      .getInterfaces()
+      .toList
+      .filterNot(classOf[java.lang.Cloneable].isAssignableFrom(_))
+    assertEquals(
+      List(
+        classOf[java.util.List[_]],
+        classOf[java.util.RandomAccess],
+        classOf[java.io.Serializable]
+      ),
+      arrayListInterfaces
+    )
+    assertInterfaces(
+      classOf[java.util.Set[_]],
+      classOf[java.util.Collection[_]]
+    )
+  }
+
+  @Test def isAssignableFromInheritedInterfaces(): Unit = {
+    import ClassTestInterfaces._
+    for (cls <- Seq[Class[_]](
+          classOf[T4],
+          classOf[T6],
+          classOf[C2],
+          classOf[C4]
+        ))
+      for (trt <- Seq[Class[_]](classOf[T1], classOf[T2], classOf[T3]))
+        assertTrue(s"$trt from $cls", trt.isAssignableFrom(cls))
+    assertTrue(classOf[T5].isAssignableFrom(classOf[T6]))
+    assertFalse(classOf[T5].isAssignableFrom(classOf[T4]))
+    assertFalse(classOf[T4].isAssignableFrom(classOf[T6]))
+    assertFalse(classOf[T2].isAssignableFrom(classOf[T1]))
   }
 
   @Test def getSuperClass(): Unit = {
@@ -347,4 +388,18 @@ class ClassTest {
 
 object ClassTestModule {
   class NestedClass
+}
+
+object ClassTestInterfaces {
+  trait T1
+  trait T2 extends T1
+  trait T3 extends T2
+  trait T4 extends T3
+  trait T5
+  trait T6 extends T5 with T3 with T1
+  class C1 extends T2
+  class C2 extends C1 with T4 with T5 with T1 with T2
+  class C3 extends C1 with T5
+  class C4 extends C2 with T5
+  class C5 extends T5 with T1 with T2
 }

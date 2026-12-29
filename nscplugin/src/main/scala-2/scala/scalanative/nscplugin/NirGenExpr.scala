@@ -666,7 +666,7 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
       val Throw(exprp) = tree
       val res = genExpr(exprp)
       buf.raise(res, unwind)(tree.pos)
-      nir.Val.Unit
+      nir.Val.Zero(nir.Type.Nothing)
     }
 
     def genReturn(tree: Return): nir.Val = {
@@ -683,7 +683,7 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
           value
         }
       buf.ret(retv)
-      nir.Val.Unit
+      nir.Val.Zero(nir.Type.Nothing)
     }
 
     def genLiteral(lit: Literal): nir.Val = {
@@ -914,15 +914,15 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
       val implCaptureTypes =
         captureTypes.flatMap(nir.LambdaDescriptor.normalizeCaptureType)
       val samSyms = functionMethodSymbols(tree)
+      val samSigs = samSyms.map(sigOf)
       // The specialized apply takes primitives, its callers need no boxing
       val samSym =
         if (!isFunctionSymbol(funSym)) samSyms.head
         else
           specializedApplySymbol(tree, unspecializedSymbol(funSym))
             .getOrElse(samSyms.head)
-      def sigOf(sym: Symbol) = genName(sym).asInstanceOf[nir.Global.Member].sig
       val samSig = sigOf(samSym)
-      val bridges = samSyms.filter(_ != samSym).map(sigOf)
+      val bridges = samSigs.filter(_ != samSig)
       val hasValidBridges = bridges.isEmpty || {
         !hasValueClassTypes(tree) &&
         bridges.forall(nir.LambdaDescriptor.canBridge(samSig, _))
@@ -935,7 +935,8 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
           traits = Seq(genTypeName(funSym)),
           sam = samSig,
           captureTypes = implCaptureTypes,
-          bridges = bridges
+          bridges = bridges,
+          reflectiveSig = reflectiveSig(tree, samSigs)
         )
         val sigTypes = desc.samParamTypes
         val retType = desc.samResultType
@@ -1068,8 +1069,8 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
 
       // Generate methods that implement SAM interface each of the required signatures.
 
-      functionMethodSymbols(tree).foreach { funSym =>
-        val funSig = genName(funSym).asInstanceOf[nir.Global.Member].sig
+      val samSigs = functionMethodSymbols(tree).map(sigOf)
+      (samSigs ++ reflectiveSig(tree, samSigs)).foreach { funSig =>
         val funName = anonName.member(funSig)
 
         val selfType = nir.Type.Ref(anonName)
@@ -1225,6 +1226,11 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
             tpe != sym.tpe.resultType
         }
       }
+      if (shouldBox) resTyEnteringPosterasure match {
+        case tpe: ErasedValueType if AtomicClasses.contains(tpe.valueClazz) =>
+          reporter.error(callTree.pos, AtomicInterop.Boxed)
+        case _ => ()
+      }
       buf.ret(
         if (!shouldBox) res
         else
@@ -1338,7 +1344,7 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
         for (sam <- samInfo.sam :: samBridges) {
           // Remove duplicates, e.g., if we override the same method declared
           // in two super traits.
-          val sig = genName(sam).asInstanceOf[nir.Global.Member].sig
+          val sig = sigOf(sam)
           if (seenSignatures.add(sig))
             samsBuilder += sam
         }
@@ -1347,16 +1353,50 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
       }
     }
 
+    private def sigOf(sym: Symbol): nir.Sig =
+      genMethodName(sym).sig
+
+    /* `apply(String)Object` for a lambda of type `String => T`: structural
+     * calls look for the parameter types of the lambda, erased to Object in
+     * its SAM, the first of `samSigs`. As on the JVM, primitives and value
+     * classes stay boxed (scala/bug#10334).
+     */
+    private def reflectiveSig(
+        tree: Function,
+        samSigs: Seq[nir.Sig]
+    ): Option[nir.Sig] = {
+      val nir.Sig.Method(id, samParams :+ result, scope) =
+        samSigs.head.unmangled: @unchecked
+      val params = posterasureTypes(tree).tail.zip(samParams).map {
+        case (tpe, samParam)
+            if tpe.isInstanceOf[ErasedValueType] ||
+              isPrimitiveValueType(tpe) || tpe.typeSymbol.isBottomClass =>
+          samParam
+        case (tpe, _) => genType(tpe)
+      }
+      if (params == samParams) None
+      else {
+        val sig = nir.Sig.Method(id, params :+ result, scope).mangled
+        val proxy = sig.toProxy
+        if (samSigs.exists(_.toProxy == proxy)) None else Some(sig)
+      }
+    }
+
+    /* Result and parameter types of the lifted method, value classes are still
+     * visible in this phase.
+     */
+    private def posterasureTypes(tree: Function): List[Type] = {
+      val Function(vparams, Apply(target, _)) = tree: @unchecked
+      enteringPhase(currentRun.posterasurePhase) {
+        target.symbol.tpe.resultType :: vparams.map(_.symbol.tpe)
+      }
+    }
+
     /* Erased value classes are passed as their underlying values to the
      * lifted method: bridges to it cannot box them as java.lang primitives.
      */
-    private def hasValueClassTypes(tree: Function): Boolean = {
-      val Function(vparams, Apply(target, _)) = tree
-      enteringPhase(currentRun.posterasurePhase) {
-        (target.symbol.tpe.resultType :: vparams.map(_.symbol.tpe))
-          .exists(_.isInstanceOf[ErasedValueType])
-      }
-    }
+    private def hasValueClassTypes(tree: Function): Boolean =
+      posterasureTypes(tree).exists(_.isInstanceOf[ErasedValueType])
 
     /* `apply$mc..$sp` for the lambda's primitive types, if FunctionN has one:
      * callers use it, and its default in FunctionN boxes.
@@ -1365,11 +1405,8 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
         tree: Function,
         functionSym: Symbol
     ): Option[Symbol] = {
-      val Function(vparams, Apply(target, _)) = tree
-      // Value classes, never specialized, are still visible here
-      val types = enteringPhase(currentRun.posterasurePhase) {
-        target.symbol.tpe.resultType :: vparams.map(_.symbol.tpe)
-      }
+      // Value classes are never specialized
+      val types = posterasureTypes(tree)
       val tags = types.flatMap(tpe => abbrvTag.get(tpe.typeSymbol))
       if (tags.length != types.length) None
       else {
@@ -1443,11 +1480,11 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
         val values = self +: args
 
         val call = buf.call(signature, method, values, unwind)
-        buf.as(
-          nir.Type.box.getOrElse(methodSig.ret, methodSig.ret),
-          call,
-          unwind
-        )
+        methodSig.ret match {
+          case nir.Type.Nothing => buf.genCastToNothing(call)
+          case retty            =>
+            buf.as(nir.Type.box.getOrElse(retty, retty), call, unwind)
+        }
       }
 
       // If the signature matches an array update, tests at runtime if it really is an array update.
@@ -1494,11 +1531,12 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
           )
         case Apply(_: TypeApply, _) =>
           genApplyTypeApply(app)
-        case Apply(Select(Super(_, _), _), _) =>
+        // The qualifier is an outer reference in `Outer.super[T].method`
+        case Apply(Select(Super(qual, _), _), _) =>
           genApplyMethod(
             fun.symbol,
             statically = true,
-            curMethodThis.get.get,
+            genExpr(qual),
             args
           )
         case Apply(Select(New(_), nme.CONSTRUCTOR), _) =>
@@ -1578,8 +1616,8 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
           } else if (scalaPrimitives.isPrimitive(sym)) {
             genApplyPrimitive(app)
           } else if (currentRun.runDefinitions.isBox(sym)) {
-            val arg = args.head
-            genApplyBox(arg.tpe, arg)
+            // Not the argument type, it might be Nothing
+            genApplyBox(sym.tpe.params.head.tpe, args.head)
           } else if (currentRun.runDefinitions.isUnbox(sym)) {
             genApplyUnbox(app.tpe, args.head)
           } else {
@@ -1668,6 +1706,7 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
           genSynchronized(receiverp, argp)(app.pos)
         case STACKALLOC              => genStackalloc(app)
         case CLASS_FIELD_RAWPTR      => genClassFieldRawPtr(app)
+        case FIELD_RAWPTR            => genFieldRawPtr(app)
         case SIZE_OF                 => genSizeOf(app)
         case ALIGNMENT_OF            => genAlignmentOf(app)
         case CQUOTE                  => genCQuoteOp(app)
@@ -1685,6 +1724,7 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
           else if (isCoercion(code)) genCoercion(app, receiver, code)
           else if (code >= DIV_UINT && code <= ULONG_TO_DOUBLE)
             genUnsignedOp(app, code)
+          else if (nirPrimitives.isAtomicOp(code)) genAtomicOp(app, code)
           else {
             abort(
               "Unknown primitive operation: " + sym.fullName + "(" +
@@ -1940,12 +1980,18 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
       }
     }
 
-    def negateInt(value: nir.Val)(implicit pos: nir.SourcePosition): nir.Val =
-      buf.bin(nir.Bin.Isub, value.ty, numOfType(0, value.ty), value, unwind)
-    def negateFloat(value: nir.Val)(implicit pos: nir.SourcePosition): nir.Val =
-      buf.bin(nir.Bin.Fmul, value.ty, numOfType(-1, value.ty), value, unwind)
-    def negateBits(value: nir.Val)(implicit pos: nir.SourcePosition): nir.Val =
-      buf.bin(nir.Bin.Xor, value.ty, numOfType(-1, value.ty), value, unwind)
+    def negateInt(value: nir.Val, ty: nir.Type)(implicit
+        pos: nir.SourcePosition
+    ): nir.Val =
+      buf.bin(nir.Bin.Isub, ty, numOfType(0, ty), value, unwind)
+    def negateFloat(value: nir.Val, ty: nir.Type)(implicit
+        pos: nir.SourcePosition
+    ): nir.Val =
+      buf.bin(nir.Bin.Fmul, ty, numOfType(-1, ty), value, unwind)
+    def negateBits(value: nir.Val, ty: nir.Type)(implicit
+        pos: nir.SourcePosition
+    ): nir.Val =
+      buf.bin(nir.Bin.Xor, ty, numOfType(-1, ty), value, unwind)
     def negateBool(value: nir.Val)(implicit pos: nir.SourcePosition): nir.Val =
       buf.bin(nir.Bin.Xor, nir.Type.Bool, nir.Val.True, value, unwind)
 
@@ -1959,9 +2005,9 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
 
       (opty, code) match {
         case (_: nir.Type.I | _: nir.Type.F, POS) => coerced
-        case (_: nir.Type.I, NOT)                 => negateBits(coerced)
-        case (_: nir.Type.F, NEG)                 => negateFloat(coerced)
-        case (_: nir.Type.I, NEG)                 => negateInt(coerced)
+        case (_: nir.Type.I, NOT)                 => negateBits(coerced, opty)
+        case (_: nir.Type.F, NEG)                 => negateFloat(coerced, opty)
+        case (_: nir.Type.I, NEG)                 => negateInt(coerced, opty)
         case (nir.Type.Bool, ZNOT)                => negateBool(coerced)
         case _ => abort("Unknown unary operation code: " + code)
       }
@@ -2555,6 +2601,40 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
       buf.store(ty, ptr, value, unwind, memoryOrder)
     }
 
+    def genAtomicOp(app: Apply, code: Int): nir.Val = {
+      val Apply(fun, argsp) = app
+      implicit def pos: nir.SourcePosition = app.pos
+      val args = argsp.map(genExpr)
+      val sym = fun.symbol
+      def ty = genType(sym.tpe.params(1).tpe)
+      def update(update: nir.AtomicUpdate) =
+        buf.atomicUpdate(update, ty, args(0), args(1), args(2), unwind)
+      (code: @switch) match {
+        case ATOMIC_LOAD =>
+          val resty = genType(sym.tpe.resultType)
+          buf.atomicLoad(resty, args(0), args(1), unwind)
+        case ATOMIC_STORE =>
+          buf.atomicStore(ty, args(0), args(1), args(2), unwind)
+        case ATOMIC_EXCHANGE  => update(nir.AtomicUpdate.Exchange)
+        case ATOMIC_FETCH_ADD => update(nir.AtomicUpdate.Add)
+        case ATOMIC_FETCH_SUB => update(nir.AtomicUpdate.Sub)
+        case ATOMIC_FETCH_AND => update(nir.AtomicUpdate.And)
+        case ATOMIC_FETCH_OR  => update(nir.AtomicUpdate.Or)
+        case ATOMIC_FETCH_XOR => update(nir.AtomicUpdate.Xor)
+        case ATOMIC_COMPARE_AND_SET | ATOMIC_WEAK_COMPARE_AND_SET |
+            ATOMIC_COMPARE_AND_EXCHANGE =>
+          val Seq(ptr, expected, value, success, failure) = args
+          val weak = code == ATOMIC_WEAK_COMPARE_AND_SET
+          val (found, stored) = buf
+            .cmpXchg(ty, ptr, expected, value, weak, success, failure, unwind)
+          if (code == ATOMIC_COMPARE_AND_EXCHANGE) found else stored
+        case ATOMIC_THREAD_FENCE =>
+          buf.atomicFence(args(0), singleThread = false)
+        case ATOMIC_SIGNAL_FENCE =>
+          buf.atomicFence(args(0), singleThread = true)
+      }
+    }
+
     def genRawPtrElemOp(app: Apply, code: Int): nir.Val = {
       val Apply(_, Seq(ptrp, offsetp)) = app
       implicit def pos: nir.SourcePosition = app.pos
@@ -2720,7 +2800,9 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
           val size = genExpr(sizep)
           val sizeTy = nir.Type.normalize(size.ty)
           val unboxed =
-            if (nir.Type.unbox.contains(sizeTy)) buf.unbox(sizeTy, size, unwind)
+            if (nir.Type.isNothing(sizeTy)) nir.Val.Size(0) // unreachable
+            else if (nir.Type.unbox.contains(sizeTy))
+              buf.unbox(sizeTy, size, unwind)
             else if (nir.Type.box.contains(sizeTy)) size
             else {
               reporter.error(
@@ -2850,6 +2932,26 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
 
           buf.bin(bin, ty, left, right, unwind)
       }
+    }
+
+    /** The address of the field read by the argument, see AtomicInterop. */
+    private def genFieldRawPtr(app: Apply): nir.Val = {
+      implicit val pos: nir.SourcePosition = app.pos
+      def address(tree: Tree): nir.Val = tree match {
+        case Typed(expr, _) => address(expr)
+        case Apply(TypeApply(Select(expr, nme.asInstanceOf_Ob), _), _) =>
+          address(expr)
+        case TypeApply(Select(expr, _), _) => address(expr)
+        case Apply(fun, Nil)               => address(fun)
+        case Select(qual, _)               =>
+          val sym = tree.symbol
+          val field = if (sym.isGetter) sym.accessed.orElse(sym) else sym
+          buf.field(genExpr(qual), genFieldName(field), unwind)
+        case _ =>
+          reporter.error(app.pos, "Not a field of a class")
+          nir.Val.Null
+      }
+      address(app.args.head)
     }
 
     def genClassFieldRawPtr(
@@ -3135,20 +3237,8 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
             case (_: nir.Type.PrimitiveKind, _: nir.Type.PrimitiveKind) =>
               genCoercion(value, fromty, toty)
             case _ if boxed.ty =?= boxty => boxed
-            case (_, nir.Type.Nothing)   =>
-              val runtimeNothing = genType(RuntimeNothingClass.info)
-              val isNullL, notNullL = fresh()
-              val isNull =
-                buf.comp(nir.Comp.Ieq, boxed.ty, boxed, nir.Val.Null, unwind)
-              buf.branch(isNull, nir.Next(isNullL), nir.Next(notNullL))
-              buf.label(isNullL)
-              buf.raise(nir.Val.Null, unwind)
-              buf.label(notNullL)
-              buf.as(runtimeNothing, boxed, unwind)
-              buf.unreachable(unwind)
-              buf.label(fresh())
-              nir.Val.Zero(nir.Type.Nothing)
-            case _ =>
+            case (_, nir.Type.Nothing)   => genCastToNothing(boxed)
+            case _                       =>
               val cast = buf.as(boxty, boxed, unwind)
               unboxValue(app.tpe, partial = true, cast)(app.pos)
           }
@@ -3159,6 +3249,14 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
       }
     }
 
+    /** Always throws: a failed cast, or a NullPointerException for null. */
+    private def genCastToNothing(
+        value: nir.Val
+    )(implicit pos: nir.SourcePosition): nir.Val = {
+      buf.raise(buf.as(nir.Rt.RuntimeNothing, value, unwind), unwind)
+      nir.Val.Zero(nir.Type.Nothing)
+    }
+
     def genApplyNew(app: Apply): nir.Val = {
       val Apply(fun @ Select(New(tpt), nme.CONSTRUCTOR), args) = app
       implicit val pos: nir.SourcePosition =
@@ -3166,6 +3264,8 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
 
       val tpe = tpt.tpe
       val sym = tpe.typeSymbol
+      if (AtomicClasses.contains(sym))
+        reporter.error(app.pos, AtomicInterop.Boxed)
       sym match {
         case ArrayClass =>
           genApplyNewArray(tpe.typeArgs.head, args)

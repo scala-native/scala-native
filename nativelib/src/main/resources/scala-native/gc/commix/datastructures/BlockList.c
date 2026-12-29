@@ -47,6 +47,23 @@ BlockMeta *BlockList_PopOnlyThread(BlockList *blockList,
     return head;
 }
 
+BlockMeta *BlockList_PopSizeOnlyThread(BlockList *blockList,
+                                       word_t *blockMetaStart, uint32_t size) {
+    BlockMeta *previous = NULL;
+    BlockMeta *block = (BlockMeta *)blockList->head;
+    while (block != NULL && BlockMeta_SuperblockSize(block) < size) {
+        previous = block;
+        block = BlockList_getNextBlock(blockMetaStart, block);
+    }
+    if (block == NULL)
+        return NULL;
+    if (previous == NULL)
+        blockList->head = (word_t)BlockList_getNextBlock(blockMetaStart, block);
+    else
+        previous->nextBlock = block->nextBlock;
+    return block;
+}
+
 void BlockList_Push(BlockList *blockList, word_t *blockMetaStart,
                     BlockMeta *blockMeta) {
     BlockMeta *head = (BlockMeta *)blockList->head;

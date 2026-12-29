@@ -2,7 +2,8 @@
 #define SCALANATIVE_LSDA_H
 
 /* Reader of the exception table (LSDA) LLVM emits for functions with Itanium
- * style landing pads, shared by the C and C++ exception handling code. */
+ * style landing pads, shared by the C exception handling of Unix and Windows.
+ */
 
 #include <stdbool.h>
 #include <stdint.h>

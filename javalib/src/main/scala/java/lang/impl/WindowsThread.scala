@@ -5,9 +5,8 @@ import java.util.concurrent.TimeUnit
 import scala.annotation.{switch, tailrec}
 
 import scala.scalanative.annotation._
-import scala.scalanative.libc.stdatomic._
+import scala.scalanative.concurrent.atomic._
 import scala.scalanative.meta.LinktimeInfo.isMultithreadingEnabled
-import scala.scalanative.runtime.Intrinsics.classFieldRawPtr
 import scala.scalanative.runtime._
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
@@ -37,6 +36,9 @@ private[java] class WindowsThread(
       userDefinedStackSize = userDefinedStackSize,
       WindowsThread.defaultOSStackSize
     )
+
+  // First, an allocation could fail
+  private val unparkGuard = new UnparkGuard
 
   private val parkEvent: Handle = checkedHandle("create park event") {
     CreateEventW(
@@ -72,8 +74,6 @@ private[java] class WindowsThread(
   )
 
   @volatile private var terminated = false
-  // See UnparkGuard. Not private: classFieldRawPtr needs the field kept.
-  @volatile private[impl] var unparkGuard: Int = 0
 
   private val handle: Handle = try {
     if (isMainThread) 0.toPtr // main thread
@@ -116,7 +116,7 @@ private[java] class WindowsThread(
     if (if (isMultithreadingEnabled) true else isExternalThread) {
       this.synchronized {
         terminated = true
-        UnparkGuard.close(unparkGuardAtomic)
+        unparkGuard.close()
         CloseHandle(parkEvent)
         CloseHandle(sleepEvent)
         if (waitTimer != null) CloseHandle(waitTimer)
@@ -229,15 +229,10 @@ private[java] class WindowsThread(
   }
 
   @inline override def unpark(): Unit = if (isMultithreadingEnabled) {
-    val guard = unparkGuardAtomic
-    if (!UnparkGuard.tryEnter(guard)) return
+    if (!unparkGuard.tryEnter()) return
     try withoutCarrierCompensation[Unit](SetEvent(parkEvent))
-    finally UnparkGuard.exit(guard)
+    finally unparkGuard.exit()
   }
-
-  @alwaysinline private def unparkGuardAtomic = new AtomicInt(
-    fromRawPtr(classFieldRawPtr(this, "unparkGuard"))
-  )
 
   override def sleep(millis: scala.Long): Unit =
     sleepFor(TimeUnit.MILLISECONDS.toNanos(millis))

@@ -34,12 +34,7 @@ import java.util
 import java.util.function.{Consumer, Predicate}
 import java.util.{Iterator, Objects, Spliterator, Spliterators}
 
-import scala.scalanative.annotation.alwaysinline
-import scala.scalanative.libc.stdatomic.memory_order.memory_order_relaxed
-import scala.scalanative.libc.stdatomic.{AtomicRef, PtrToAtomicRef}
-import scala.scalanative.runtime.Intrinsics.classFieldRawPtr
-import scala.scalanative.runtime.fromRawPtr
-import scala.scalanative.unsafe._
+import scala.scalanative.concurrent.atomic._
 
 /** An unbounded concurrent {@linkplain Deque deque} based on linked nodes.
  *  Concurrent insertion, removal, and access operations execute safely across
@@ -96,32 +91,25 @@ object ConcurrentLinkedDeque {
     @volatile private[concurrent] var item: E = null.asInstanceOf[E]
     @volatile private[concurrent] var next: Node[E] = null
 
-    @alwaysinline private[ConcurrentLinkedDeque] def PREV: AtomicRef[Node[E]] =
-      fromRawPtr[Node[E]](classFieldRawPtr(this, "prev")).atomic
-    @alwaysinline private[ConcurrentLinkedDeque] def ITEM: AtomicRef[E] =
-      fromRawPtr[E](classFieldRawPtr(this, "item")).atomic
-    @alwaysinline private[ConcurrentLinkedDeque] def NEXT: AtomicRef[Node[E]] =
-      fromRawPtr[Node[E]](classFieldRawPtr(this, "next")).atomic
-
     /** Constructs a new node. Uses relaxed write because item can only be seen
      *  after publication via casNext or casPrev.
      */
     def this(item: E) = {
       this()
-      ITEM.store(item, memory_order_relaxed)
+      this.item.atomic.store(item, MemoryOrder.Relaxed)
     }
 
     private[concurrent] def appendRelaxed(next: Node[E]): Unit = {
       // assert next != null;
       // assert this.next == null;
-      NEXT.store(next, memory_order_relaxed)
+      this.next.atomic.store(next, MemoryOrder.Relaxed)
     }
 
     private[concurrent] def casItem(cmp: E, `val`: E): Boolean = {
       // assert item == cmp || item == null;
       // assert cmp != null;
       // assert val == null;
-      ITEM.compareExchangeStrong(cmp, `val`)
+      item.atomic.compareAndSet(cmp, `val`)
     }
 
     private[concurrent] def lazySetNext(`val`: Node[E]): Unit = {
@@ -132,7 +120,7 @@ object ConcurrentLinkedDeque {
       // assert next == cmp || next == null;
       // assert cmp != null;
       // assert val == null;
-      NEXT.compareExchangeStrong(cmp, `val`)
+      next.atomic.compareAndSet(cmp, `val`)
     }
 
     private[concurrent] def lazySetPrev(`val`: Node[E]): Unit = {
@@ -143,7 +131,7 @@ object ConcurrentLinkedDeque {
       // assert prev == cmp || prev == null;
       // assert cmp != null;
       // assert val == null;
-      PREV.compareExchangeStrong(cmp, `val`)
+      prev.atomic.compareAndSet(cmp, `val`)
     }
   }
 
@@ -286,11 +274,6 @@ class ConcurrentLinkedDeque[E <: AnyRef]
    */
   @volatile
   @transient private var tail: Node[E] = head
-
-  @alwaysinline private def HEAD: AtomicRef[Node[E]] =
-    fromRawPtr[Node[E]](classFieldRawPtr(this, "head")).atomic
-  @alwaysinline private def TAIL: AtomicRef[Node[E]] =
-    fromRawPtr[Node[E]](classFieldRawPtr(this, "tail")).atomic
 
   private[concurrent] def prevTerminator = PREV_TERMINATOR.asInstanceOf[Node[E]]
 
@@ -1481,10 +1464,10 @@ class ConcurrentLinkedDeque[E <: AnyRef]
   override def spliterator(): Spliterator[E] = new CLDSpliterator[E](this)
 
   private def casHead(cmp: Node[E], `val`: Node[E]): Boolean =
-    HEAD.compareExchangeStrong(cmp, `val`)
+    head.atomic.compareAndSet(cmp, `val`)
 
   private def casTail(cmp: Node[E], `val`: Node[E]): Boolean =
-    TAIL.compareExchangeStrong(cmp, `val`)
+    tail.atomic.compareAndSet(cmp, `val`)
 
 // No support for ObjectInputStream in Scala Native
 //  private def writeObject(s: ObjectOutputStream): Unit

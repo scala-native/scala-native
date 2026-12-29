@@ -9,8 +9,7 @@ package java.util.concurrent
 import scala.annotation.tailrec
 
 import scala.scalanative.annotation.safePublish
-import scala.scalanative.libc.stdatomic.AtomicInt
-import scala.scalanative.runtime.{Intrinsics, fromRawPtr}
+import scala.scalanative.concurrent.atomic._
 
 abstract class CountedCompleter[T] protected (
     @safePublish private[concurrent] final val completer: CountedCompleter[_],
@@ -18,9 +17,6 @@ abstract class CountedCompleter[T] protected (
 ) extends ForkJoinTask[T] {
 
   @volatile private var pending = initialPendingCount
-  private def atomicPending = new AtomicInt(
-    fromRawPtr(Intrinsics.classFieldRawPtr(this, "pending"))
-  )
 
   protected def this(completer: CountedCompleter[_]) = this(completer, 0)
 
@@ -41,16 +37,16 @@ abstract class CountedCompleter[T] protected (
 
   final def setPendingCount(count: Int): Unit = pending = count
 
-  final def addToPendingCount(delta: Int): Unit = atomicPending.fetchAdd(delta)
+  final def addToPendingCount(delta: Int): Unit = pending.atomic.fetchAdd(delta)
 
   final def compareAndSetPendingCount(expected: Int, count: Int): Boolean =
-    atomicPending.compareExchangeStrong(expected, count)
+    pending.atomic.compareAndSet(expected, count)
 
   // internal-only weak version
   private[concurrent] final def weakCompareAndSetPendingCount(
       expected: Int,
       count: Int
-  ) = atomicPending.compareExchangeWeak(expected, count)
+  ) = pending.atomic.weakCompareAndSet(expected, count)
 
   final def decrementPendingCountUnlessZero: Int = {
     var c = 0

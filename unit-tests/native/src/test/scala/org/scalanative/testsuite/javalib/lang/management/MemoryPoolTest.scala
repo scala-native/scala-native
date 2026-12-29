@@ -8,6 +8,8 @@ import org.junit.Assert._
 import org.junit.Assume._
 import org.junit.{Before, Test}
 
+import org.scalanative.testsuite.utils.Platform
+
 import scala.scalanative.meta.LinktimeInfo
 
 class MemoryPoolTest {
@@ -112,14 +114,19 @@ class MemoryPoolTest {
     }
   }
 
-  // On a thread that ends, so that no stack keeps the arrays alive
+  // On a thread that ends, so that no stack keeps the arrays alive. `join` can
+  // return while that thread is still exiting and its stack is scanned, so
+  // stale references to the arrays are cleared before.
   private def allocateAndMeasure(p: MemoryPoolMXBean): Long = {
     assumeTrue("needs threads", LinktimeInfo.isMultithreadingEnabled)
     var used = 0L
     val thread = new Thread(() => {
-      val retained = Array.fill(16)(new Array[Byte](MiB.toInt))
-      used = p.getUsage().getUsed()
-      retained(0)(0) = 1
+      Platform.belowStackPadding {
+        val retained = Array.fill(16)(new Array[Byte](MiB.toInt))
+        used = p.getUsage().getUsed()
+        retained(0)(0) = 1
+      }
+      Platform.clobberStack()
     })
     thread.start()
     thread.join()

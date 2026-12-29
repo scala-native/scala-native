@@ -3,6 +3,8 @@ package org.scalanative.testsuite.javalib.lang
 import org.junit.Assert._
 import org.junit.Test
 
+import org.scalanative.testsuite.utils.AssertThrows.assertThrows
+
 class SynchronizedReceiverTest {
 
   @Test def receiverIsEvaluatedOnce(): Unit = {
@@ -38,5 +40,40 @@ class SynchronizedReceiverTest {
     // thread does not own and throw IllegalMonitorStateException.
     for (_ <- 1 to 3) receiver().synchronized { () }
     assertEquals(3, next)
+  }
+
+  @noinline private def nullReceiver(): AnyRef = null
+
+  @Test def nullReceiverThrowsBeforeTheBody(): Unit = {
+    var calls = 0
+    var entered = false
+    def receiver(): AnyRef = { calls += 1; nullReceiver() }
+    assertThrows(
+      classOf[NullPointerException],
+      receiver().synchronized { entered = true }
+    )
+    assertFalse("body was executed", entered)
+    assertEquals("receiver evaluations", 1, calls)
+  }
+
+  @Test def nullLiteralReceiverThrowsBeforeTheBody(): Unit = {
+    var entered = false
+    assertThrows(
+      classOf[NullPointerException],
+      (null: AnyRef).synchronized { entered = true }
+    )
+    assertFalse("body was executed", entered)
+  }
+
+  @Test def nullReceiverKeepsTheOuterLockHeld(): Unit = {
+    val outer = new Object
+    outer.synchronized {
+      assertThrows(
+        classOf[NullPointerException],
+        nullReceiver().synchronized { () }
+      )
+      // Throws IllegalMonitorStateException unless the lock is still held
+      outer.notify()
+    }
   }
 }

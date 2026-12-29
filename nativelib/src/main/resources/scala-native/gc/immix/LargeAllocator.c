@@ -99,11 +99,12 @@ static inline Chunk *LargeAllocator_getChunkForSize(LargeAllocator *allocator,
 }
 
 static Chunk *LargeAllocator_getChunk(LargeAllocator *allocator,
-                                      size_t requestedBlockSize) {
+                                      size_t requestedBlockSize, bool *zeroed) {
     size_t actualBlockSize =
         MathUtils_RoundToNextMultiple(requestedBlockSize, MIN_BLOCK_SIZE);
 
     Chunk *chunk = NULL;
+    *zeroed = false;
     if (actualBlockSize < BLOCK_TOTAL_SIZE) {
         // only need to look in free lists for chunks smaller than a block
         chunk = LargeAllocator_getChunkForSize(allocator, actualBlockSize);
@@ -113,7 +114,7 @@ static Chunk *LargeAllocator_getChunk(LargeAllocator *allocator,
         uint32_t superblockSize = (uint32_t)MathUtils_DivAndRoundUp(
             actualBlockSize, BLOCK_TOTAL_SIZE);
         BlockMeta *superblock = BlockAllocator_GetFreeSuperblock(
-            allocator->blockAllocator, superblockSize);
+            allocator->blockAllocator, superblockSize, zeroed);
         if (superblock != NULL) {
             chunk = (Chunk *)BlockMeta_GetBlockStart(
                 allocator->blockMetaStart, allocator->heapStart, superblock);
@@ -136,6 +137,7 @@ bool LargeAllocator_ReserveRecycled(LargeAllocator *allocator, size_t size) {
             ObjectMeta_SetPlaceholder(
                 Bytemap_Get(allocator->bytemap, (word_t *)chunk));
             allocator->reservedChunk = chunk;
+            allocator->reservedZeroed = false;
             return true;
         }
     }
@@ -146,13 +148,15 @@ bool LargeAllocator_Reserve(LargeAllocator *allocator, size_t size) {
     if (allocator->reservedChunk != NULL)
         return allocator->reservedChunk->size >=
                MathUtils_RoundToNextMultiple(size, MIN_BLOCK_SIZE);
-    Chunk *chunk = LargeAllocator_getChunk(allocator, size);
+    bool zeroed;
+    Chunk *chunk = LargeAllocator_getChunk(allocator, size, &zeroed);
     if (chunk == NULL)
         return false;
     // A weak-reference callback can collect again before the caller consumes
     // this reservation. Keep it recognizable as free storage during sweep.
     ObjectMeta_SetPlaceholder(Bytemap_Get(allocator->bytemap, (word_t *)chunk));
     allocator->reservedChunk = chunk;
+    allocator->reservedZeroed = zeroed;
     return true;
 }
 
@@ -160,6 +164,7 @@ word_t *LargeAllocator_tryAlloc(LargeAllocator *allocator, size_t size) {
     size_t actualBlockSize =
         MathUtils_RoundToNextMultiple(size, MIN_BLOCK_SIZE);
     Chunk *chunk = allocator->reservedChunk;
+    bool zeroed = allocator->reservedZeroed;
     // A GC callback may allocate before the failed request retries. Reusing
     // its reservation must still leave a sub-block tail; larger remainders
     // cannot be stored in the chunk free lists or described by this extent.
@@ -167,7 +172,7 @@ word_t *LargeAllocator_tryAlloc(LargeAllocator *allocator, size_t size) {
         chunk->size - actualBlockSize < BLOCK_TOTAL_SIZE)
         allocator->reservedChunk = NULL;
     else
-        chunk = LargeAllocator_getChunk(allocator, size);
+        chunk = LargeAllocator_getChunk(allocator, size, &zeroed);
     if (chunk == NULL)
         return NULL;
 
@@ -188,7 +193,8 @@ word_t *LargeAllocator_tryAlloc(LargeAllocator *allocator, size_t size) {
 #endif
     ObjectMeta_SetAllocated(objectMeta);
     word_t *object = (word_t *)chunk;
-    memset(object, 0, actualBlockSize);
+    // Of zeroed memory, only the Chunk header was written
+    memset(object, 0, zeroed ? sizeof(Chunk) : actualBlockSize);
     return object;
 }
 

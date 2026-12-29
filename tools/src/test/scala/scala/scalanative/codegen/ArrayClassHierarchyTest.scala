@@ -69,8 +69,8 @@ class ArrayClassHierarchyTest extends CodeGenSpec {
         // Markers are not visible to reflection
         for (name <- Seq("[LB;", "[[Ljava.lang.String;"))
           assertEquals(
-            Seq("java.io.Serializable", "java.lang.Cloneable").sorted,
-            names(meta.interfaces(cls(name))).sorted
+            Seq("java.lang.Cloneable", "java.io.Serializable"),
+            names(meta.interfaces(cls(name)))
           )
     }
 }

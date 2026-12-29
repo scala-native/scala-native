@@ -5,6 +5,7 @@ import org.junit.Assume._
 import org.junit.Test
 
 import scala.scalanative.annotation.nooptimize
+import scala.scalanative.concurrent.atomic.MemoryOrder.SeqCst
 import scala.scalanative.meta.LinktimeInfo
 import scala.scalanative.runtime.{GC, Intrinsics, ObjectArray, RawPtr}
 
@@ -17,10 +18,37 @@ object RawReferenceStoreTest {
   @noinline @nooptimize def put(slot: RawPtr, value: RawPtr): Unit =
     Intrinsics.storeRawPtr(slot, value)
 
-  @noinline @nooptimize def fill(array: Array[AnyRef], i: Int, v: Int): Unit =
-    put(
+  // Each operation that may store a reference; the slot holds `current`
+  val AtomicStores: Seq[String] =
+    Seq("store", "raw store", "exchange", "compareAndSet", "compareAndExchange")
+
+  @noinline @nooptimize
+  def store(op: String, slot: RawPtr, current: AnyRef, value: AnyRef): Unit = {
+    import Intrinsics._
+    op match {
+      case "raw"       => put(slot, castObjectToRawPtr(value))
+      case "store"     => atomicStore(slot, value, SeqCst)
+      case "raw store" =>
+        atomicStore(slot, castObjectToRawPtr(value), SeqCst)
+      case "exchange" =>
+        assertSame(current, atomicExchange(slot, value, SeqCst))
+      case "compareAndSet" =>
+        assertTrue(atomicCompareAndSet(slot, current, value, SeqCst, SeqCst))
+      case "compareAndExchange" =>
+        assertSame(
+          current,
+          atomicCompareAndExchange(slot, current, value, SeqCst, SeqCst)
+        )
+    }
+  }
+
+  @noinline @nooptimize
+  def fill(op: String, array: Array[AnyRef], i: Int, v: Int): Unit =
+    store(
+      op,
       array.asInstanceOf[ObjectArray].atRaw(i),
-      Intrinsics.castObjectToRawPtr(new Payload(v, ~v.toLong))
+      array(i),
+      new Payload(v, ~v.toLong)
     )
 
   @noinline @nooptimize def churn(count: Int): Long = {
@@ -52,13 +80,16 @@ class RawReferenceStoreTest {
    * one.
    */
   @Test def referencesStoredThroughRawPointersSurvive(): Unit =
-    storesSurvive(length = 512)
+    storesSurvive("raw", length = 512)
 
   // Spans several heap blocks: its start is not in the block of most slots
   @Test def referencesStoredIntoLargeArraySurvive(): Unit =
-    storesSurvive(length = 20000)
+    storesSurvive("raw", length = 20000)
 
-  private def storesSurvive(length: Int): Unit = {
+  @Test def referencesStoredAtomicallySurvive(): Unit =
+    AtomicStores.foreach(storesSurvive(_, length = 512))
+
+  private def storesSurvive(op: String, length: Int): Unit = {
     assumeFalse("requires a collecting GC", LinktimeInfo.gc.isNone)
     val array = new Array[AnyRef](length)
     System.gc()
@@ -66,7 +97,7 @@ class RawReferenceStoreTest {
     var round = 0
     while (round < 4) {
       var i = 0
-      while (i < array.length) { fill(array, i, i + round); i += 1 }
+      while (i < array.length) { fill(op, array, i, i + round); i += 1 }
       assumeTrue(
         "no collection after the stores, the heap is too large",
         churnUntilCollected()
@@ -76,9 +107,9 @@ class RawReferenceStoreTest {
         val expected = i + round
         array(i) match {
           case p: Payload =>
-            assertEquals(s"round=$round i=$i", expected.toLong, p.x)
-            assertEquals(s"round=$round i=$i", ~expected.toLong, p.y)
-          case other => fail(s"round=$round i=$i: $other")
+            assertEquals(s"$op round=$round i=$i", expected.toLong, p.x)
+            assertEquals(s"$op round=$round i=$i", ~expected.toLong, p.y)
+          case other => fail(s"$op round=$round i=$i: $other")
         }
         i += 1
       }

@@ -1,6 +1,8 @@
 import java.lang.ref.{ReferenceQueue, SoftReference, WeakReference}
 import java.util.concurrent.{CountDownLatch, TimeUnit}
 
+import scala.scalanative.meta.LinktimeInfo.isWindows
+
 object Main {
   /* Larger than the maximal heap size configured by the test runner, so the
    * allocation can never be satisfied, no matter how far the heap grows. The
@@ -186,7 +188,38 @@ object Main {
     check(referent != null, "referent")
   }
 
-  def main(args: Array[String]): Unit = {
+  /* An array of 4 GiB or more that fits in the heap: its size in bytes must not
+   * be cut down to 32 bits, which left the chunk too small for the request.
+   */
+  private def allocateHugeArray(length: Int): Unit = {
+    val array =
+      try new Array[Long](length)
+      catch {
+        case error: OutOfMemoryError =>
+          // Windows does not over-commit, it can refuse the memory
+          if (isWindows) return
+          else throw error
+      }
+    array(length - 1) = 1L
+    System.gc()
+    for (size <- 8 * 1024 to 64 * 1024 by 4 * 1024) {
+      val other = new Array[Byte](size)
+      check(other.forall(_ == 0), s"array of $size bytes is not zeroed")
+      java.util.Arrays.fill(other, 1.toByte)
+      sink = other
+    }
+    check(array.length == length, "length overwritten")
+    check(array(0) == 0L && array(length - 1) == 1L, "elements overwritten")
+  }
+
+  def main(args: Array[String]): Unit =
+    if (args.isEmpty) exhaustSmallHeap()
+    else {
+      allocateHugeArray(args(0).toInt)
+      println(s"gc-out-of-memory-error, array of ${args(0)} longs: OK")
+    }
+
+  private def exhaustSmallHeap(): Unit = {
     softReferencesClearedBeforeError()
     softReferencesClearedBeforeOversizedError()
 

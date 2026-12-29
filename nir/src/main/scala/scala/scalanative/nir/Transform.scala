@@ -78,7 +78,31 @@ trait Transform {
       Op.Comp(comp, onType(ty), onVal(lv), onVal(rv))
     case Op.Conv(conv, ty, v) =>
       Op.Conv(conv, onType(ty), onVal(v))
-    case Op.Fence(_) => op
+    case Op.Fence(_)                   => op
+    case Op.AtomicLoad(ty, ptr, order) =>
+      Op.AtomicLoad(onType(ty), onVal(ptr), onVal(order))
+    case Op.AtomicStore(ty, ptr, value, order) =>
+      Op.AtomicStore(onType(ty), onVal(ptr), onVal(value), onVal(order))
+    case Op.AtomicUpdate(update, ty, ptr, value, order) =>
+      Op.AtomicUpdate(
+        update,
+        onType(ty),
+        onVal(ptr),
+        onVal(value),
+        onVal(order)
+      )
+    case Op.CmpXchg(ty, ptr, expected, desired, weak, success, failure) =>
+      Op.CmpXchg(
+        onType(ty),
+        onVal(ptr),
+        onVal(expected),
+        onVal(desired),
+        weak,
+        onVal(success),
+        onVal(failure)
+      )
+    case Op.AtomicFence(order, singleThread) =>
+      Op.AtomicFence(onVal(order), singleThread)
 
     case Op.Classalloc(n, zone) =>
       Op.Classalloc(n, zone.map(onVal))
