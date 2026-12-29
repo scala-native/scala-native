@@ -2360,7 +2360,7 @@ private[scalanative] object Lower {
 
       def cached(id: nir.Local, cls: Class, cache: BoxCache, index: nir.Val): Unit = {
         val boxes = nir.Val.Global(cache.name, nir.Type.Ptr)
-        val box = buf.let(fresh(), nir.Op.Elem(cachedBox(cls, 0).ty, boxes, Seq(index)), unwind)
+        val box = buf.let(fresh(), nir.Op.Elem(meta.layout(cls).struct, boxes, Seq(index)), unwind)
         buf.let(id, copyOrNamedValue(id, ty, box), unwind)
       }
 
@@ -2753,6 +2753,7 @@ private[scalanative] object Lower {
             meta.lockWordVals :::
             charsLength ::
             nir.Val.Int(stride) ::
+            meta.arrayHeaderPadding :::
             payload :: Nil
         )
       )
@@ -2999,7 +3000,7 @@ private[scalanative] object Lower {
       case nir.Type.Long  => nir.Val.Long(value)
       case ty             => util.unsupported(ty)
     }
-    nir.Val.StructValue(meta.staticHeaderWord(cls) :: meta.lockWordVals ::: boxed :: Nil)
+    meta.layout(cls).staticInstance(_ => boxed)
   }
 
   val UnboxTo: Map[nir.Type, nir.Global] = nir.Type.boxClasses.map { cls =>
