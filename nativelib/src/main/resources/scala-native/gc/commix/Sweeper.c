@@ -335,6 +335,15 @@ void Sweep_applyResult(SweepResult *result, BlockAllocator *blockAllocator) {
     SweepResult_clear(result);
 }
 
+// The sweeper of the previous batch may change the flag from middle to start_me
+// meanwhile, so read it only once.
+static inline bool Sweeper_isInPreviousBatch(BlockMeta *block) {
+    uint8_t flags =
+        __atomic_load_n(&block->block.simple.flags, __ATOMIC_RELAXED);
+    return flags == block_superblock_middle ||
+           flags == block_superblock_start_me || flags == block_coalesce_me;
+}
+
 void Sweeper_Sweep(Stats *stats, atomic_uint_fast32_t *cursorDone,
                    uint32_t maxCount, MutatorThread *optionalMutatorThread) {
     Stats_RecordTimeBatch(stats, start_ns);
@@ -374,11 +383,9 @@ void Sweeper_Sweep(Stats *stats, atomic_uint_fast32_t *cursorDone,
     GC_LOG_DEBUG("Sweeper_Sweep(%p %" PRIu32 ",%p %" PRIu32, first, startIdx,
                  limit, limitIdx);
 
-    // skip superblock_middle these are handled by the previous batch
+    // Skip the blocks of a superblock handled by the previous batch.
     // `first` may be past the end of block metadata once sweep is done.
-    while (first < limit && (BlockMeta_IsSuperblockStartMe(first) ||
-                             BlockMeta_IsSuperblockMiddle(first) ||
-                             BlockMeta_IsCoalesceMe(first))) {
+    while (first < limit && Sweeper_isInPreviousBatch(first)) {
         GC_LOG_DEBUG("Sweeper_Sweep SuperblockMiddle %p %" PRIu32, first,
                      BlockMeta_GetBlockIndex(heap.blockMetaStart, first));
         startIdx += 1;
