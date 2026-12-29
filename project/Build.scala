@@ -96,6 +96,9 @@ object Build {
     import org.eclipse.jgit.api._
     import org.eclipse.jgit.transport.TagOpt
 
+    // Only the sources of a single tag are needed, the full history takes minutes to download
+    val tagRef = s"refs/tags/$ref"
+
     def incompleteClone(dir: File): Boolean =
       val objectsDir = dir / ".git" / "objects"
       objectsDir.exists &&
@@ -105,20 +108,27 @@ object Build {
       if trgDir.exists() then
         log.warn(s"Removing incomplete Scala source checkout at $trgDir")
         IO.delete(trgDir)
-      log.info(s"Cloning Scala sources from $repoURL")
+      log.info(s"Cloning Scala sources from $repoURL, ref $ref")
       IO.createDirectory(trgDir)
       new CloneCommand()
         .setDirectory(trgDir)
         .setURI(repoURL)
+        .setBranch(tagRef)
+        .setBranchesToClone(java.util.List.of(tagRef))
+        .setNoTags()
+        .setDepth(1)
         .call()
+        .close()
 
     val git = Git.open(trgDir)
     if git.getRepository.findRef(ref) == null then
-      log.info(s"Fetching tags from $repoURL")
+      log.info(s"Fetching Scala source ref $ref from $repoURL")
       git
         .fetch()
         .setRemote("origin")
-        .setTagOpt(TagOpt.FETCH_TAGS)
+        .setRefSpecs(s"+$tagRef:$tagRef")
+        .setTagOpt(TagOpt.NO_TAGS)
+        .setDepth(1)
         .call()
 
     log.info(s"Checking out Scala source ref $ref")
