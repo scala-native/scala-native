@@ -507,7 +507,7 @@ calling the constructor.
 ### lambda
 
 ``` text
-lambda[@$trait1, ..., @$traitN; "$samSig"; $captureTy1, ..., $captureTyK; "$bridgeSig1"; ...] @$impl($capture1, ..., $captureK)
+lambda[@$trait1, ..., @$traitN; "$samSig"; $captureTy1, ..., $captureTyK; "$bridgeSig1"; ...; reflective "$reflectiveSig"] @$impl($capture1, ..., $captureK)
 ```
 
 Creates an instance of a lambda (closure) implementing the single abstract
@@ -522,6 +522,11 @@ as the erased methods its SAM overrides or the specialized
 arguments are adapted to the SAM parameters and the SAM result to its result
 type, by boxing or unboxing primitives to their `java.lang` boxes or by
 casting references.
+
+The optional reflective signature has the precise parameter types of the
+lambda, e.g. `apply(String)Object` for a `String => Int`. Only reflective calls
+of structural types find this method. It is not a part of the lambda's shape
+and is linked only when the program calls its signature.
 
 Capture types are normalized: all reference types are passed as
 `java.lang.Object`. Lambdas of the same shape (interfaces, SAM and bridge
@@ -542,7 +547,8 @@ How lambdas are materialized depends on the build mode:
 -   Otherwise, in `debug` and `release-size` all lambdas of a shape share one
     subclass of it (`Shape$Fn`), whose SAM method calls `@$impl` through a
     function pointer stored in the lambda, which reduces the number of classes
-    and code size.
+    and code size. Lambdas whose reflective signature is called get a
+    dedicated subclass here as well.
 
 Optimizer treats lambdas like any other allocation: when a lambda does not
 escape, calls to its SAM method are devirtualized and the allocation is

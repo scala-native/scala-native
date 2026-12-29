@@ -914,15 +914,15 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
       val implCaptureTypes =
         captureTypes.flatMap(nir.LambdaDescriptor.normalizeCaptureType)
       val samSyms = functionMethodSymbols(tree)
+      val samSigs = samSyms.map(sigOf)
       // The specialized apply takes primitives, its callers need no boxing
       val samSym =
         if (!isFunctionSymbol(funSym)) samSyms.head
         else
           specializedApplySymbol(tree, unspecializedSymbol(funSym))
             .getOrElse(samSyms.head)
-      def sigOf(sym: Symbol) = genName(sym).asInstanceOf[nir.Global.Member].sig
       val samSig = sigOf(samSym)
-      val bridges = samSyms.filter(_ != samSym).map(sigOf)
+      val bridges = samSigs.filter(_ != samSig)
       val hasValidBridges = bridges.isEmpty || {
         !hasValueClassTypes(tree) &&
         bridges.forall(nir.LambdaDescriptor.canBridge(samSig, _))
@@ -935,7 +935,8 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
           traits = Seq(genTypeName(funSym)),
           sam = samSig,
           captureTypes = implCaptureTypes,
-          bridges = bridges
+          bridges = bridges,
+          reflectiveSig = reflectiveSig(tree, samSigs)
         )
         val sigTypes = desc.samParamTypes
         val retType = desc.samResultType
@@ -1068,8 +1069,8 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
 
       // Generate methods that implement SAM interface each of the required signatures.
 
-      functionMethodSymbols(tree).foreach { funSym =>
-        val funSig = genName(funSym).asInstanceOf[nir.Global.Member].sig
+      val samSigs = functionMethodSymbols(tree).map(sigOf)
+      (samSigs ++ reflectiveSig(tree, samSigs)).foreach { funSig =>
         val funName = anonName.member(funSig)
 
         val selfType = nir.Type.Ref(anonName)
@@ -1343,7 +1344,7 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
         for (sam <- samInfo.sam :: samBridges) {
           // Remove duplicates, e.g., if we override the same method declared
           // in two super traits.
-          val sig = genName(sam).asInstanceOf[nir.Global.Member].sig
+          val sig = sigOf(sam)
           if (seenSignatures.add(sig))
             samsBuilder += sam
         }
@@ -1352,16 +1353,50 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
       }
     }
 
+    private def sigOf(sym: Symbol): nir.Sig =
+      genMethodName(sym).sig
+
+    /* `apply(String)Object` for a lambda of type `String => T`: structural
+     * calls look for the parameter types of the lambda, erased to Object in
+     * its SAM, the first of `samSigs`. As on the JVM, primitives and value
+     * classes stay boxed (scala/bug#10334).
+     */
+    private def reflectiveSig(
+        tree: Function,
+        samSigs: Seq[nir.Sig]
+    ): Option[nir.Sig] = {
+      val nir.Sig.Method(id, samParams :+ result, scope) =
+        samSigs.head.unmangled: @unchecked
+      val params = posterasureTypes(tree).tail.zip(samParams).map {
+        case (tpe, samParam)
+            if tpe.isInstanceOf[ErasedValueType] ||
+              isPrimitiveValueType(tpe) || tpe.typeSymbol.isBottomClass =>
+          samParam
+        case (tpe, _) => genType(tpe)
+      }
+      if (params == samParams) None
+      else {
+        val sig = nir.Sig.Method(id, params :+ result, scope).mangled
+        val proxy = sig.toProxy
+        if (samSigs.exists(_.toProxy == proxy)) None else Some(sig)
+      }
+    }
+
+    /* Result and parameter types of the lifted method, value classes are still
+     * visible in this phase.
+     */
+    private def posterasureTypes(tree: Function): List[Type] = {
+      val Function(vparams, Apply(target, _)) = tree: @unchecked
+      enteringPhase(currentRun.posterasurePhase) {
+        target.symbol.tpe.resultType :: vparams.map(_.symbol.tpe)
+      }
+    }
+
     /* Erased value classes are passed as their underlying values to the
      * lifted method: bridges to it cannot box them as java.lang primitives.
      */
-    private def hasValueClassTypes(tree: Function): Boolean = {
-      val Function(vparams, Apply(target, _)) = tree
-      enteringPhase(currentRun.posterasurePhase) {
-        (target.symbol.tpe.resultType :: vparams.map(_.symbol.tpe))
-          .exists(_.isInstanceOf[ErasedValueType])
-      }
-    }
+    private def hasValueClassTypes(tree: Function): Boolean =
+      posterasureTypes(tree).exists(_.isInstanceOf[ErasedValueType])
 
     /* `apply$mc..$sp` for the lambda's primitive types, if FunctionN has one:
      * callers use it, and its default in FunctionN boxes.
@@ -1370,11 +1405,8 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
         tree: Function,
         functionSym: Symbol
     ): Option[Symbol] = {
-      val Function(vparams, Apply(target, _)) = tree
-      // Value classes, never specialized, are still visible here
-      val types = enteringPhase(currentRun.posterasurePhase) {
-        target.symbol.tpe.resultType :: vparams.map(_.symbol.tpe)
-      }
+      // Value classes are never specialized
+      val types = posterasureTypes(tree)
       val tags = types.flatMap(tpe => abbrvTag.get(tpe.typeSymbol))
       if (tags.length != types.length) None
       else {
