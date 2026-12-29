@@ -1033,7 +1033,7 @@ private[scalanative] object Lower {
       }
       val bytemap = load(nir.Type.Ptr, GCBarrierBytemap, unwind)
       val metaPtr = elem(nir.Type.Byte, bytemap, Seq(index), unwind)
-      val meta = load(nir.Type.Byte, metaPtr, unwind)
+      val meta = load(nir.Type.Byte, metaPtr, unwind, Some(nir.MemoryOrder.Monotonic))
       val isOldUnlogged = comp(
         nir.Comp.Ieq,
         nir.Type.Byte,
@@ -1457,6 +1457,8 @@ private[scalanative] object Lower {
         "scalanative_GC_alloc_large",
         "scalanative_GC_alloc_array",
         "memcpy",
+        // Arrays.copy: no collection between the write barrier and the copy
+        "memmove",
         "errno"
       ).map(nir.Sig.Extern(_).mangled)
       nonBlocking ++= Set(

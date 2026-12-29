@@ -36,8 +36,10 @@ static inline bool ObjectMeta_IsMarked(ObjectMeta *metadata) {
     return *metadata == om_marked;
 }
 
+// Atomic, as are the setter below and the load in generated code: threads that
+// store into the same old object race in the write barrier.
 static inline bool ObjectMeta_IsOldUnlogged(ObjectMeta *metadata) {
-    return *metadata == om_old_unlogged;
+    return __atomic_load_n(metadata, __ATOMIC_RELAXED) == om_old_unlogged;
 }
 
 static inline bool ObjectMeta_IsOldLogged(ObjectMeta *metadata) {
@@ -59,7 +61,7 @@ static inline void ObjectMeta_SetOldUnlogged(ObjectMeta *metadata) {
 }
 
 static inline void ObjectMeta_SetOldLogged(ObjectMeta *metadata) {
-    *metadata = om_old_logged;
+    __atomic_store_n(metadata, om_old_logged, __ATOMIC_RELAXED);
 }
 
 static inline void ObjectMeta_SetFree(ObjectMeta *metadata) {

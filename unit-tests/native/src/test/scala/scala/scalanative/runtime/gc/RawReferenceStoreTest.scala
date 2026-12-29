@@ -51,9 +51,16 @@ class RawReferenceStoreTest {
    * object that survived earlier collections, also when the store is a raw
    * one.
    */
-  @Test def referencesStoredThroughRawPointersSurvive(): Unit = {
+  @Test def referencesStoredThroughRawPointersSurvive(): Unit =
+    storesSurvive(length = 512)
+
+  // Spans several heap blocks: its start is not in the block of most slots
+  @Test def referencesStoredIntoLargeArraySurvive(): Unit =
+    storesSurvive(length = 20000)
+
+  private def storesSurvive(length: Int): Unit = {
     assumeFalse("requires a collecting GC", LinktimeInfo.gc.isNone)
-    val array = new Array[AnyRef](512)
+    val array = new Array[AnyRef](length)
     System.gc()
     System.gc()
     var round = 0

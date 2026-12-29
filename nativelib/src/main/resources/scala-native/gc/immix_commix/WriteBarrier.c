@@ -113,36 +113,45 @@ WRITE_BARRIER_SLOW_PATH void scalanative_GC_write_barrier_elem(word_t *object,
     WriteBarrier_remember(object, meta);
 }
 
+// Other threads may remember the object meanwhile.
+static inline bool WriteBarrier_isFree(ObjectMeta *meta) {
+    return __atomic_load_n(meta, __ATOMIC_RELAXED) == om_free;
+}
+
 // Finds the last object that starts at or before `slot`, a heap address, or
 // NULL if there is none in its block. Only the first allocation granule of an
-// object has a non-free ObjectMeta byte, and a large object starts at a block
-// boundary.
+// object has a non-free ObjectMeta byte.
 static word_t *WriteBarrier_objectBefore(word_t *slot) {
     BlockMeta *blockMeta =
         Block_GetBlockMeta(heap.blockMetaStart, heap.heapStart, slot);
-    int stride;
-    word_t *blockStart;
-    word_t *current;
-    if (BlockMeta_ContainsLargeObjects(blockMeta)) {
-        stride = MIN_BLOCK_SIZE / ALLOCATION_ALIGNMENT;
-        BlockMeta *superblockStart =
-            BlockMeta_GetSuperblockStart(heap.blockMetaStart, blockMeta);
-        blockStart = BlockMeta_GetBlockStart(heap.blockMetaStart,
-                                             heap.heapStart, superblockStart);
-        current = (word_t *)((word_t)slot & LARGE_BLOCK_MASK);
-    } else {
-        stride = 1;
-        blockStart = Block_GetBlockStartForWord(slot);
-        current = (word_t *)((word_t)slot & ALLOCATION_ALIGNMENT_INVERSE_MASK);
+    if (!BlockMeta_ContainsLargeObjects(blockMeta)) {
+        word_t *blockStart = Block_GetBlockStartForWord(slot);
+        word_t *current =
+            (word_t *)((word_t)slot & ALLOCATION_ALIGNMENT_INVERSE_MASK);
+        ObjectMeta *meta = Bytemap_Get(heap.bytemap, current);
+        for (; WriteBarrier_isFree(meta); meta--) {
+            current -= ALLOCATION_ALIGNMENT_WORDS;
+            if (current < blockStart)
+                return NULL;
+        }
+        return current;
     }
-    ObjectMeta *meta = Bytemap_Get(heap.bytemap, current);
-    while (ObjectMeta_IsFree(meta)) {
-        current -= ALLOCATION_ALIGNMENT_WORDS * stride;
-        if (current < blockStart)
-            return NULL;
-        meta -= stride;
-    }
-    return current;
+    // Only the last block of a superblock is searched, as in
+    // Object_getInnerPointer: all before it belongs to the first object.
+    BlockMeta *superblockStart =
+        BlockMeta_GetSuperblockStart(heap.blockMetaStart, blockMeta);
+    word_t *firstObject = BlockMeta_GetBlockStart(
+        heap.blockMetaStart, heap.heapStart, superblockStart);
+    word_t *lastBlock =
+        firstObject + (size_t)(BlockMeta_SuperblockSize(superblockStart) - 1) *
+                          WORDS_IN_BLOCK;
+    word_t *current = (word_t *)((word_t)slot & LARGE_BLOCK_MASK);
+    for (; current > lastBlock; current -= MIN_BLOCK_SIZE / WORD_SIZE)
+        if (!WriteBarrier_isFree(Bytemap_Get(heap.bytemap, current)))
+            return current;
+    return WriteBarrier_isFree(Bytemap_Get(heap.bytemap, firstObject))
+               ? NULL
+               : firstObject;
 }
 
 #ifdef SCALANATIVE_GC_STICKY
