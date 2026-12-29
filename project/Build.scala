@@ -365,8 +365,7 @@ object Build {
       )
       .dependsOn(nirJVM, utilJVM)
 
-  // Command line interface of the linker running on Native, tested only on the JVM. Links programs without a JVM:
-  // SCALANATIVE_MODE=release-fast sbt cli3/nativeLink
+  // Command line interface of the linker running on Native, tested only on the JVM
   lazy val cli = MultiScalaProject("cli", platform = MultiScalaProject.Native, idNoSuffix = true)
     .settings(
       toolSettings,
