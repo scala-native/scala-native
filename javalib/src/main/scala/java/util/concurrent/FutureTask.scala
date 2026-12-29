@@ -7,9 +7,7 @@
 package java.util.concurrent
 import java.util.concurrent.locks.LockSupport
 
-import scalanative.libc.stdatomic.memory_order._
-import scalanative.libc.stdatomic.{AtomicInt, AtomicRef}
-import scalanative.runtime.{Intrinsics, fromRawPtr}
+import scala.scalanative.concurrent.atomic._
 
 object FutureTask {
   private final val NEW = 0
@@ -39,16 +37,6 @@ class FutureTask[V <: AnyRef](private var callable: Callable[V])
 
   private var outcome: AnyRef = _
 
-  private val atomicState = new AtomicInt(
-    fromRawPtr(Intrinsics.classFieldRawPtr(this, "_state"))
-  )
-  private val atomicRunner = new AtomicRef[Thread](
-    fromRawPtr(Intrinsics.classFieldRawPtr(this, "runner"))
-  )
-  private val atomicWaiters = new AtomicRef[WaitNode](
-    fromRawPtr(Intrinsics.classFieldRawPtr(this, "waiters"))
-  )
-
   @throws[ExecutionException]
   private def report(s: Int): V = {
     val x = outcome
@@ -65,12 +53,12 @@ class FutureTask[V <: AnyRef](private var callable: Callable[V])
   override def cancel(mayInterruptIfRunning: Boolean): Boolean = {
     def newState = if (mayInterruptIfRunning) INTERRUPTING else CANCELLED
     if (!(_state == NEW &&
-          atomicState.compareExchangeStrong(NEW, newState))) return false
+          _state.atomic.compareAndSet(NEW, newState))) return false
     try { // in case call to interrupt throws exception
       if (mayInterruptIfRunning) try {
         val t = runner
         if (t != null) t.interrupt()
-      } finally atomicState.store(INTERRUPTED, memory_order_release)
+      } finally _state.atomic.store(INTERRUPTED, MemoryOrder.Release)
     } finally finishCompletion()
     true
   }
@@ -131,22 +119,22 @@ class FutureTask[V <: AnyRef](private var callable: Callable[V])
   protected def done(): Unit = {}
 
   protected def set(v: V): Unit = {
-    if (atomicState.compareExchangeStrong(NEW, COMPLETING)) {
+    if (_state.atomic.compareAndSet(NEW, COMPLETING)) {
       outcome = v
-      atomicState.store(NORMAL, memory_order_release)
+      _state.atomic.store(NORMAL, MemoryOrder.Release)
       finishCompletion()
     }
   }
 
   protected def setException(t: Throwable): Unit = {
-    if (atomicState.compareExchangeStrong(NEW, COMPLETING)) {
+    if (_state.atomic.compareAndSet(NEW, COMPLETING)) {
       outcome = t
-      atomicState.store(EXCEPTIONAL, memory_order_release)
+      _state.atomic.store(EXCEPTIONAL, MemoryOrder.Release)
       finishCompletion()
     }
   }
   override def run(): Unit = {
-    if (_state != NEW || !atomicRunner.compareExchangeStrong(
+    if (_state != NEW || !runner.atomic.compareAndSet(
           null: Thread,
           Thread.currentThread()
         )) return ()
@@ -177,7 +165,7 @@ class FutureTask[V <: AnyRef](private var callable: Callable[V])
   }
 
   protected def runAndReset(): Boolean = {
-    if (_state != NEW || !atomicRunner.compareExchangeStrong(
+    if (_state != NEW || !runner.atomic.compareAndSet(
           null: Thread,
           Thread.currentThread()
         )) return false
@@ -219,7 +207,7 @@ class FutureTask[V <: AnyRef](private var callable: Callable[V])
     var q: WaitNode = null
     var break = false
     while (!break && { q = waiters; q != null })
-      if (atomicWaiters.compareExchangeWeak(q, null: WaitNode)) {
+      if (waiters.atomic.weakCompareAndSet(q, null: WaitNode)) {
         while (!break) {
           val t = q.thread
           if (t != null) {
@@ -268,7 +256,7 @@ class FutureTask[V <: AnyRef](private var callable: Callable[V])
       } else if (!queued) {
         val head = waiters
         q.next = head
-        queued = atomicWaiters.compareExchangeWeak(head, q)
+        queued = waiters.atomic.weakCompareAndSet(head, q)
       } else if (timed) {
         var parkNanos = 0L
         if (startTime == 0L) { // first time
@@ -307,7 +295,7 @@ class FutureTask[V <: AnyRef](private var callable: Callable[V])
             if (pred.thread == null) { // check for race
               restart = true
             }
-          } else if (!atomicWaiters.compareExchangeStrong(q, s)) {
+          } else if (!waiters.atomic.compareAndSet(q, s)) {
             restart = true
           }
           if (!restart) {

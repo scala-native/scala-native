@@ -11,11 +11,7 @@ import java.util.function.{IntBinaryOperator, IntUnaryOperator}
 
 import scala.annotation.tailrec
 
-import scala.scalanative.annotation.alwaysinline
-import scala.scalanative.libc.stdatomic.AtomicInt
-import scala.scalanative.libc.stdatomic.memory_order._
-import scala.scalanative.runtime.{Intrinsics, fromRawPtr}
-import scala.scalanative.unsafe._
+import scala.scalanative.concurrent.atomic._
 
 @SerialVersionUID(6214790243416807050L)
 class AtomicInteger(private var value: Int) extends Number with Serializable {
@@ -25,10 +21,6 @@ class AtomicInteger(private var value: Int) extends Number with Serializable {
   }
 
   // Pointer to field containing underlying Integer.
-  @alwaysinline
-  private[concurrent] def valueRef: AtomicInt = new AtomicInt(
-    fromRawPtr(Intrinsics.classFieldRawPtr(this, "value"))
-  )
 
   /** Returns the current value, with memory effects as specified by
    *  `VarHandle#getVolatile`.
@@ -36,7 +28,7 @@ class AtomicInteger(private var value: Int) extends Number with Serializable {
    *  @return
    *    the current value
    */
-  final def get(): Int = valueRef.load()
+  final def get(): Int = value.atomic.load()
 
   /** Sets the value to {@code newValue}, with memory effects as specified by
    *  `VarHandle#setVolatile`.
@@ -44,7 +36,7 @@ class AtomicInteger(private var value: Int) extends Number with Serializable {
    *  @param newValue
    *    the new value
    */
-  final def set(newValue: Int): Unit = valueRef.store(newValue)
+  final def set(newValue: Int): Unit = value.atomic.store(newValue)
 
   /** Sets the value to {@code newValue}, with memory effects as specified by
    *  `VarHandle#setRelease`.
@@ -54,7 +46,7 @@ class AtomicInteger(private var value: Int) extends Number with Serializable {
    *  @since 1.6
    */
   final def lazySet(newValue: Int): Unit = {
-    valueRef.store(newValue, memory_order_release)
+    value.atomic.store(newValue, MemoryOrder.Release)
   }
 
   /** Atomically sets the value to {@code newValue} and returns the old value,
@@ -66,7 +58,7 @@ class AtomicInteger(private var value: Int) extends Number with Serializable {
    *    the previous value
    */
   final def getAndSet(newValue: Int): Int = {
-    valueRef.exchange(newValue)
+    value.atomic.exchange(newValue)
   }
 
   /** Atomically sets the value to {@code newValue} if the current value {@code
@@ -82,7 +74,7 @@ class AtomicInteger(private var value: Int) extends Number with Serializable {
    *    was not equal to the expected value.
    */
   final def compareAndSet(expectedValue: Int, newValue: Int): Boolean = {
-    valueRef.compareExchangeStrong(expectedValue, newValue)
+    value.atomic.compareAndSet(expectedValue, newValue)
   }
 
   /** Possibly atomically sets the value to {@code newValue} if the current
@@ -106,7 +98,7 @@ class AtomicInteger(private var value: Int) extends Number with Serializable {
    */
   @deprecated("", "9")
   final def weakCompareAndSet(expectedValue: Int, newValue: Int): Boolean = {
-    valueRef.compareExchangeWeak(expectedValue, newValue)
+    value.atomic.weakCompareAndSet(expectedValue, newValue)
   }
 
   /** Possibly atomically sets the value to {@code newValue} if the current
@@ -125,7 +117,7 @@ class AtomicInteger(private var value: Int) extends Number with Serializable {
       expectedValue: Int,
       newValue: Int
   ): Boolean = {
-    valueRef.compareExchangeWeak(expectedValue, newValue, memory_order_relaxed)
+    value.atomic.weakCompareAndSet(expectedValue, newValue, MemoryOrder.Relaxed)
   }
 
   /** Atomically increments the current value, with memory effects as specified
@@ -157,7 +149,7 @@ class AtomicInteger(private var value: Int) extends Number with Serializable {
    *    the previous value
    */
   final def getAndAdd(delta: Int): Int = {
-    valueRef.fetchAdd(delta)
+    value.atomic.fetchAdd(delta)
   }
 
   /** Atomically increments the current value, with memory effects as specified
@@ -188,7 +180,7 @@ class AtomicInteger(private var value: Int) extends Number with Serializable {
    *  @return
    *    the updated value
    */
-  final def addAndGet(delta: Int): Int = valueRef.fetchAdd(delta) + delta
+  final def addAndGet(delta: Int): Int = value.atomic.fetchAdd(delta) + delta
 
   /** Atomically updates (with memory effects as specified by
    *  `VarHandle#compareAndSet`) the current value with the results of applying
@@ -375,7 +367,7 @@ class AtomicInteger(private var value: Int) extends Number with Serializable {
    *    the value
    *  @since 9
    */
-  final def getOpaque(): Int = valueRef.load(memory_order_relaxed)
+  final def getOpaque(): Int = value.atomic.load(MemoryOrder.Relaxed)
 
   /** Sets the value to {@code newValue}, with memory effects as specified by
    *  `VarHandle#setOpaque`.
@@ -385,7 +377,7 @@ class AtomicInteger(private var value: Int) extends Number with Serializable {
    *  @since 9
    */
   final def setOpaque(newValue: Int): Unit =
-    valueRef.store(newValue, memory_order_relaxed)
+    value.atomic.store(newValue, MemoryOrder.Relaxed)
 
   /** Returns the current value, with memory effects as specified by
    *  `VarHandle#getAcquire`.
@@ -394,7 +386,7 @@ class AtomicInteger(private var value: Int) extends Number with Serializable {
    *    the value
    *  @since 9
    */
-  final def getAcquire(): Int = valueRef.load(memory_order_acquire)
+  final def getAcquire(): Int = value.atomic.load(MemoryOrder.Acquire)
 
   /** Sets the value to {@code newValue}, with memory effects as specified by
    *  `VarHandle#setRelease`.
@@ -404,7 +396,7 @@ class AtomicInteger(private var value: Int) extends Number with Serializable {
    *  @since 9
    */
   final def setRelease(newValue: Int): Unit =
-    valueRef.store(newValue, memory_order_release)
+    value.atomic.store(newValue, MemoryOrder.Release)
 
   /** Atomically sets the value to {@code newValue} if the current value,
    *  referred to as the <em>witness value</em>, {@code == expectedValue}, with
@@ -420,11 +412,7 @@ class AtomicInteger(private var value: Int) extends Number with Serializable {
    *  @since 9
    */
   final def compareAndExchange(expectedValue: Int, newValue: Int): Int = {
-    val expected = stackalloc[Int]()
-    !expected = expectedValue
-    valueRef
-      .compareExchangeStrong(expected, newValue)
-    !expected
+    value.atomic.compareAndExchange(expectedValue, newValue)
   }
 
   /** Atomically sets the value to {@code newValue} if the current value,
@@ -444,11 +432,11 @@ class AtomicInteger(private var value: Int) extends Number with Serializable {
       expectedValue: Int,
       newValue: Int
   ): Int = {
-    val expected = stackalloc[Int]()
-    !expected = expectedValue
-    valueRef
-      .compareExchangeStrong(expected, newValue, memory_order_acquire)
-    !expected
+    value.atomic.compareAndExchange(
+      expectedValue,
+      newValue,
+      MemoryOrder.Acquire
+    )
   }
 
   /** Atomically sets the value to {@code newValue} if the current value,
@@ -468,11 +456,11 @@ class AtomicInteger(private var value: Int) extends Number with Serializable {
       expectedValue: Int,
       newValue: Int
   ): Int = {
-    val expected = stackalloc[Int]()
-    !expected = expectedValue
-    valueRef
-      .compareExchangeStrong(expected, newValue, memory_order_release)
-    !expected
+    value.atomic.compareAndExchange(
+      expectedValue,
+      newValue,
+      MemoryOrder.Release
+    )
   }
 
   /** Possibly atomically sets the value to {@code newValue} if the current
@@ -491,7 +479,7 @@ class AtomicInteger(private var value: Int) extends Number with Serializable {
       expectedValue: Int,
       newValue: Int
   ): Boolean = {
-    valueRef.compareExchangeWeak(expectedValue, newValue)
+    value.atomic.weakCompareAndSet(expectedValue, newValue)
   }
 
   /** Possibly atomically sets the value to {@code newValue} if the current
@@ -510,8 +498,8 @@ class AtomicInteger(private var value: Int) extends Number with Serializable {
       expectedValue: Int,
       newValue: Int
   ): Boolean = {
-    valueRef
-      .compareExchangeWeak(expectedValue, newValue, memory_order_acquire)
+    value.atomic
+      .weakCompareAndSet(expectedValue, newValue, MemoryOrder.Acquire)
   }
 
   /** Possibly atomically sets the value to {@code newValue} if the current
@@ -530,7 +518,7 @@ class AtomicInteger(private var value: Int) extends Number with Serializable {
       expectedValue: Int,
       newValue: Int
   ): Boolean = {
-    valueRef
-      .compareExchangeWeak(expectedValue, newValue, memory_order_release)
+    value.atomic
+      .weakCompareAndSet(expectedValue, newValue, MemoryOrder.Release)
   }
 }

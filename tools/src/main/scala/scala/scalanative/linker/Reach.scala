@@ -964,6 +964,9 @@ private[linker] class Reach(
       reachType(ty)
       reachVal(v)
     case nir.Op.Fence(attrs) => ()
+    case op: nir.Op.Atomic   =>
+      reachType(op.ty)
+      op.vals.foreach(reachVal)
 
     case nir.Op.Classalloc(n, zoneHandle) =>
       classInfo(n).foreach(reachAllocation)

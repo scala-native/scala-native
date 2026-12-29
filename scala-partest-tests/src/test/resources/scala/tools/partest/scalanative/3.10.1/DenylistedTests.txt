@@ -267,14 +267,8 @@ run/t8199.scala
 run/i2337.scala
 run/i2337b.scala
 
-# Compiler plugin rejects @static methods with a forwarder of the same name
-run/i19394.scala
-
 # ClassCastException, SeqMap.map of a named tuple
 run/namedtuples-buildcolumn.scala
-
-# Synchronizing on null is a segmentation fault instead of NullPointerException
-run/t8601d.scala
 
 # Stack trace of an exception starts with its constructor
 run-macros/splice-position
@@ -283,5 +277,6 @@ run-macros/splice-position
 neg/27078
 pos/i17135.scala
 
-# Class defined twice, reported by -Ycheck only with the compiler plugin
+# Compiler bug, -Ycheck reports a class defined twice if any plugin adds a phase
+# after moveStatic, even an empty one. Both classes are generated correctly
 pos/i20296.scala

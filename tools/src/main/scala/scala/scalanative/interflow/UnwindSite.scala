@@ -113,8 +113,8 @@ private[interflow] object UnwindSite {
    */
   def mayThrow(op: nir.Op): Boolean = op match {
     case _: nir.Op.Load | _: nir.Op.Store | _: nir.Op.Fence | _: nir.Op.Var |
-        _: nir.Op.Varload | _: nir.Op.Varstore | _: nir.Op.AlignmentOf |
-        _: nir.Op.Stackalloc =>
+        _: nir.Op.Atomic | _: nir.Op.Varload | _: nir.Op.Varstore |
+        _: nir.Op.AlignmentOf | _: nir.Op.Stackalloc =>
       false
     // Throw only the NullPointerException of their null guard
     case nir.Op.Fieldload(_, obj, _)     => isNullable(obj)

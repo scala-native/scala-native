@@ -78,7 +78,8 @@ private[runtime] object MemoryLayout {
     @alwaysinline def LockWordOffset = HeaderLockWordOffset
     @alwaysinline def LengthOffset = HeaderSize
     @alwaysinline def StrideOffset = LengthOffset + IntSize
-    @alwaysinline def ValuesOffset = StrideOffset + IntSize
+    // 8-byte aligned, for elements of 64 bits
+    @alwaysinline def ValuesOffset = (StrideOffset + IntSize + 7) & ~7
   }
 
 }

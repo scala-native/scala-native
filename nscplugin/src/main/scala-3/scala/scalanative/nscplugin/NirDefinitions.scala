@@ -1,6 +1,7 @@
 package scala.scalanative.nscplugin
 
 import dotty.tools.dotc.core
+import dotty.tools.dotc.core.Flags.Opaque
 import dotty.tools.dotc.util.Property.StickyKey
 import scala.annotation.{threadUnsafe => tu}
 
@@ -155,6 +156,8 @@ final class NirDefinitions()(using ctx: Context) {
   @tu lazy val Intrinsics_storeRawPtr = IntrinsicsModule.requiredMethod("storeRawPtr")
   @tu lazy val Intrinsics_storeRawSize = IntrinsicsModule.requiredMethod("storeRawSize")
   @tu lazy val Intrinsics_storeObject = IntrinsicsModule.requiredMethod("storeObject")
+  def Intrinsics_alternatives(name: String): Seq[Symbol] =
+    IntrinsicsModule.alternatives(name)
   @tu lazy val Intrinsics_elemRawPtr = IntrinsicsModule.info
     .member(termName("elemRawPtr"))
     .alternatives
@@ -181,6 +184,29 @@ final class NirDefinitions()(using ctx: Context) {
     .ensuring(_.size == 2)
   @tu lazy val IntrinsicsInternal_stackalloc = IntrinsicsInternalModule.requiredMethod("stackalloc")
   @tu lazy val Intrinsics_classFieldRawPtr = IntrinsicsModule.requiredMethod("classFieldRawPtr")
+  @tu lazy val IntrinsicsInternal_fieldRawPtr = IntrinsicsInternalModule.alternatives("fieldRawPtr")
+
+  // scala.scalanative.concurrent.atomic
+  @tu lazy val AtomicModule = requiredModule("scala.scalanative.concurrent.atomic")
+  // AtomicInt and so on
+  @tu lazy val AtomicClasses: Set[Symbol] = locally {
+    // Not flattened yet
+    given Context = ctx.withPhase(ctx.base.typerPhase)
+    AtomicModule.moduleClass.info.decls.toList
+      .filter(_.isClass)
+      .map(_.info.member(termName("atomic")))
+      .filter(_.exists)
+      .map(_.info.finalResultType.typeSymbol)
+      .toSet
+  }
+
+  /** Also an opaque alias of an atomic */
+  def isAtomic(tpe: Type)(using Context): Boolean = tpe.widenDealias match {
+    case tpe: TypeProxy if tpe.typeSymbol.is(Opaque) => isAtomic(tpe.translucentSuperType)
+    case tpe                                         => AtomicClasses.contains(tpe.typeSymbol)
+  }
+  @tu lazy val Ptr_load = PtrClass.requiredMethod("unary_!")
+  @tu lazy val RuntimePackage_toRawPtr = RuntimePackageClass.requiredMethod("toRawPtr")
   @tu lazy val AtomicFieldUpdaterFactoryModule = requiredModule("scala.scalanative.runtime.AtomicFieldUpdater")
   @tu lazy val AtomicFieldUpdater_createIntegerFieldUpdater =
     AtomicFieldUpdaterFactoryModule.requiredMethod("createIntegerFieldUpdater")

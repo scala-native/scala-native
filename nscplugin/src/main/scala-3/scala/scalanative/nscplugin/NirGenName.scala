@@ -48,6 +48,14 @@ trait NirGenName(using Context) {
     else nir.Global.Top(typeName.id + "$")
   }
 
+  /** The name of the field of a `var`, given it or its getter. */
+  def genMutableFieldName(sym: Symbol): nir.Global.Member = {
+    val owner =
+      if (sym.isScalaStatic) genModuleName(sym.owner)
+      else genTypeName(sym.owner)
+    owner.member(nir.Sig.Field(nativeIdOf(sym), nir.Sig.Scope.Public))
+  }
+
   def genFieldName(sym: Symbol): nir.Global.Member = {
     val owner =
       if (sym.isScalaStatic) genModuleName(sym.owner)

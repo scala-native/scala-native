@@ -52,6 +52,11 @@ private[scalanative] class Metadata(
   val lockWordType = if (usesLockWords) Some(nir.Type.Ptr) else None
   private[codegen] val lockWordVals = lockWordType.map(_ => nir.Val.Null).toList
 
+  /** Aligns elements of arrays to 8 bytes, see ArrayHeader in objectHeader.h */
+  private[codegen] val arrayHeaderPadding: List[nir.Val] =
+    if (platform.is32Bit && !usesLockWords) nir.Val.Int(0) :: Nil
+    else Nil
+
   /** See ClassReference */
   final val usesCompactClassRefs = ClassReference.isUsed(config)
   val headerWordType: nir.Type =

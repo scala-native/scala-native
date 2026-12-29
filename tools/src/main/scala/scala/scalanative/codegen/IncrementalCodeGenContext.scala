@@ -105,7 +105,7 @@ private[codegen] class IncrementalCodeGenContext(
             ).##
             // Offsets too, aligned fields are reordered by their group
             layout.foreach { layout =>
-              layout.entries.zip(layout.layout.fieldOffsets(meta)).foreach {
+              layout.entries.zip(layout.layout.fieldOffsets).foreach {
                 case (field, offset) =>
                   key += (field.name, field.ty, field.position, offset).##
               }

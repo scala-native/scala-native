@@ -2,6 +2,7 @@ package java.lang
 
 import java.lang.Thread._
 import java.lang.impl._
+import java.lang.invoke.VarHandle
 import java.time.Duration
 import java.util.concurrent.locks.LockSupport
 import java.util.concurrent.{ThreadFactory, TimeUnit}
@@ -10,14 +11,12 @@ import scala.concurrent.duration._
 
 import scala.scalanative.annotation.alwaysinline
 import scala.scalanative.concurrent.NativeExecutionContext
-import scala.scalanative.libc.stdatomic.memory_order._
-import scala.scalanative.libc.stdatomic.{AtomicLongLong, atomic_thread_fence}
+import scala.scalanative.concurrent.atomic._
 import scala.scalanative.meta.LinktimeInfo.{isMultithreadingEnabled, isWindows}
-import scala.scalanative.runtime.Intrinsics._
 import scala.scalanative.runtime.NativeThread.State._
 import scala.scalanative.runtime.NativeThread.{State => _, _}
 import scala.scalanative.runtime.javalib.Proxy
-import scala.scalanative.runtime.{NativeThread, UnsupportedFeature, fromRawPtr}
+import scala.scalanative.runtime.{NativeThread, UnsupportedFeature}
 import scala.scalanative.unsafe.{CInt, exported}
 
 class Thread private[lang] (
@@ -269,7 +268,7 @@ class Thread private[lang] (
   // Wakes the operation this thread is blocked in. Call after setting the flag.
   private[java] final def notifyInterruptible(): Unit = {
     // Pairs with the fence in Interruptible.beginInterruptible.
-    if (isMultithreadingEnabled) atomic_thread_fence(memory_order_seq_cst)
+    VarHandle.fullFence()
     val target = interruptible
     if (target != null) target.interruptBy(this)
   }
@@ -803,11 +802,8 @@ object Thread {
     // A raw field pointer, not a VarHandle: every program numbers its
     // threads, and a VarHandle here makes the handle adaptation code and
     // java.util.Formatter reachable from an empty main method.
-    @alwaysinline private def cursorRef = new AtomicLongLong(
-      fromRawPtr(classFieldRawPtr(this, "cursor"))
-    )
     def next(): scala.Long =
-      if (isMultithreadingEnabled) cursorRef.fetchAdd(1L)
+      if (isMultithreadingEnabled) cursor.atomic.fetchAdd(1L)
       else
         try cursor
         finally cursor += 1L
@@ -854,11 +850,11 @@ private[java] case class PlatformThreadContext(
       throw new IllegalThreadStateException("This thread was already started!")
     }
 
-    atomic_thread_fence(memory_order_seq_cst)
+    VarHandle.fullFence()
     nativeThread = Thread.nativeCompanion.create(thread, stackSize)
-    atomic_thread_fence(memory_order_release)
+    VarHandle.releaseFence()
     while (nativeThread.state == New) Thread.onSpinWait()
-    atomic_thread_fence(memory_order_acquire)
+    VarHandle.acquireFence()
     nativeThread.setPriority(priority)
   }
 }

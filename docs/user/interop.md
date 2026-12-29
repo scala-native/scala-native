@@ -534,6 +534,57 @@ unmanaged memory.
     > plethora of 3-rd party allocators such as
     > [jemalloc](http://jemalloc.net/) to serve the same purpose.
 
+### Atomic operations
+
+`scala.scalanative.concurrent.atomic` adds atomic operations to variables:
+the `var`s of classes and objects, elements of arrays and values behind
+pointers.
+
+``` scala
+import scala.scalanative.concurrent.atomic._
+import scala.scalanative.unsafe._
+
+class Counter { @volatile var value: Int = 0 }
+
+def example(counter: Counter, array: Array[Long], ptr: Ptr[CInt]) = {
+  counter.value.atomic.fetchAdd(1)
+  array(0).atomic.store(42L, MemoryOrder.Release)
+  (!ptr).atomic.compareAndSet(0, 1)
+}
+```
+
+Every type has `load`, `store`, `exchange`, `compareAndSet`,
+`weakCompareAndSet` and `compareAndExchange`, which returns the value found.
+Integers have also `fetchAdd`, `fetchSub`, `fetchAnd`, `fetchOr` and
+`fetchXor`, booleans the last three. The operations are sequentially
+consistent, unless given a `MemoryOrder`. `Fence.thread` and `Fence.signal`
+are the fences.
+
+The location can be kept in a local `val`, which checks an array index only
+once, passed to a method or returned. It does not compile to capture it in a
+closure, to store it in a field or to box it, e.g. in a collection: use the
+variable or a pointer there.
+
+``` scala
+def update(array: Array[Int], index: Int)(f: Int => Int): Unit = {
+  val element = array(index).atomic
+  var value = element.load()
+  while (!element.weakCompareAndSet(value, f(value))) value = element.load()
+}
+```
+
+`.atomic` does not compile for local variables and
+`var`s of traits, and in fields and arrays for the types that are boxed there,
+e.g. `Ptr` and `UInt`. These work behind pointers.
+
+An atomic operation needs an address aligned to the size of the value. Fields of
+classes, elements of arrays and memory of `stackalloc` always are. Mind 64-bit
+values in C structs and in memory allocated by hand on 32-bit platforms: x86
+Linux aligns such a member of a struct to 4 bytes only.
+
+In Scala 2 the operations that take a value do not compile for a variable of a
+type with a wildcard, such as `Foo[_]`: declare it as e.g. `Foo[AnyRef]`.
+
 ### Undefined behavior
 
 Similarly to their C counter-parts, behavior of operations that access

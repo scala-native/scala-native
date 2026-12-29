@@ -11,9 +11,7 @@ import java.util.{ArrayList, Collection, Date}
 
 import scala.annotation.tailrec
 
-import scala.scalanative.libc.stdatomic.memory_order._
-import scala.scalanative.libc.stdatomic.{AtomicInt, AtomicRef}
-import scala.scalanative.runtime.{Intrinsics, fromRawPtr}
+import scala.scalanative.concurrent.atomic._
 
 @SerialVersionUID(7373984972572414691L)
 object AbstractQueuedSynchronizer { // Node status bits, also used as argument and return values
@@ -27,34 +25,24 @@ object AbstractQueuedSynchronizer { // Node status bits, also used as argument a
     @volatile var next: Node = _ // visibly nonnull when signallable
     @volatile var status: Int = 0 // written by owner, atomic bit ops by others
 
-    private def prevAtomic = new AtomicRef[Node](
-      fromRawPtr(Intrinsics.classFieldRawPtr(this, "prev"))
-    )
-    private def nextAtomic = new AtomicRef[Node](
-      fromRawPtr(Intrinsics.classFieldRawPtr(this, "next"))
-    )
-    private def statusAtomic = new AtomicInt(
-      fromRawPtr(Intrinsics.classFieldRawPtr(this, "status"))
-    )
-
     // methods for atomic operations
     def casPrev(c: Node, v: Node): Boolean = // for cleanQueue
-      prevAtomic.compareExchangeWeak(c, v)
+      prev.atomic.weakCompareAndSet(c, v)
 
     def casNext(c: Node, v: Node): Boolean = // for cleanQueue
-      nextAtomic.compareExchangeWeak(c, v)
+      next.atomic.weakCompareAndSet(c, v)
 
     def getAndUnsetStatus(v: Int): Int = // for signalling
-      statusAtomic.fetchAnd(~v)
+      status.atomic.fetchAnd(~v)
 
     def setPrevRelaxed(p: Node): Unit = // for off-queue assignment
-      prevAtomic.store(p) // U.putObject
+      prev.atomic.store(p) // U.putObject
 
     def setStatusRelaxed(s: Int) = // for off-queue assignment
-      statusAtomic.store(s) // U.putInt
+      status.atomic.store(s) // U.putInt
 
     def clearStatus(): Unit = // for reducing unneeded signals
-      statusAtomic.store(0, memory_order_relaxed) // U.putIntOpaque
+      status.atomic.store(0, MemoryOrder.Relaxed) // U.putIntOpaque
   }
 
   // Concrete classes tagged by type
@@ -106,30 +94,19 @@ abstract class AbstractQueuedSynchronizer protected ()
   @volatile private var tail: Node = _
   @volatile private var state: Int = 0
 
-  // Support for atomic ops
-  private val headAtomic = new AtomicRef[Node](
-    fromRawPtr(Intrinsics.classFieldRawPtr(this, "head"))
-  )
-  private val tailAtomic = new AtomicRef[Node](
-    fromRawPtr(Intrinsics.classFieldRawPtr(this, "tail"))
-  )
-  private val stateAtomic = new AtomicInt(
-    fromRawPtr(Intrinsics.classFieldRawPtr(this, "state"))
-  )
-
   protected final def getState(): Int = state
 
   protected final def setState(newState: Int): Unit = state = newState
 
   protected final def compareAndSetState(c: Int, v: Int): Boolean =
-    stateAtomic.compareExchangeStrong(c, v)
+    state.atomic.compareAndSet(c, v)
 
   private def casTail(c: Node, v: Node) =
-    tailAtomic.compareExchangeStrong(c, v)
+    tail.atomic.compareAndSet(c, v)
 
   private def tryInitializeHead(): Unit = {
     val h = new ExclusiveNode()
-    val isInitialized = headAtomic.compareExchangeStrong(null: Node, h)
+    val isInitialized = head.atomic.compareAndSet(null: Node, h)
     if (isInitialized)
       tail = h
   }

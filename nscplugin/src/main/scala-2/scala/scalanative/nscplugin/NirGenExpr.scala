@@ -1225,6 +1225,11 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
             tpe != sym.tpe.resultType
         }
       }
+      if (shouldBox) resTyEnteringPosterasure match {
+        case tpe: ErasedValueType if AtomicClasses.contains(tpe.valueClazz) =>
+          reporter.error(callTree.pos, AtomicInterop.Boxed)
+        case _ => ()
+      }
       buf.ret(
         if (!shouldBox) res
         else
@@ -1669,6 +1674,7 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
           genSynchronized(receiverp, argp)(app.pos)
         case STACKALLOC              => genStackalloc(app)
         case CLASS_FIELD_RAWPTR      => genClassFieldRawPtr(app)
+        case FIELD_RAWPTR            => genFieldRawPtr(app)
         case SIZE_OF                 => genSizeOf(app)
         case ALIGNMENT_OF            => genAlignmentOf(app)
         case CQUOTE                  => genCQuoteOp(app)
@@ -1686,6 +1692,7 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
           else if (isCoercion(code)) genCoercion(app, receiver, code)
           else if (code >= DIV_UINT && code <= ULONG_TO_DOUBLE)
             genUnsignedOp(app, code)
+          else if (nirPrimitives.isAtomicOp(code)) genAtomicOp(app, code)
           else {
             abort(
               "Unknown primitive operation: " + sym.fullName + "(" +
@@ -2562,6 +2569,40 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
       buf.store(ty, ptr, value, unwind, memoryOrder)
     }
 
+    def genAtomicOp(app: Apply, code: Int): nir.Val = {
+      val Apply(fun, argsp) = app
+      implicit def pos: nir.SourcePosition = app.pos
+      val args = argsp.map(genExpr)
+      val sym = fun.symbol
+      def ty = genType(sym.tpe.params(1).tpe)
+      def update(update: nir.AtomicUpdate) =
+        buf.atomicUpdate(update, ty, args(0), args(1), args(2), unwind)
+      (code: @switch) match {
+        case ATOMIC_LOAD =>
+          val resty = genType(sym.tpe.resultType)
+          buf.atomicLoad(resty, args(0), args(1), unwind)
+        case ATOMIC_STORE =>
+          buf.atomicStore(ty, args(0), args(1), args(2), unwind)
+        case ATOMIC_EXCHANGE  => update(nir.AtomicUpdate.Exchange)
+        case ATOMIC_FETCH_ADD => update(nir.AtomicUpdate.Add)
+        case ATOMIC_FETCH_SUB => update(nir.AtomicUpdate.Sub)
+        case ATOMIC_FETCH_AND => update(nir.AtomicUpdate.And)
+        case ATOMIC_FETCH_OR  => update(nir.AtomicUpdate.Or)
+        case ATOMIC_FETCH_XOR => update(nir.AtomicUpdate.Xor)
+        case ATOMIC_COMPARE_AND_SET | ATOMIC_WEAK_COMPARE_AND_SET |
+            ATOMIC_COMPARE_AND_EXCHANGE =>
+          val Seq(ptr, expected, value, success, failure) = args
+          val weak = code == ATOMIC_WEAK_COMPARE_AND_SET
+          val (found, stored) = buf
+            .cmpXchg(ty, ptr, expected, value, weak, success, failure, unwind)
+          if (code == ATOMIC_COMPARE_AND_EXCHANGE) found else stored
+        case ATOMIC_THREAD_FENCE =>
+          buf.atomicFence(args(0), singleThread = false)
+        case ATOMIC_SIGNAL_FENCE =>
+          buf.atomicFence(args(0), singleThread = true)
+      }
+    }
+
     def genRawPtrElemOp(app: Apply, code: Int): nir.Val = {
       val Apply(_, Seq(ptrp, offsetp)) = app
       implicit def pos: nir.SourcePosition = app.pos
@@ -2859,6 +2900,26 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
 
           buf.bin(bin, ty, left, right, unwind)
       }
+    }
+
+    /** The address of the field read by the argument, see AtomicInterop. */
+    private def genFieldRawPtr(app: Apply): nir.Val = {
+      implicit val pos: nir.SourcePosition = app.pos
+      def address(tree: Tree): nir.Val = tree match {
+        case Typed(expr, _) => address(expr)
+        case Apply(TypeApply(Select(expr, nme.asInstanceOf_Ob), _), _) =>
+          address(expr)
+        case TypeApply(Select(expr, _), _) => address(expr)
+        case Apply(fun, Nil)               => address(fun)
+        case Select(qual, _)               =>
+          val sym = tree.symbol
+          val field = if (sym.isGetter) sym.accessed.orElse(sym) else sym
+          buf.field(genExpr(qual), genFieldName(field), unwind)
+        case _ =>
+          reporter.error(app.pos, "Not a field of a class")
+          nir.Val.Null
+      }
+      address(app.args.head)
     }
 
     def genClassFieldRawPtr(
@@ -3171,6 +3232,8 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
 
       val tpe = tpt.tpe
       val sym = tpe.typeSymbol
+      if (AtomicClasses.contains(sym))
+        reporter.error(app.pos, AtomicInterop.Boxed)
       sym match {
         case ArrayClass =>
           genApplyNewArray(tpe.typeArgs.head, args)

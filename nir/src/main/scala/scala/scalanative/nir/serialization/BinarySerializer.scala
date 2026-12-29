@@ -594,6 +594,42 @@ final class BinarySerializer(channel: WritableByteChannel) {
       case Op.Fence(memoryOrder) =>
         putTag(T.FenceOp)
         putMemoryOrder(memoryOrder)
+
+      case Op.AtomicLoad(ty, ptr, order) =>
+        putTag(T.AtomicLoadOp)
+        putType(ty)
+        putVal(ptr)
+        putVal(order)
+
+      case Op.AtomicStore(ty, ptr, value, order) =>
+        putTag(T.AtomicStoreOp)
+        putType(ty)
+        putVal(ptr)
+        putVal(value)
+        putVal(order)
+
+      case Op.AtomicUpdate(update, ty, ptr, value, order) =>
+        putTag(T.AtomicUpdateOp)
+        putLebUnsignedInt(update.tag)
+        putType(ty)
+        putVal(ptr)
+        putVal(value)
+        putVal(order)
+
+      case Op.CmpXchg(ty, ptr, expected, desired, weak, success, failure) =>
+        putTag(T.CmpXchgOp)
+        putType(ty)
+        putVal(ptr)
+        putVal(expected)
+        putVal(desired)
+        putBool(weak)
+        putVal(success)
+        putVal(failure)
+
+      case Op.AtomicFence(order, singleThread) =>
+        putTag(T.AtomicFenceOp)
+        putVal(order)
+        putBool(singleThread)
     }
 
     private def putParams(params: Seq[Val.Local]) = putSeq(params)(putParam)

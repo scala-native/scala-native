@@ -466,6 +466,27 @@ Where `$conv` is one of the following: `trunc`, `zext`, `sext`,
 instructions](http://llvm.org/docs/LangRef.html#conversion-operations)
 with the same name.
 
+### atomics
+
+``` text
+atomicload[$type] $ptr order $order
+atomicstore[$type] $ptr, $value order $order
+atomicupdate $update[$type] $ptr, $value order $order
+cmpxchg[$type] $ptr, $expected, $desired order $success, $failure
+cmpxchg weak[$type] $ptr, $expected, $desired order $success, $failure
+atomicfence order $order
+signalfence order $order
+```
+
+Atomic operations, where `$update` is one of `exchange`, `add`, `sub`,
+`and`, `or`, `xor`. An `$order` is an `int` of
+`scala.scalanative.concurrent.atomic.MemoryOrder`, a constant one maps to the LLVM
+ordering, any other is switched on. `atomicupdate` yields the previous value,
+`cmpxchg` the previous value and whether it stored. Correspond to LLVM's
+[atomicrmw](http://llvm.org/docs/LangRef.html#atomicrmw-instruction),
+[cmpxchg](http://llvm.org/docs/LangRef.html#cmpxchg-instruction) and
+[fence](http://llvm.org/docs/LangRef.html#fence-instruction).
+
 ### sizeof
 
 ``` text

@@ -750,7 +750,8 @@ class Runtime(object):
         self.array_layout = layout = Layout()
         layout.length = self.header_size
         layout.stride = self.header_size + 4
-        layout.size = self.header_size + 8
+        # Elements are 8-byte aligned
+        layout.size = (self.header_size + 8 + 7) & ~7
         array_header = self.find_type(ARRAY_HEADER)
         if array_header is not None:
             self._offsets(array_header, layout, {'length': 'length', 'stride': 'stride'})

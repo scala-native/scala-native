@@ -15,7 +15,8 @@ abstract class PrepNativeInterop[G <: Global with Singleton](
     override val global: G
 ) extends NirPhase[G](global)
     with transform.Transform
-    with VarHandleInterop[G] {
+    with VarHandleInterop[G]
+    with AtomicInterop[G] {
   import global._
   import global.definitions._
 
@@ -245,6 +246,11 @@ abstract class PrepNativeInterop[G <: Global with Singleton](
         result
       }
 
+    override def transformUnit(unit: CompilationUnit): Unit = {
+      new AtomicEscapeCheck().traverse(unit.body)
+      super.transformUnit(unit)
+    }
+
     override def transform(tree: Tree): Tree = {
       val saved = interopContext
       tree match {
@@ -361,6 +367,12 @@ abstract class PrepNativeInterop[G <: Global with Singleton](
             AtomicReferenceFieldUpdaterFactory,
             None
           )
+
+        case atomic: Select if isAtomicVariable(atomic) =>
+          rewriteAtomicVariable(atomic) match {
+            case `atomic`  => atomic
+            case rewritten => super.transform(rewritten)
+          }
 
         // Catch calls to Predef.classOf[T]. These should NEVER reach this phase
         // but unfortunately do. In normal cases, the typer phase replaces these
@@ -716,7 +728,7 @@ abstract class PrepNativeInterop[G <: Global with Singleton](
 
   }
 
-  private def isExternType(sym: Symbol): Boolean = {
+  protected def isExternType(sym: Symbol): Boolean = {
     sym != null &&
     (sym.isModuleClass || sym.isTraitOrInterface) &&
     sym.annotations.exists(_.symbol == ExternAnnotationClass)
