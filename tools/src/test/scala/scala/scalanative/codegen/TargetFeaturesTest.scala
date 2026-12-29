@@ -97,7 +97,7 @@ class TargetFeaturesTest extends CodeGenSpec {
   @Test def attributesUnderLTO(): Unit = {
     val ir = llvmIR(Arm, lto = LTO.thin)
     val ofTarget = featuresOf(ir, "5plain")
-    assertTrue("features of the target", ofTarget.exists(_.nonEmpty))
+    assertTrue("features of the target", ofTarget.exists(!_.isEmpty))
     assertEquals(ofTarget.map(_ + ",+sha2"), featuresOf(ir, "8featured"))
   }
 
