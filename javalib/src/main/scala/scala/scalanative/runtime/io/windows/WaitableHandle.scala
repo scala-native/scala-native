@@ -10,28 +10,35 @@ import scala.scalanative.runtime.IOPoller
  */
 object WaitableHandle {
 
-  /** The last wait of each handle, until [[release]]. */
-  private val waits = new ConcurrentHashMap[java.lang.Long, Wait]()
+  /** The waits of each handle that have not ended. A handle stays here, also
+   *  without waits, until [[release]].
+   */
+  private val waits = new ConcurrentHashMap[java.lang.Long, List[Wait]]()
 
   private final class Wait(handle: Long, callback: ReadyCallback)
       extends ReadyCallback {
     private var ended = false // guarded by `this`
 
     IocpQueue.addWaitable(handle)
+    waits.compute(
+      handle,
+      (_, others) => if (others == null) this :: Nil else this :: others
+    )
 
     def ready(): Unit = {
       end()
       callback.ready()
     }
 
-    /** Undoes this wait's `addWaitable`, once: after [[release]] the value of
-     *  `handle` may already belong to another object. When it returns, the undo
-     *  is complete, also if another thread did it.
+    /** Forgets this wait and undoes its `addWaitable`, once: after [[release]]
+     *  the value of `handle` may already belong to another object. When it
+     *  returns, the undo is complete, also if another thread did it.
      */
     def end(): Unit = synchronized {
       if (!ended) {
         ended = true
         IocpQueue.removeWaitable(handle)
+        waits.computeIfPresent(handle, (_, all) => all.filterNot(_ eq this))
       }
     }
   }
@@ -43,8 +50,6 @@ object WaitableHandle {
    */
   def await(handle: Long, callback: ReadyCallback): Boolean = {
     val wait = new Wait(handle, callback)
-    val previous = waits.put(handle, wait)
-
     var queued = false
     try
       queued = BuiltinIOPoller.awaitAsync(
@@ -52,15 +57,7 @@ object WaitableHandle {
         IOPoller.Interest.Read,
         wait
       )
-    finally
-      if (!queued) {
-        wait.end()
-        // Rejected because `previous` is still pending: release must end that.
-        if (previous != null) waits.replace(handle, wait, previous)
-      }
-      // The poller took `previous` but may not have called it back yet, and
-      // release will not see it any more.
-      else if (previous != null) previous.end()
+    finally if (!queued) wait.end()
     queued
   }
 
@@ -70,10 +67,11 @@ object WaitableHandle {
    *  then stay registered.
    */
   def release(handle: Long): Unit = {
-    val wait = waits.remove(handle)
-    if (wait != null) {
+    val open = waits.remove(handle)
+    if (open != null) {
       BuiltinIOPoller.release(handle)
-      wait.end()
+      // The poller may have taken a wait without having called it back yet.
+      open.foreach(_.end())
     }
   }
 }

@@ -671,9 +671,7 @@ abstract class EventQueueSuite {
 
       // Waits again as soon as the poller takes the first wait, which may be
       // before that one is called back.
-      for (round <- 1 to 500) {
-        await()
-        SetEvent(ev)
+      def awaitOnceTaken(): Unit = {
         val deadline = System.nanoTime() + millis(Bound)
         var accepted = false
         while (!accepted)
@@ -684,12 +682,34 @@ abstract class EventQueueSuite {
             case ex: IllegalStateException =>
               if (System.nanoTime() - deadline > 0) throw ex
           }
+      }
+      for (round <- 1 to 500) {
+        await()
+        SetEvent(ev)
+        awaitOnceTaken()
         WaitableHandle.release(h)
         assertNotWaitable()
         ResetEvent(ev)
         assertTrue(
           s"calls after round $round",
           eventually(Bound)(calls.get() == 2 * round)
+        )
+      }
+      calls.set(0)
+
+      // Two threads wait again at once, rejecting each other's attempts.
+      for (round <- 1 to 200) {
+        await()
+        val other = worker(awaitOnceTaken())
+        SetEvent(ev)
+        awaitOnceTaken()
+        other.get(Bound, TimeUnit.MILLISECONDS)
+        WaitableHandle.release(h)
+        assertNotWaitable()
+        ResetEvent(ev)
+        assertTrue(
+          s"calls after concurrent round $round",
+          eventually(Bound)(calls.get() == 3 * round)
         )
       }
       calls.set(0)
@@ -846,20 +866,18 @@ abstract class EventQueueSuite {
   }
 
   @Test def registerOfReadyFdRacingWithPollIsNeverLost(): Unit = {
-    requireThreads()
     val (r, w) = newPipe()
     writeByte(w) // always ready
     val rounds = 300
     val seen = new AtomicInteger()
     val stop = new AtomicBoolean()
-    val poller = new Thread(() => {
+    val poller = worker {
       val events = new Events(4)
       while (!stop.get()) {
         val n = queue.poll(events, millis(5))
         for (i <- 0 until n) if (events.token(i) == 77L) seen.incrementAndGet()
       }
-    })
-    poller.start()
+    }
     try {
       for (i <- 0 until rounds) {
         queue.register(r, Read, OneShot, 77L)
@@ -869,10 +887,8 @@ abstract class EventQueueSuite {
         )
         queue.unregister(r)
       }
-    } finally {
-      stop.set(true)
-      poller.join(Bound)
-    }
+    } finally stop.set(true)
+    await(poller)
   }
 
   @Test def concurrentPollIsRejected(): Unit = {
