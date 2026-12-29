@@ -11,7 +11,8 @@ import scala.language.existentials
 import scala.scalanative.javalib.io.ObjectHandle
 import scala.scalanative.meta.LinktimeInfo
 import scala.scalanative.runtime.VirtualThread
-import scala.scalanative.runtime.io.{ReadyCallback, WaitableHandle}
+import scala.scalanative.runtime.io.ReadyCallback
+import scala.scalanative.runtime.io.windows.WaitableHandle
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 import scala.scalanative.windows._
@@ -96,7 +97,6 @@ object WindowsProcessHandle {
           val latch = new CountDownLatch(1)
           if (signal.compareAndSet(null, latch)) {
             val callback: ReadyCallback = () => {
-              WaitableHandle.done(raw)
               signal.compareAndSet(latch, null)
               latch.countDown()
             }

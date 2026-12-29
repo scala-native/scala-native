@@ -10,7 +10,8 @@ import org.junit.Test
 
 import scala.scalanative.meta.LinktimeInfo.isWindows
 import scala.scalanative.nio.net.{Net, NetFd}
-import scala.scalanative.runtime.io.{ReadyCallback, WaitableHandle}
+import scala.scalanative.runtime.io.ReadyCallback
+import scala.scalanative.runtime.io.windows.WaitableHandle
 import scala.scalanative.windows.{FALSE, HandleApi, SynchApi, TRUE}
 
 class WaitableHandleTest {
@@ -60,14 +61,14 @@ class WaitableHandleTest {
       Net.listen(listener, 1)
       assertFalse(
         "no connection is pending yet",
-        poller.park(listener.fd, IOPoller.Read, deadlineIn(200))
+        poller.park(listener.fd, IOPoller.Interest.Read, deadlineIn(200))
       )
       val addr = UnixDomainSocketAddress.of(path)
       if (!Net.startConnect(client, Net.UNIX, addr))
         Net.finishConnect(client, blocking = true)
       assertTrue(
         "a pending connection makes the listener readable",
-        poller.park(listener.fd, IOPoller.Read, deadlineIn(5000))
+        poller.park(listener.fd, IOPoller.Interest.Read, deadlineIn(5000))
       )
     } finally {
       poller.release(listener.fd)

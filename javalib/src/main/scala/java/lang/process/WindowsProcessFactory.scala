@@ -9,7 +9,7 @@ import java.util.WindowsHelperMethods.toWindowsPath
 // Required only for cross-compilation with Scala 2
 import scala.language.existentials
 
-import scala.scalanative.runtime.io.WinOverlapped
+import scala.scalanative.runtime.io.windows.WinOverlapped
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 import scala.scalanative.windows._

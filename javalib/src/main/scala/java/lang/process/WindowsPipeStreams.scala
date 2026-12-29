@@ -6,7 +6,7 @@ import java.util.concurrent.locks.ReentrantLock
 
 import scala.scalanative.libc.string.memcpy
 import scala.scalanative.runtime.ByteArray
-import scala.scalanative.runtime.io.WinOverlapped
+import scala.scalanative.runtime.io.windows.WinOverlapped
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 
