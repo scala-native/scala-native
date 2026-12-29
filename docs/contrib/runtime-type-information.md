@@ -19,9 +19,15 @@ Fields shared by classes and traits:
 | `class`           | pointer | RTTI of `java.lang.Class`                        |
 | `lockWord`        | pointer | object monitor, only with multithreading enabled |
 | `flags`           | `int`   | kind of the type, see below                      |
-| `interfacesCount` | `int`   | number of implemented traits                     |
-| `interfaces`      | pointer | RTTI of every implemented trait, sorted by name  |
+| `interfacesCount` | `int`   | number of directly implemented traits            |
+| `interfaces`      | pointer | RTTI of directly implemented traits, see below   |
 | `name`            | pointer | `java.lang.String` with the type name            |
+
+`interfaces` is the result of `Class.getInterfaces`: direct parents in
+declaration order, without the ones inherited through another parent. As on
+the JVM, `java.*` classes keep these. Inherited traits of a class are in its
+itable only. Traits have no itable: their list continues with the inherited
+traits, sorted by name, and a null.
 
 Fields of classes only:
 

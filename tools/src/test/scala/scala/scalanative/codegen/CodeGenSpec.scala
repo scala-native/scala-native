@@ -1,7 +1,7 @@
 package scala.scalanative
 package codegen
 
-import java.nio.file.Path
+import java.nio.file.{Files, Path}
 
 import scala.concurrent._
 import scala.concurrent.duration._
@@ -85,5 +85,10 @@ abstract class CodeGenSpec extends OptimizerSpec {
           f(config, optimized, outfiles)
         }
     }
+
+  protected def emittedIr(outfiles: Seq[Path]): String =
+    outfiles.iterator
+      .map(p => new String(Files.readAllBytes(p)))
+      .mkString("\n")
 
 }

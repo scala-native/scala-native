@@ -407,7 +407,8 @@ private[codegen] object LambdaEscapeAnalysis {
                 _: nir.Op.Arrayload | _: nir.Op.Load | _: nir.Op.Unbox |
                 _: nir.Op.Module | _: nir.Op.Classalloc | _: nir.Op.SizeOf |
                 _: nir.Op.AlignmentOf | _: nir.Op.Var | _: nir.Op.Varload |
-                _: nir.Op.Fence =>
+                _: nir.Op.Fence | _: nir.Op.AtomicLoad |
+                _: nir.Op.AtomicFence =>
               ()
             case nir.Op.Fieldstore(_, _, _, value) => escapeIfUses(value)
             case nir.Op.Arraystore(_, _, _, value) => escapeIfUses(value)

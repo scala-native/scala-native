@@ -8,8 +8,7 @@ package java.util.concurrent.atomic
 import java.util.function.{LongBinaryOperator, LongUnaryOperator}
 
 import scala.scalanative.annotation.alwaysinline
-import scala.scalanative.libc.stdatomic.AtomicLongLong
-import scala.scalanative.libc.stdatomic.memory_order.memory_order_release
+import scala.scalanative.concurrent.atomic._
 import scala.scalanative.unsafe.Ptr
 
 object AtomicLongFieldUpdater {
@@ -24,18 +23,18 @@ object AtomicLongFieldUpdater {
 
   final class Impl[T <: AnyRef](binding: AnyRef => Ptr[Long])
       extends AtomicLongFieldUpdater[T] {
-    @alwaysinline private def atomic(obj: T) = {
+    @alwaysinline private def pointer(obj: T): Ptr[Long] = {
       if (obj == null) throw new ClassCastException()
-      new AtomicLongLong(binding(obj))
+      binding(obj)
     }
     def compareAndSet(obj: T, expect: Long, update: Long) =
-      atomic(obj).compareExchangeStrong(expect, update)
+      (!pointer(obj)).atomic.compareAndSet(expect, update)
     def weakCompareAndSet(obj: T, expect: Long, update: Long) =
-      atomic(obj).compareExchangeWeak(expect, update)
-    def set(obj: T, value: Long): Unit = atomic(obj).store(value)
+      (!pointer(obj)).atomic.weakCompareAndSet(expect, update)
+    def set(obj: T, value: Long): Unit = (!pointer(obj)).atomic.store(value)
     def lazySet(obj: T, value: Long): Unit =
-      atomic(obj).store(value, memory_order_release)
-    def get(obj: T): Long = atomic(obj).load()
+      (!pointer(obj)).atomic.store(value, MemoryOrder.Release)
+    def get(obj: T): Long = (!pointer(obj)).atomic.load()
   }
 }
 

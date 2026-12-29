@@ -14,8 +14,7 @@ import java.util.concurrent.locks.LockSupport
 import scala.annotation.tailrec
 
 import scala.scalanative.annotation.{alwaysinline, safePublish}
-import scala.scalanative.libc.stdatomic._
-import scala.scalanative.runtime.{Intrinsics, fromRawPtr}
+import scala.scalanative.concurrent.atomic._
 
 abstract class ForkJoinTask[V]() extends Future[V] with Serializable {
   import ForkJoinTask._
@@ -25,19 +24,12 @@ abstract class ForkJoinTask[V]() extends Future[V] with Serializable {
   @volatile private[concurrent] var status: Int = 0
   @volatile private var aux: Aux = _ // either waiters or thrown Exception
 
-  // Support for atomic operations
-  private def statusAtomic = new AtomicInt(
-    fromRawPtr(Intrinsics.classFieldRawPtr(this, "status"))
-  )
-  private def auxAtomic = new AtomicRef[Aux](
-    fromRawPtr(Intrinsics.classFieldRawPtr(this, "aux"))
-  )
   @alwaysinline private def getAndBitwiseOrStatus(v: Int): Int =
-    statusAtomic.fetchOr(v)
+    status.atomic.fetchOr(v)
   @alwaysinline private def casStatus(expected: Int, value: Int): Boolean =
-    statusAtomic.compareExchangeStrong(expected, value)
+    status.atomic.compareAndSet(expected, value)
   @alwaysinline private def casAux(c: Aux, v: Aux): Boolean =
-    auxAtomic.compareExchangeStrong(c, v)
+    aux.atomic.compareAndSet(c, v)
 
   private[concurrent] final def markPoolSubmission(): Unit =
     getAndBitwiseOrStatus(POOLSUBMIT)
@@ -464,9 +456,7 @@ object ForkJoinTask {
       val ex: Throwable // null if a waiter
   ) {
     var next: Aux = _ // accessed only via memory-acquire chains
-    private final def nextAtomic =
-      new AtomicRef[Aux](fromRawPtr(Intrinsics.classFieldRawPtr(this, "next")))
-    final def casNext(c: Aux, v: Aux) = nextAtomic.compareExchangeStrong(c, v)
+    final def casNext(c: Aux, v: Aux) = next.atomic.compareAndSet(c, v)
   }
 
   private final val DONE = 1 << 31 // must be negative

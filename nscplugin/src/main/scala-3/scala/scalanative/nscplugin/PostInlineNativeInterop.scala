@@ -21,7 +21,10 @@ object PostInlineNativeInterop {
     new dotc.util.Property.Key[Map[dotc.core.Types.Type, dotc.ast.tpd.Tree]]
 }
 
-class PostInlineNativeInterop extends PluginPhase with VarHandleInterop {
+class PostInlineNativeInterop
+    extends PluginPhase
+    with VarHandleInterop
+    with AtomicInterop {
 
   import core.Constants._
   import core.Contexts._
@@ -111,6 +114,15 @@ class PostInlineNativeInterop extends PluginPhase with VarHandleInterop {
         .withSpan(tree.span)
     }
   }
+
+  override def prepareForUnit(tree: Tree)(using Context): Context = {
+    new AtomicEscapeCheck().traverse(tree)
+    ctx
+  }
+
+  override def transformSelect(tree: Select)(using Context): Tree =
+    if (!isAtomicVariable(tree) || CompilerCompat.Inlines.inInlineMethod) tree
+    else rewriteAtomicVariable(tree)
 
   override def transformApply(tree: Apply)(using Context): Tree = {
     // Inline definitions are also visited when compiling their defining library.

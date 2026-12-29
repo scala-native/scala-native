@@ -12,13 +12,7 @@ import java.util.function.{BiConsumer, BiPredicate, Consumer}
 import java.util.{ArrayList, Arrays, List as JList}
 
 import scala.scalanative.annotation.alwaysinline
-import scala.scalanative.libc.stdatomic.memory_order.{
-  memory_order_acquire, memory_order_release
-}
-import scala.scalanative.libc.stdatomic.{AtomicInt, AtomicLongLong, AtomicRef}
-import scala.scalanative.runtime.Intrinsics.classFieldRawPtr
-import scala.scalanative.runtime.{ObjectArray, fromRawPtr}
-import scala.scalanative.unsafe.Ptr
+import scala.scalanative.concurrent.atomic._
 
 // @since JDK 9
 class SubmissionPublisher[T](
@@ -731,43 +725,26 @@ object SubmissionPublisher {
     // Utilities for atomic access to fields
 
     @alwaysinline
-    private def tailAtm: AtomicInt =
-      new AtomicInt(fromRawPtr[Int](classFieldRawPtr(this, "tail")))
-    @alwaysinline
     private def tailIncrementAndGet(): Int =
-      tailAtm.fetchAdd(1) + 1
+      tail.atomic.fetchAdd(1) + 1
     @alwaysinline
     private def tailGetAndIncrement(): Int =
-      tailAtm.fetchAdd(1)
+      tail.atomic.fetchAdd(1)
 
-    @alwaysinline
-    private def ctlAtm =
-      new AtomicInt(fromRawPtr[Int](classFieldRawPtr(this, "ctl")))
     @alwaysinline
     private def ctlGetAndBitwiseOr(bits: Int): Int =
-      ctlAtm.fetchOr(bits)
+      ctl.atomic.fetchOr(bits)
     @alwaysinline
     private def ctlWeakCompareAndSet(expectValue: Int, value: Int): Boolean =
-      ctlAtm.compareExchangeWeak(expectValue, value)
+      ctl.atomic.weakCompareAndSet(expectValue, value)
 
-    @alwaysinline
-    private def demandAtm =
-      new AtomicLongLong(fromRawPtr[Long](classFieldRawPtr(this, "demand")))
     @alwaysinline
     private def demandCompareAndSet(expectValue: Long, value: Long): Boolean =
-      demandAtm.compareExchangeStrong(expectValue, value)
+      demand.atomic.compareAndSet(expectValue, value)
     @alwaysinline
     private def demandSubtractAndGet(k: Long): Long =
-      demandAtm.fetchSub(k) - k
+      demand.atomic.fetchSub(k) - k
 
-    @alwaysinline
-    private def arrayGetAtomicRef[E <: AnyRef](
-        a: Array[E],
-        i: Int
-    ): AtomicRef[E] = {
-      val elemRef = a.asInstanceOf[ObjectArray].at(i).asInstanceOf[Ptr[E]]
-      new AtomicRef[E](elemRef)
-    }
     @alwaysinline
     private def arrayCompareAndSet[E <: AnyRef](
         a: Array[E],
@@ -775,16 +752,16 @@ object SubmissionPublisher {
         e: E,
         v: E
     ): Boolean =
-      arrayGetAtomicRef(a, i).compareExchangeStrong(e, v)
+      a(i).atomic.compareAndSet(e, v)
     @alwaysinline
     private def arraySetRelease[E <: AnyRef](a: Array[E], i: Int, e: E): Unit =
-      arrayGetAtomicRef(a, i).store(e, memory_order_release)
+      a(i).atomic.store(e, MemoryOrder.Release)
     @alwaysinline
     private def arrayGetAcquire[E <: AnyRef](a: Array[E], i: Int): E =
-      arrayGetAtomicRef(a, i).load(memory_order_acquire)
+      a(i).atomic.load(MemoryOrder.Acquire)
     @alwaysinline
     private def arrayGetAndSet[E <: AnyRef](a: Array[E], i: Int, v: E): E =
-      arrayGetAtomicRef(a, i).exchange(v)
+      a(i).atomic.exchange(v)
 
     // Utilities used by SubmissionPublisher
 

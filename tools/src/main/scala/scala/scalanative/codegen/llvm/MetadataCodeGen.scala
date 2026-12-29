@@ -517,7 +517,7 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
         )
         objectHeader +:
           MemoryLayout(layout.tys).tys.zipWithIndex
-            .drop(meta.layouts.ObjectHeader.layout.tys.size)
+            .slice(LengthIdx, StrideIdx + 1)
             .map {
               case (MemoryLayout.PositionedType(ty, offset), idx) =>
                 val name = idx match {

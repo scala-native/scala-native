@@ -16,13 +16,19 @@ sealed abstract class Op {
     case Op.Load(ty, _, _, _)                 => ty
     case Op.Store(_, _, _, _, _)              => Type.Unit
     case Op.Elem(_, _, _)                     => Type.Ptr
-    case Op.Extract(aggr, indexes) => aggr.ty.elemty(indexes.map(Val.Int(_)))
-    case Op.Insert(aggr, _, _)     => aggr.ty
-    case Op.Stackalloc(ty, _)      => Type.Ptr
-    case Op.Bin(_, ty, _, _)       => ty
-    case Op.Comp(_, _, _, _)       => Type.Bool
-    case Op.Conv(_, ty, _)         => ty
-    case Op.Fence(_)               => Type.Unit
+    case Op.Extract(aggr, indexes)  => aggr.ty.elemty(indexes.map(Val.Int(_)))
+    case Op.Insert(aggr, _, _)      => aggr.ty
+    case Op.Stackalloc(ty, _)       => Type.Ptr
+    case Op.Bin(_, ty, _, _)        => ty
+    case Op.Comp(_, _, _, _)        => Type.Bool
+    case Op.Conv(_, ty, _)          => ty
+    case Op.Fence(_)                => Type.Unit
+    case Op.AtomicLoad(ty, _, _)    => ty
+    case Op.AtomicStore(_, _, _, _) => Type.Unit
+    case Op.AtomicUpdate(_, ty, _, _, _)  => ty
+    case Op.CmpXchg(ty, _, _, _, _, _, _) =>
+      Type.StructValue(Seq(ty, Type.Bool))
+    case Op.AtomicFence(_, _) => Type.Unit
 
     case Op.Classalloc(n, _)    => Type.Ref(n, exact = true, nullable = false)
     case Op.Lambda(desc, _, _)  => desc.resultType
@@ -191,6 +197,67 @@ object Op {
   final case class Comp(comp: nir.Comp, ty: Type, l: Val, r: Val) extends Op
   final case class Conv(conv: nir.Conv, ty: Type, value: Val) extends Op
   final case class Fence(memoryOrder: MemoryOrder) extends Op
+
+  /** Atomics, whose order may not be constant, a MemoryOrder.Value. Lowering
+   *  switches on one that is not.
+   */
+  sealed abstract class Atomic extends Op {
+    self: Product =>
+    def ty: Type
+    def vals: Seq[Val]
+    def mapVals(f: Val => Val): Atomic
+  }
+  final case class AtomicLoad(ty: Type, ptr: Val, order: Val) extends Atomic {
+    def vals: Seq[Val] = Seq(ptr, order)
+    def mapVals(f: Val => Val): Atomic = copy(ptr = f(ptr), order = f(order))
+  }
+  final case class AtomicStore(ty: Type, ptr: Val, value: Val, order: Val)
+      extends Atomic {
+    def vals: Seq[Val] = Seq(ptr, value, order)
+    def mapVals(f: Val => Val): Atomic =
+      copy(ptr = f(ptr), value = f(value), order = f(order))
+  }
+
+  /** Yields the previous value. */
+  final case class AtomicUpdate(
+      update: nir.AtomicUpdate,
+      ty: Type,
+      ptr: Val,
+      value: Val,
+      order: Val
+  ) extends Atomic {
+    def vals: Seq[Val] = Seq(ptr, value, order)
+    def mapVals(f: Val => Val): Atomic =
+      copy(ptr = f(ptr), value = f(value), order = f(order))
+  }
+
+  /** Yields the previous value and whether it was replaced, as LLVM. */
+  final case class CmpXchg(
+      ty: Type,
+      ptr: Val,
+      expected: Val,
+      desired: Val,
+      weak: Boolean,
+      success: Val,
+      failure: Val
+  ) extends Atomic {
+    def vals: Seq[Val] = Seq(ptr, expected, desired, success, failure)
+    def mapVals(f: Val => Val): Atomic = copy(
+      ptr = f(ptr),
+      expected = f(expected),
+      desired = f(desired),
+      success = f(success),
+      failure = f(failure)
+    )
+  }
+
+  /** `atomic_thread_fence`, or `atomic_signal_fence` if `singleThread`. */
+  final case class AtomicFence(order: Val, singleThread: Boolean)
+      extends Atomic {
+    def ty: Type = Type.Unit
+    def vals: Seq[Val] = Seq(order)
+    def mapVals(f: Val => Val): Atomic = copy(order = f(order))
+  }
 
   // high-level
   final case class Classalloc(name: Global.Top, zone: Option[Val]) extends Op
