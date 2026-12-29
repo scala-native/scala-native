@@ -804,10 +804,8 @@ trait NirGenStat[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
           if (dd.rhs.symbol == ResolvedMethod) Some {
             checkExplicitReturnTypeAnnotation(dd, "value resolved at link-time")
             genLinktimeResolvedMethod(dd, retty, name) {
-              _.call(
-                nir.Linktime.PropertyResolveFunctionTy(retty),
-                nir.Linktime.PropertyResolveFunction(retty),
-                nir.Val.String(propertyName) :: Nil,
+              _.let(
+                nir.Linktime.resolveProperty(propertyName, retty),
                 nir.Next.None
               )
             }
@@ -1160,6 +1158,17 @@ trait NirGenStat[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
           case DefineClass         =>
             requireLiteralStringAnnotation(ann)
               .foreach(attrs += nir.Attr.Define(_))
+          // Bridges are always inlined and do not use the features
+          case TargetFeaturesClass if !sym.isBridge =>
+            val attr = TargetFeatures.attribute(
+              ann.args.map(ConstantString.unapply),
+              hasBody = !isExtern && !sym.isDeferred && !sym.isAccessor,
+              isAlwaysInline = sym.hasAnnotation(AlwaysInlineClass)
+            )
+            attr match {
+              case Left(error) => reporter.error(ann.pos, error)
+              case Right(attr) => attrs += attr
+            }
           case _ => ()
         }
       }
@@ -1515,6 +1524,14 @@ trait NirGenStat[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
           s"$methodKind ${externMethodDd.name} needs result type"
         )
       case _ => ()
+    }
+  }
+
+  /** The compiler replaces expressions with a constant value by the value. */
+  protected object ConstantString {
+    def unapply(tree: Tree): Option[String] = tree match {
+      case Literal(Constant(value: String)) => Some(value)
+      case _                                => None
     }
   }
 

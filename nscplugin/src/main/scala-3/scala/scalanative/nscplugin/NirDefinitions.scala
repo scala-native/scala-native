@@ -26,6 +26,7 @@ final class NirDefinitions()(using ctx: Context) {
   // Native library
   // Annotations
   @tu lazy val AlwaysInlineClass = requiredClass("scala.scalanative.annotation.alwaysinline")
+  @tu lazy val TargetFeaturesClass = requiredClass("scala.scalanative.annotation.targetFeatures")
   @tu lazy val NoOptimizeClass = requiredClass("scala.scalanative.annotation.nooptimize")
   @tu lazy val NoSpecializeClass = requiredClass("scala.scalanative.annotation.nospecialize")
 
@@ -393,6 +394,10 @@ final class NirDefinitions()(using ctx: Context) {
   @tu lazy val JavaUtilServiceLoader = requiredModule("java.util.ServiceLoader")
   @tu lazy val JavaUtilServiceLoaderLoad = JavaUtilServiceLoader.alternatives("load")
   @tu lazy val JavaUtilServiceLoaderLoadInstalled = JavaUtilServiceLoader.requiredMethod("loadInstalled")
+  @tu lazy val CpuFeaturesModule = requiredModule("scala.scalanative.meta.CpuFeatures")
+  @tu lazy val CpuFeatures_has = CpuFeaturesModule.requiredMethod("has")
+  @tu lazy val CpuFeatures_isDetected = CpuFeaturesModule.requiredMethod("isDetected")
+
   @tu lazy val LinktimeIntrinsics = JavaUtilServiceLoaderLoad ++ Seq(JavaUtilServiceLoaderLoadInstalled)
 
   @tu lazy val jlStringBuilderRef = requiredClass("java.lang.StringBuilder")
