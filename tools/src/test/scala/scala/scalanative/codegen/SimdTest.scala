@@ -4,12 +4,15 @@ package codegen
 import org.junit.Assert._
 import org.junit.Test
 
+import scala.scalanative.build.BuildException
+
 class SimdTest extends CodeGenSpec {
   private val Linux = "aarch64-unknown-linux-gnu"
 
   private def source(code: String): Map[String, String] = Map(
     "Test.scala" ->
       s"""|import scala.scalanative.annotation._
+          |import scala.scalanative.annotation.TargetFeature._
           |import scala.scalanative.meta.LinktimeInfo
           |import scala.scalanative.simd._
           |import scala.scalanative.unsafe._
@@ -172,4 +175,93 @@ class SimdTest extends CodeGenSpec {
     assertFalse(riscv.contains("llvm.x86."))
     assertFalse(riscv.contains("llvm.aarch64."))
   }
+
+  private val X86_64 = "x86_64-unknown-linux-gnu"
+  private val RiscV = "riscv64-unknown-linux-gnu"
+
+  /** Registers that pass vectors depend there on the features. */
+  private val WithoutVectorRegisters = Seq("i686-unknown-linux-gnu", RiscV)
+
+  private def assertRejectedWithoutVectorRegisters(
+      expected: String
+  )(code: String): Unit = {
+    llvmIR(X86_64)(code)
+    WithoutVectorRegisters.foreach { triple =>
+      val message = assertThrows(
+        classOf[BuildException],
+        () => llvmIR(triple)(code)
+      ).getMessage
+      assertTrue(message, message.contains(expected))
+    }
+  }
+
+  @Test def vectorsInSignaturesOfMethodsWithFeatures(): Unit =
+    assertRejectedWithoutVectorRegisters("can't take or return vectors") {
+      """|object Test {
+         |  @noinline @targetFeatures(X86.avx, "v")
+         |  def f(v: Int32x4): Int32x4 = v
+         |  def main(args: Array[String]): Unit = println(f(Int32x4.zero))
+         |}"""
+    }
+
+  @Test def callsPassingVectorsInMethodsWithFeatures(): Unit = {
+    def code(callee: String, call: String) =
+      s"""|class Virtual { @noinline def twice(v: Int32x4): Int32x4 = v + v }
+          |class Other extends Virtual {
+          |  @noinline override def twice(v: Int32x4): Int32x4 = v
+          |}
+          |@extern object C { def twice(v: Int32x4): Int32x4 = extern }
+          |object Test {
+          |  $callee
+          |  @noinline @targetFeatures(X86.avx, "v")
+          |  def featured(ptr: Ptr[Int], obj: Virtual): Unit =
+          |    $call(Int32x4.load(ptr)).store(ptr)
+          |  def main(args: Array[String]): Unit =
+          |    featured(stackalloc[Int](4),
+          |      if (args.isEmpty) new Virtual else new Other)
+          |}"""
+    val twice = "def twice(v: Int32x4): Int32x4 = v + v"
+    assertRejectedWithoutVectorRegisters("twice")(
+      code(s"@noinline $twice", "twice")
+    )
+    assertRejectedWithoutVectorRegisters("call a method that takes")(
+      code("", "obj.twice")
+    )
+    assertRejectedWithoutVectorRegisters("twice")(code("", "C.twice"))
+    // Nothing is called after inlining
+    llvmIR(RiscV)(code(s"@alwaysinline $twice", "twice"))
+  }
+
+  // LLVM would inline `helper` to a method that passes vectors differently
+  @Test def callersOfMethodsWithVectorsAreNotInlined(): Unit = {
+    val code =
+      """|object Test {
+         |  @noinline def twice(v: Int32x4): Int32x4 = v + v
+         |  def helper(ptr: Ptr[Int]): Unit = twice(Int32x4.load(ptr)).store(ptr)
+         |  @noinline @targetFeatures(X86.avx, "v")
+         |  def featured(ptr: Ptr[Int]): Unit = helper(ptr)
+         |  def main(args: Array[String]): Unit = featured(stackalloc[Int](4))
+         |}"""
+    def definition(triple: String) =
+      function(llvmIR(triple)(code), "5Test$D6helper").head
+    val riscv = definition(RiscV)
+    assertTrue(riscv, riscv.contains("noinline"))
+    val x86 = definition(X86_64)
+    assertFalse(x86, x86.contains("noinline"))
+  }
+
+  @Test def methodsWithFeaturesCallIntrinsics(): Unit =
+    WithoutVectorRegisters.foreach { triple =>
+      llvmIR(triple) {
+        """|@extern object Intrinsics {
+           |  @name("llvm.ctpop.v4i32") def ctpop(v: Int32x4): Int32x4 = extern
+           |}
+           |object Test {
+           |  @noinline @targetFeatures(X86.avx, "v")
+           |  def count(ptr: Ptr[Int]): Unit =
+           |    Intrinsics.ctpop(Int32x4.load(ptr)).store(ptr)
+           |  def main(args: Array[String]): Unit = count(stackalloc[Int](4))
+           |}"""
+      }
+    }
 }

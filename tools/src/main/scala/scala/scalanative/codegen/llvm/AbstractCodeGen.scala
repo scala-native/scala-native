@@ -5,7 +5,9 @@ import java.nio.file.{Path, Paths}
 
 import scala.collection.mutable
 
-import scala.scalanative.build.{BuildTarget, TargetFunctionAttributes}
+import scala.scalanative.build.{
+  BuildException, BuildTarget, TargetFunctionAttributes
+}
 import scala.scalanative.codegen.llvm.compat.os.OsCompat
 import scala.scalanative.codegen.{
   AllocationFastPath, ClassReference, GlobalSections, Lower,
@@ -1033,6 +1035,59 @@ private[codegen] abstract class AbstractCodeGen(
       moduleBuilder.place(id)
     }
 
+  /** Whether functions compiled for different features of the CPU pass vectors
+   *  of the signature in a different way.
+   */
+  private def dependsOnFeatures(sig: nir.Type): Boolean = sig match {
+    case nir.Type.Function(args, ret) =>
+      dependsOnFeatures(ret) || args.exists(dependsOnFeatures)
+    case _: nir.Type.Vector =>
+      MemoryLayout.sizeOf(sig) > platform.baselineVectorSize
+    case _ => false
+  }
+
+  /** The first call that passes vectors in a way that depends on features of
+   *  the caller. Intrinsics of LLVM are not called.
+   */
+  private def findCallPassingVectors(
+      insts: Seq[nir.Inst]
+  ): Option[(nir.Op.Call, nir.SourcePosition)] = {
+    def isIntrinsic(callee: nir.Val): Boolean = callee match {
+      case nir.Val.Global(name: nir.Global.Member, _) =>
+        mangled(name).startsWith("llvm.")
+      case _ => false
+    }
+    insts.collectFirst {
+      case inst @ nir.Inst.Let(_, call: nir.Op.Call, _)
+          if dependsOnFeatures(call.ty) && !isIntrinsic(call.ptr) =>
+        (call, inst.pos)
+    }
+  }
+
+  /** Reports a method with target features of its own that would pass vectors
+   *  differently than the methods it calls or is called by.
+   */
+  private def checkVectorsInSignatures(
+      defn: nir.Defn,
+      sig: nir.Type.Function,
+      callPassingVectors: Option[(nir.Op.Call, nir.SourcePosition)]
+  ): Unit = {
+    def reject(problem: String) = throw new BuildException(
+      s"Method ${defn.name.show} uses target features " +
+        defn.attrs.targetFeatures.mkString(", ") +
+        s", so it can't $problem: the target architecture passes them differently depending on the enabled features"
+    )
+    if (dependsOnFeatures(sig)) reject("take or return vectors")
+    callPassingVectors.foreach {
+      case (call, pos) =>
+        val callee = call.ptr match {
+          case nir.Val.Global(callee, _) => callee.show
+          case _                         => "a method"
+        }
+        reject(s"call $callee that takes or returns vectors, at ${pos.show}")
+    }
+  }
+
   private[codegen] def genFunctionDefn(
       defn: nir.Defn,
       insts: Seq[nir.Inst],
@@ -1049,6 +1104,9 @@ private[codegen] abstract class AbstractCodeGen(
 
     val isDecl = insts.isEmpty
     val mn = mangled(name)
+    val callPassingVectors = findCallPassingVectors(insts)
+    if (attrs.targetFeatures.nonEmpty)
+      checkVectorsInSignatures(defn, sig, callPassingVectors)
     val id = globalId(name.asInstanceOf[nir.Global.Member], mn)
     val dllStorage =
       // Generate export modifier only for extern (C-ABI compliant) signatures
@@ -1064,7 +1122,10 @@ private[codegen] abstract class AbstractCodeGen(
         functionType(sig),
         ir.CallingConv.C,
         functionAttrs(
-          attrs,
+          // LLVM may inline it into a method with features, which would then
+          // make the call
+          if (callPassingVectors.isEmpty) attrs
+          else attrs.withInlineHint(nir.Attr.NoInline),
           retty,
           isDecl,
           noAddressSanitize =
