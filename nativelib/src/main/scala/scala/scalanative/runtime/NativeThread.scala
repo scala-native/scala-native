@@ -8,13 +8,12 @@ import scala.annotation.nowarn
 
 import scala.scalanative.annotation.alwaysinline
 import scala.scalanative.concurrent.NativeExecutionContext
+import scala.scalanative.concurrent.atomic._
 import scala.scalanative.meta.LinktimeInfo.{
   isLinux, isMultithreadingEnabled, isWindows
 }
 import scala.scalanative.runtime.GC.{ThreadRoutineArg, ThreadStartRoutine}
 import scala.scalanative.runtime.Intrinsics._
-import scala.scalanative.runtime.ffi.stdatomic.atomic_thread_fence
-import scala.scalanative.runtime.ffi.stdatomic.memory_order._
 import scala.scalanative.unsafe._
 
 trait NativeThread {
@@ -364,9 +363,13 @@ object NativeThread {
 
   def onSpinWait(): Unit = LLVMIntrinsics.`llvm.donothing`
 
-  @inline def holdsLock(obj: Object): Boolean = if (isMultithreadingEnabled) {
-    getMonitor(obj.asInstanceOf[_Object]).isLockedBy(currentThread)
-  } else false
+  /** Always false without multithreading, where monitors are elided. */
+  @inline def holdsLock(obj: Object): Boolean = {
+    if (obj == null) throwNullPointer()
+    if (isMultithreadingEnabled)
+      getMonitor(obj.asInstanceOf[_Object]).isLockedBy(currentThread)
+    else false
+  }
 
   def threadRoutineArgs(thread: NativeThread): ThreadRoutineArg = thread
 
@@ -434,7 +437,7 @@ object NativeThread {
     nativeThread.bindGCThreadHandle()
 
     nativeThread.state = State.Running
-    atomic_thread_fence(memory_order_seq_cst)
+    Fence.thread()
     TLS.currentThreadInfo().isInitialized = true
     try {
       // Ensure Java Thread already assigned the Native Thread instance

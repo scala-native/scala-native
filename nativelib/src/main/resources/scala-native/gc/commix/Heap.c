@@ -428,10 +428,7 @@ static bool Heap_grow(Heap *heap, uint32_t increment, bool contiguous,
     size_t sizeBefore = heap->heapSize;
     bool grown = (contiguous || Heap_isGrowingPossible(heap, increment)) &&
                  Heap_AddBlocks(heap, increment, contiguous, sweepDone);
-    // The block allocator keeps a run whole only as the one added last, or if
-    // its size is a power of 2
-    bool canAddMore = !contiguous || (increment & (increment - 1)) == 0;
-    if (grown && sweepDone && canAddMore)
+    if (grown && sweepDone)
         Heap_Regrow(heap);
     if (heap->heapSize > sizeBefore)
         GC_LOG_INFO("Growing heap by %zu bytes, to %zu bytes",

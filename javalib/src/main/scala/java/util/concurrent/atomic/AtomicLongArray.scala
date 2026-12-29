@@ -10,24 +10,12 @@ import java.util.Arrays
 import java.util.function.{LongBinaryOperator, LongUnaryOperator}
 
 import scala.annotation.tailrec
-import scala.language.implicitConversions
 
-import scala.scalanative.annotation.alwaysinline
-import scala.scalanative.libc.stdatomic.AtomicLongLong
-import scala.scalanative.libc.stdatomic.memory_order._
-import scala.scalanative.runtime.LongArray
-import scala.scalanative.unsafe._
+import scala.scalanative.concurrent.atomic._
 
 @SerialVersionUID(-2308431214976778248L)
 class AtomicLongArray extends Serializable {
   private final var array: Array[Long] = null
-
-  @alwaysinline
-  private[concurrent] def nativeArray: LongArray = array.asInstanceOf[LongArray]
-
-  @alwaysinline
-  private implicit def ptrLongToAtomicLong(ptr: Ptr[Long]): AtomicLongLong =
-    new AtomicLongLong(ptr)
 
   /** Creates a new AtomicIntegerArray of the given length, with all elements
    *  initially zero.
@@ -69,7 +57,7 @@ class AtomicLongArray extends Serializable {
    *    the current value
    */
   final def get(i: Int): Long = {
-    nativeArray.at(i).load()
+    array(i).atomic.load()
   }
 
   /** Sets the element at index {@code i} to {@code newValue}, with memory
@@ -81,7 +69,7 @@ class AtomicLongArray extends Serializable {
    *    the new value
    */
   final def set(i: Int, newValue: Long): Unit = {
-    nativeArray.at(i).store(newValue)
+    array(i).atomic.store(newValue)
   }
 
   /** Sets the element at index {@code i} to {@code newValue}, with memory
@@ -94,7 +82,7 @@ class AtomicLongArray extends Serializable {
    *  @since 1.6
    */
   final def lazySet(i: Int, newValue: Long): Unit = {
-    nativeArray.at(i).store(newValue, memory_order_release)
+    array(i).atomic.store(newValue, MemoryOrder.Release)
   }
 
   /** Atomically sets the element at index {@code i} to {@code newValue} and
@@ -109,7 +97,7 @@ class AtomicLongArray extends Serializable {
    *    the previous value
    */
   final def getAndSet(i: Int, newValue: Long): Long = {
-    nativeArray.at(i).exchange(newValue)
+    array(i).atomic.exchange(newValue)
   }
 
   /** Atomically sets the element at index {@code i} to {@code newValue} if the
@@ -131,7 +119,7 @@ class AtomicLongArray extends Serializable {
       expectedValue: Long,
       newValue: Long
   ): Boolean =
-    nativeArray.at(i).compareExchangeStrong(expectedValue, newValue)
+    array(i).atomic.compareAndSet(expectedValue, newValue)
 
   /** Possibly atomically sets the element at index {@code i} to {@code
    *  newValue} if the element's current value {@code == expectedValue}, with
@@ -182,9 +170,8 @@ class AtomicLongArray extends Serializable {
       expectedValue: Long,
       newValue: Long
   ): Boolean = {
-    nativeArray
-      .at(i)
-      .compareExchangeWeak(expectedValue, newValue, memory_order_relaxed)
+    array(i).atomic
+      .weakCompareAndSet(expectedValue, newValue, MemoryOrder.Relaxed)
   }
 
   /** Atomically increments the value of the element at index {@code i}, with
@@ -198,7 +185,7 @@ class AtomicLongArray extends Serializable {
    *    the previous value
    */
   final def getAndIncrement(i: Int): Long = {
-    nativeArray.at(i).fetchAdd(1)
+    array(i).atomic.fetchAdd(1)
   }
 
   /** Atomically decrements the value of the element at index {@code i}, with
@@ -212,7 +199,7 @@ class AtomicLongArray extends Serializable {
    *    the previous value
    */
   final def getAndDecrement(i: Int): Long =
-    nativeArray.at(i).fetchAdd(-1)
+    array(i).atomic.fetchAdd(-1)
 
   /** Atomically adds the given value to the element at index {@code i}, with
    *  memory effects as specified by `VarHandle#getAndAdd`.
@@ -225,7 +212,7 @@ class AtomicLongArray extends Serializable {
    *    the previous value
    */
   final def getAndAdd(i: Int, delta: Long): Long =
-    nativeArray.at(i).fetchAdd(delta)
+    array(i).atomic.fetchAdd(delta)
 
   /** Atomically increments the value of the element at index {@code i}, with
    *  memory effects as specified by `VarHandle#getAndAdd`.
@@ -238,7 +225,7 @@ class AtomicLongArray extends Serializable {
    *    the updated value
    */
   final def incrementAndGet(i: Int): Long =
-    nativeArray.at(i).fetchAdd(1) + 1
+    array(i).atomic.fetchAdd(1) + 1
 
   /** Atomically decrements the value of the element at index {@code i}, with
    *  memory effects as specified by `VarHandle#getAndAdd`.
@@ -251,7 +238,7 @@ class AtomicLongArray extends Serializable {
    *    the updated value
    */
   final def decrementAndGet(i: Int): Long =
-    nativeArray.at(i).fetchAdd(-1) - 1
+    array(i).atomic.fetchAdd(-1) - 1
 
   /** Atomically adds the given value to the element at index {@code i}, with
    *  memory effects as specified by `VarHandle#getAndAdd`.
@@ -264,7 +251,7 @@ class AtomicLongArray extends Serializable {
    *    the updated value
    */
   def addAndGet(i: Int, delta: Long): Long =
-    nativeArray.at(i).fetchAdd(delta) + delta
+    array(i).atomic.fetchAdd(delta) + delta
 
   /** Atomically updates (with memory effects as specified by
    *  `VarHandle#compareAndSet`) the element at index {@code i} with the results
@@ -448,7 +435,7 @@ class AtomicLongArray extends Serializable {
    *  @since 9
    */
   final def getOpaque(i: Int): Long =
-    nativeArray.at(i).load(memory_order_relaxed)
+    array(i).atomic.load(MemoryOrder.Relaxed)
 
   /** Sets the element at index {@code i} to {@code newValue}, with memory
    *  effects as specified by `VarHandle#setOpaque`.
@@ -460,7 +447,7 @@ class AtomicLongArray extends Serializable {
    *  @since 9
    */
   final def setOpaque(i: Int, newValue: Long): Unit = {
-    nativeArray.at(i).store(newValue, memory_order_relaxed)
+    array(i).atomic.store(newValue, MemoryOrder.Relaxed)
   }
 
   /** Returns the current value of the element at index {@code i}, with memory
@@ -473,7 +460,7 @@ class AtomicLongArray extends Serializable {
    *  @since 9
    */
   final def getAcquire(i: Int): Long = {
-    nativeArray.at(i).load(memory_order_acquire)
+    array(i).atomic.load(MemoryOrder.Acquire)
   }
 
   /** Sets the element at index {@code i} to {@code newValue}, with memory
@@ -486,7 +473,7 @@ class AtomicLongArray extends Serializable {
    *  @since 9
    */
   final def setRelease(i: Int, newValue: Long): Unit = {
-    nativeArray.at(i).store(newValue, memory_order_release)
+    array(i).atomic.store(newValue, MemoryOrder.Release)
   }
 
   /** Atomically sets the element at index {@code i} to {@code newValue} if the
@@ -510,12 +497,7 @@ class AtomicLongArray extends Serializable {
       expectedValue: Long,
       newValue: Long
   ): Long = {
-    val expected = stackalloc[Long]()
-    !expected = expectedValue
-    nativeArray
-      .at(i)
-      .compareExchangeStrong(expected, newValue)
-    !expected
+    array(i).atomic.compareAndExchange(expectedValue, newValue)
   }
 
   /** Atomically sets the element at index {@code i} to {@code newValue} if the
@@ -539,12 +521,8 @@ class AtomicLongArray extends Serializable {
       expectedValue: Long,
       newValue: Long
   ): Long = {
-    val expected = stackalloc[Long]()
-    !expected = expectedValue
-    nativeArray
-      .at(i)
-      .compareExchangeStrong(expected, newValue, memory_order_acquire)
-    !expected
+    array(i).atomic
+      .compareAndExchange(expectedValue, newValue, MemoryOrder.Acquire)
   }
 
   /** Atomically sets the element at index {@code i} to {@code newValue} if the
@@ -568,12 +546,8 @@ class AtomicLongArray extends Serializable {
       expectedValue: Long,
       newValue: Long
   ): Long = {
-    val expected = stackalloc[Long]()
-    !expected = expectedValue
-    nativeArray
-      .at(i)
-      .compareExchangeStrong(expected, newValue, memory_order_release)
-    !expected
+    array(i).atomic
+      .compareAndExchange(expectedValue, newValue, MemoryOrder.Release)
   }
 
   /** Possibly atomically sets the element at index {@code i} to {@code
@@ -595,9 +569,8 @@ class AtomicLongArray extends Serializable {
       expectedValue: Long,
       newValue: Long
   ): Boolean =
-    nativeArray
-      .at(i)
-      .compareExchangeWeak(expectedValue, newValue)
+    array(i).atomic
+      .weakCompareAndSet(expectedValue, newValue)
 
   /** Possibly atomically sets the element at index {@code i} to {@code
    *  newValue} if the element's current value {@code == expectedValue}, with
@@ -618,9 +591,8 @@ class AtomicLongArray extends Serializable {
       expectedValue: Long,
       newValue: Long
   ): Boolean =
-    nativeArray
-      .at(i)
-      .compareExchangeWeak(expectedValue, newValue, memory_order_acquire)
+    array(i).atomic
+      .weakCompareAndSet(expectedValue, newValue, MemoryOrder.Acquire)
 
   /** Possibly atomically sets the element at index {@code i} to {@code
    *  newValue} if the element's current value {@code == expectedValue}, with
@@ -641,8 +613,7 @@ class AtomicLongArray extends Serializable {
       expectedValue: Long,
       newValue: Long
   ): Boolean = {
-    (nativeArray
-      .at(i))
-      .compareExchangeWeak(expectedValue, newValue, memory_order_release)
+    array(i).atomic
+      .weakCompareAndSet(expectedValue, newValue, MemoryOrder.Release)
   }
 }

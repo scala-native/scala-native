@@ -55,6 +55,7 @@ private[scalanative] sealed abstract class NIRCheck(
   protected final def checkFieldOp(op: nir.Op.Field): Unit = {
     val nir.Op.Field(obj, name) = op
     obj.ty match {
+      case nir.Type.Null   => ok // Throws when executed
       case ScopeRef(scope) =>
         scope.implementors.foreach { cls =>
           if (cls.fields.exists(_.name == name)) ok
@@ -194,6 +195,29 @@ private[scalanative] final class Check(notCallable: Check.NotCallable)(implicit
     case _: nir.Inst.LinktimeCf => util.unreachable
   }
 
+  // Atomics are on integers, bools, pointers and references, as `update` is
+  private def checkAtomicOp(
+      ty: nir.Type,
+      ptr: nir.Val,
+      orders: Seq[nir.Val],
+      update: nir.AtomicUpdate
+  ): Unit = {
+    expect(nir.Type.Ptr, ptr)
+    orders.foreach(expect(nir.Type.Int, _))
+    val valid = (ty, update) match {
+      case (_: nir.Type.FixedSizeI | nir.Type.Size, _)                  => true
+      case (nir.Type.Bool, nir.AtomicUpdate.Add | nir.AtomicUpdate.Sub) => false
+      case (nir.Type.Bool, _)                                           => true
+      case (
+            nir.Type.Char | nir.Type.Ptr | _: nir.Type.RefKind,
+            nir.AtomicUpdate.Exchange
+          ) =>
+        true
+      case _ => false
+    }
+    if (!valid) error(s"atomic ${update.show} on ${ty.show}")
+  }
+
   def checkOp(op: nir.Op): Unit = op match {
     case nir.Op.Call(ty, ptr, args) =>
       expect(nir.Type.Ptr, ptr)
@@ -228,7 +252,21 @@ private[scalanative] final class Check(notCallable: Check.NotCallable)(implicit
       checkCompOp(comp, ty, l, r)
     case nir.Op.Conv(conv, ty, value) =>
       checkConvOp(conv, ty, value)
-    case nir.Op.Fence(_)               => ok
+    case nir.Op.Fence(_)                   => ok
+    case nir.Op.AtomicLoad(ty, ptr, order) =>
+      checkAtomicOp(ty, ptr, Seq(order), nir.AtomicUpdate.Exchange)
+    case nir.Op.AtomicStore(ty, ptr, value, order) =>
+      checkAtomicOp(ty, ptr, Seq(order), nir.AtomicUpdate.Exchange)
+      expect(ty, value)
+    case nir.Op.AtomicUpdate(update, ty, ptr, value, order) =>
+      checkAtomicOp(ty, ptr, Seq(order), update)
+      expect(ty, value)
+    case nir.Op.CmpXchg(ty, ptr, expected, desired, _, success, failure) =>
+      checkAtomicOp(ty, ptr, Seq(success, failure), nir.AtomicUpdate.Exchange)
+      expect(ty, expected)
+      expect(ty, desired)
+    case nir.Op.AtomicFence(order, _) =>
+      expect(nir.Type.Int, order)
     case nir.Op.Classalloc(name, zone) =>
       analysis.infos
         .get(name)

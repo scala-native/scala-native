@@ -352,6 +352,13 @@ class FloatTest {
     assertEquals(171.80443f, Float.parseFloat("0xAbC.dEfp-4F"), 0.0f)
   }
 
+  @Test def parseFloatNull(): Unit = {
+    val s: String = null
+    assertThrows(classOf[NullPointerException], Float.parseFloat(s))
+    assertThrows(classOf[NullPointerException], Float.valueOf(s))
+    assertThrows(classOf[NullPointerException], new Float(s))
+  }
+
   @Test def parseFloatRejectsNonJavaSyntax(): Unit = {
     for (s <- DoubleTest.rejectedFloatingLiterals) {
       assertThrows(

@@ -1,7 +1,5 @@
 package scala.scalanative.codegen
 
-import java.nio.file.Files
-
 import org.junit.Assert._
 import org.junit.Test
 
@@ -40,8 +38,7 @@ class LocalVariablesDebugInfoTest extends CodeGenSpec {
         .withOptimize(optimize)
         .withSourceLevelDebuggingConfig(_.enableAll)
     ) {
-      case (_, _, outfiles) =>
-        outfiles.map(p => new String(Files.readAllBytes(p))).mkString("\n")
+      case (_, _, outfiles) => emittedIr(outfiles)
     }
 
   private def assertDescribed(ir: String, variable: String): Unit =
