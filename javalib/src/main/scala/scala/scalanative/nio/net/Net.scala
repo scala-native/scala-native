@@ -475,7 +475,7 @@ object Net {
    */
   @inline private def attempt(
       nfd: NetFd,
-      events: Int,
+      events: IOPoller.Interest,
       blocking: Boolean
   )(op: (Int, Boolean) => Long): Long =
     ioLoop(
@@ -508,7 +508,7 @@ object Net {
    */
   private def ioLoop(
       nfd: NetFd,
-      events: Int,
+      events: IOPoller.Interest,
       blocking: Boolean,
       op: Int,
       buf: Ptr[Byte],

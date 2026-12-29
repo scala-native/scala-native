@@ -265,7 +265,7 @@ final class NetFd(val fd: Int, stream: Boolean = true)
    *  close the call fails or returns early (EOF, `EINTR`, `EPIPE`, `EBADF`,
    *  `ENOTSOCK`): check [[checkNotClosed]] before reading its result.
    */
-  def beginDirect(events: Int): Unit = {
+  def beginDirect(events: IOPoller.Interest): Unit = {
     val suspended = lockQuietly()
     try {
       if (closing) throw new AsynchronousCloseException()
@@ -298,7 +298,7 @@ final class NetFd(val fd: Int, stream: Boolean = true)
     if (isWindows) readerThread // unused: only stream sockets block there
     else pthread_self()
 
-  def endDirect(events: Int): Unit = {
+  def endDirect(events: IOPoller.Interest): Unit = {
     val suspended = lockQuietly()
     try
       if (events == IOPoller.Interest.Read) readerInCall = false
@@ -337,7 +337,10 @@ final class NetFd(val fd: Int, stream: Boolean = true)
    *  the caller should retry at once; throws `AsynchronousCloseException` once
    *  closed.
    */
-  def awaitAsync(events: Int, callback: ReadyCallback): Boolean = {
+  def awaitAsync(
+      events: IOPoller.Interest,
+      callback: ReadyCallback
+  ): Boolean = {
     val suspended = lockQuietly()
     try {
       if (closing) throw new AsynchronousCloseException()
@@ -349,7 +352,7 @@ final class NetFd(val fd: Int, stream: Boolean = true)
   /** Drops a pending [[awaitAsync]] registration for `events`; its callback
    *  then never runs.
    */
-  def cancelAsync(events: Int, callback: ReadyCallback): Unit =
+  def cancelAsync(events: IOPoller.Interest, callback: ReadyCallback): Unit =
     BuiltinIOPoller.cancelAsync(fd, events, callback)
 
   // Under `lock`: a poller to release at close.
@@ -361,7 +364,7 @@ final class NetFd(val fd: Int, stream: Boolean = true)
    *  spurious returns are allowed. The caller holds a lease and is the only
    *  waiter for that direction.
    */
-  def await(events: Int, deadlineNanos: Long): Unit = {
+  def await(events: IOPoller.Interest, deadlineNanos: Long): Unit = {
     val poller = IOWait.currentPoller()
     var cancelFd = -1
     val suspended = lockQuietly()
