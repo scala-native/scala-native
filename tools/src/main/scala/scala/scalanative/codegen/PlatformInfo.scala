@@ -14,13 +14,20 @@ private[scalanative] case class PlatformInfo(
     handlersCallOnCatch: Boolean,
     alignmentOf64BitPrimitives: Int,
     alignmentOf128BitVectors: Int,
-    /** Size in bytes of vector registers that every CPU of the architecture
-     *  has. A larger vector is passed in registers only between functions
-     *  compiled for a CPU that has them, so the features of a function are a
-     *  part of its calling convention.
+    /** Size in bytes of the largest vector that all functions pass in the same
+     *  way, whatever features of the CPU they are compiled for. A larger one is
+     *  passed in registers only between functions compiled for a CPU that has
+     *  them, so the features of a function are a part of its calling
+     *  convention.
      */
     baselineVectorSize: Int
-) {
+)(vectorSizeOfTarget: () => Int) {
+
+  /** The same for the CPUs that this program is compiled for: on x86-64 it
+   *  grows with the registers that all of them have. Runs clang to find out.
+   */
+  lazy val commonVectorSize: Int = vectorSizeOfTarget()
+
   val sizeOfPtr = if (is32Bit) 4 else 8
   val sizeOfPtrBits = sizeOfPtr * 8
 }
@@ -47,10 +54,23 @@ private[scalanative] object PlatformInfo {
     alignmentOf128BitVectors =
       if (config.targetsArm32) 8
       else 16,
-    baselineVectorSize =
-      if (config.targetsX86_64 || config.targetsAarch64) 16
-      else 0
-  )
+    baselineVectorSize = baselineVectorSize(config)
+  )(() => vectorSizeOfTarget(config))
+
+  private def vectorSizeOfTarget(config: Config): Int = {
+    def guaranteed(feature: String) =
+      config.guaranteedTargetFeatures.contains(feature)
+    if (!config.targetsX86_64) baselineVectorSize(config)
+    else if (guaranteed("avx512f")) 64
+    else if (guaranteed("avx")) 32
+    else baselineVectorSize(config)
+  }
+
+  private def baselineVectorSize(config: Config): Int =
+    if (config.targetsX86_64) 16
+    // LLVM always splits larger vectors to registers of NEON, also with SVE
+    else if (config.targetsAarch64) Int.MaxValue
+    else 0
 
   /** Only the i386 System V ABI aligns i64 and f64 to 4 bytes. */
   private def alignmentOf64BitPrimitives(triple: TargetTriple): Int = {

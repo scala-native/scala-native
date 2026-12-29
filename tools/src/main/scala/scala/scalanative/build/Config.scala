@@ -225,17 +225,34 @@ sealed trait Config {
 
   /** Target attributes that clang gives to functions, empty when it fails. */
   private[scalanative] lazy val targetFunctionAttributes
-      : Seq[(String, String)] = TargetFunctionAttributes.probe(this)
+      : Seq[(String, String)] = TargetFunctionAttributes.probe()(this)
 
   /** The `target-features` attribute that functions have by default. */
   private[scalanative] lazy val defaultTargetFeatures: Option[String] =
-    targetFunctionAttributes.collectFirst {
+    targetFeaturesIn(targetFunctionAttributes)
+
+  private def targetFeaturesIn(
+      attributes: Seq[(String, String)]
+  ): Option[String] =
+    attributes.collectFirst {
       case (TargetFunctionAttributes.Features, features) => features
     }
 
   /** LLVM names of the CPU features that all generated code can use. */
   private[scalanative] lazy val guaranteedTargetFeatures: Set[String] =
     defaultTargetFeatures.fold(Set.empty[String])(TargetFeatures.enabled)
+
+  /** Features that functions with AVX-512 need to use registers of 512 bits. It
+   *  is `evex512` in LLVM 18 and a few next versions, others do not have it.
+   *  Version of clang from Apple does not tell the one of LLVM.
+   */
+  private[scalanative] lazy val wideRegistersFeatures: Seq[String] = {
+    val attributes = TargetFunctionAttributes.probe("avx512f")(this)
+    targetFeaturesIn(attributes)
+      .fold(Set.empty[String])(TargetFeatures.enabled)
+      .filter(_ == "evex512")
+      .toSeq
+  }
 
   /** Generated code and the runtime keep frame pointers, and stack traces walk
    *  them. Compact unwind info on Apple arm64 needs them too. Outside Apple the

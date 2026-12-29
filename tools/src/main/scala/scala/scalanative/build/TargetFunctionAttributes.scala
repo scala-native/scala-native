@@ -32,16 +32,21 @@ private[scalanative] object TargetFunctionAttributes {
     else config.targetFunctionAttributes
 
   /** Compiles a C function with the options of runtime sources under LTO, or
-   *  with the ones of generated code. Use `config.targetFunctionAttributes`,
-   *  which keeps the result.
+   *  with the ones of generated code. `features` are the ones it has on top of
+   *  them. Use `config.targetFunctionAttributes`, which runs it once.
    */
-  private[build] def probe(implicit config: Config): Seq[(String, String)] = {
+  private[build] def probe(
+      features: String*
+  )(implicit config: Config): Seq[(String, String)] = {
     val flags =
       LLVM.targetProbeFlags(asIR = config.compilerConfig.lto == LTO.none)
     val command = (config.clang.abs +: flags) ++
       Seq("-x", "c", "-S", "-emit-llvm", "-o", "-", "-")
-    val input =
-      new java.io.ByteArrayInputStream(s"void $ProbeName(void) {}".getBytes)
+    val target =
+      if (features.isEmpty) ""
+      else s"""__attribute__((target("${features.mkString(",")}"))) """
+    val source = s"${target}void $ProbeName(void) {}"
+    val input = new java.io.ByteArrayInputStream(source.getBytes)
     Try {
       // Relative paths in the options resolve as in the C compile. A clean
       // build has not created the directory yet.

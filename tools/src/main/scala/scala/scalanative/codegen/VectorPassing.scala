@@ -10,15 +10,21 @@ private[scalanative] object VectorPassing {
    *  of the signature in a different way.
    */
   def dependsOnFeatures(
-      sig: nir.Type
-  )(implicit platform: PlatformInfo): Boolean = sig match {
-    case nir.Type.Function(args, ret) =>
-      dependsOnFeatures(ret) || args.exists(dependsOnFeatures(_))
-    case nir.Type.StructValue(fields) => fields.exists(dependsOnFeatures(_))
-    case nir.Type.ArrayValue(elem, _) => dependsOnFeatures(elem)
-    case _: nir.Type.Vector           =>
-      MemoryLayout.sizeOf(sig) > platform.baselineVectorSize
-    case _ => false
+      sig: nir.Type.Function
+  )(implicit platform: PlatformInfo): Boolean =
+    vectorsOf(sig).exists { vec =>
+      val size = MemoryLayout.sizeOf(vec)
+      // The first comparison avoids asking clang for features of the target
+      size > platform.baselineVectorSize && size > platform.commonVectorSize
+    }
+
+  /** Types of vectors passed by value, also inside of structs and arrays. */
+  def vectorsOf(ty: nir.Type): Seq[nir.Type.Vector] = ty match {
+    case nir.Type.Function(args, ret) => (ret +: args).flatMap(vectorsOf)
+    case nir.Type.StructValue(fields) => fields.flatMap(vectorsOf)
+    case nir.Type.ArrayValue(elem, _) => vectorsOf(elem)
+    case vec: nir.Type.Vector         => Seq(vec)
+    case _                            => Seq.empty
   }
 
   /** Whether a call passes vectors in a way that depends on features of the
