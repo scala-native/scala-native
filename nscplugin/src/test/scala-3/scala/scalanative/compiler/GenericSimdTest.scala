@@ -27,6 +27,8 @@ class GenericSimdTest {
       """|object Test {
          |  def add(a: Simd[4, Int], b: Simd[4, Int]): Simd[4, Int] = a + b
          |  def less(a: Simd[4, UInt], b: Simd[4, UInt]): Mask[4, Int] = a < b
+         |  def pick(m: Mask[4, Int], a: Simd[4, Float], b: Simd[4, Float]) =
+         |    m.select(a, b)
          |  inline def twice[N <: Simd.Lanes, T <: Simd.Lane](v: Simd[N, T]) =
          |    v + v
          |  def useTwice(v: Int32x4): Int32x4 = twice(v)
@@ -36,15 +38,17 @@ class GenericSimdTest {
     val add = findMethod(defns, "add")
     assertEquals(Seq(Int32x4, Int32x4), add.ty.args.tail)
     assertEquals(Int32x4, add.ty.ret)
-    for (name <- Seq("add", "useTwice")) {
-      val found = ops(findMethod(defns, name))
+    for (name <- Seq("add", "useTwice"))
       assertTrue(
         name,
-        found.exists {
+        ops(findMethod(defns, name)).exists {
           case Op.Bin(nir.Bin.Iadd, Int32x4, _, _) => true
           case _                                   => false
         }
       )
+    val pick = "pick$Mask32x4_Float32x4_Float32x4"
+    for (name <- Seq("add", "useTwice", pick)) {
+      val found = ops(findMethod(defns, name))
       assertFalse(
         s"$name: ${found.map(_.show)}",
         found.exists(op =>

@@ -251,7 +251,8 @@ private[scalanative] trait MaskOps {
     inline def unary_! : Mask[N, T] = Intrinsics.not[Mask[N, T]](mask)
 
     /** Takes lanes set in this mask from `ifSet`, the others from `ifUnset`. */
-    inline def select[U <: Lane](ifSet: Simd[N, U], ifUnset: Simd[N, U])(using MaskLane[U] =:= T): Simd[N, U] =
+    // The proof is inline, because otherwise code of users would create it
+    inline def select[U <: Lane](ifSet: Simd[N, U], ifUnset: Simd[N, U])(using inline isMask: MaskLane[U] =:= T): Simd[N, U] =
       Intrinsics.select[Mask[N, T], Simd[N, U]](mask, ifSet, ifUnset)
 
     /** A vector with all bits of set lanes set, and none of the others. */
