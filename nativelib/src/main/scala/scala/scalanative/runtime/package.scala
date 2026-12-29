@@ -24,12 +24,16 @@ package object runtime {
   @noinline private[scalanative] def intrinsic: Nothing = throwUndefined()
 
   // Called statically by the compiler, do not modify!
-  /** Enter monitor of given object. */
+  /** Enter monitor of given object, throws NullPointerException for null. */
   @alwaysinline
-  private[runtime] def enterMonitor(obj: _Object): Unit =
+  private[runtime] def enterMonitor(obj: _Object): Unit = {
+    // Needed also without multithreading. The optimizer removes the check for
+    // receivers known to be non-null.
+    if (obj == null) throwNullPointer()
     if (isMultithreadingEnabled) {
       getMonitor(obj).enter(obj)
     }
+  }
 
   // Called statically by the compiler, do not modify!
   /** Enter monitor of given object. */

@@ -1104,7 +1104,6 @@ run/indy-via-macro-reflector
 ### Bugs
 ## Compiler
 run/anyval-box-types.scala
-run/t8601d.scala
 run/t11665.scala
 
 ## Uses the compiler at runtime (DirectTest, ReplTest, ToolBox, nsc.Global)
