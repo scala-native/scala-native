@@ -584,9 +584,7 @@ object Build {
       commonJavalibSettings
     )
     .mapBinaryVersions {
-      // Scaladoc in Scala 3 fails to generate documentation in javalib
-      // https://github.com/lampepfl/dotty/issues/16709
-      case "3" => _.settings(disabledDocsSettings)
+      case "3" => _.settings(javalibScala3DocsSettings)
       case _   => _.settings(docsSettings)
     }
     .dependsOn(posixlib, windowslib, clib)

@@ -265,6 +265,67 @@ object Settings {
     Compile / doc / sources := Nil
   )
 
+  /** Scaladoc 3 prefers JDK classes over the ones defined in javalib and fails
+   *  on members missing in the JDK, so it is run by a dedicated launcher, see
+   *  https://github.com/scala/scala3/issues/16709
+   *
+   *  Generated only for the published artifacts. The launcher does not work
+   *  with Scala 3.8+.
+   */
+  lazy val javalibScala3DocsSettings: Seq[Setting[_]] = Def.settings(
+    Compile / doc / sources := {
+      val prev = (Compile / doc / sources).value
+      if (scalaVersion.value == ScalaVersions.scala3PublishVersion) prev
+      else Nil
+    },
+    Compile / doc := Def.uncached {
+      val log = streams.value.log
+      val converter = fileConverter.value
+      val out = (Compile / doc / target).value
+      val hasSources = (Compile / doc / sources).value.nonEmpty
+      val launcher =
+        (ThisBuild / baseDirectory).value / "project" / "scaladoc" / "JavalibScaladoc.java"
+      val scaladocJars = (Compile / doc / scalaInstance).value.allJars.toSeq
+      val classpath = (Compile / dependencyClasspath).value
+        .map(entry => converter.toPath(entry.data).toFile)
+      val classes = (Compile / classDirectory).value
+      val _ = (Compile / compile).value
+      val apiOptions = Opts.doc.externalAPIScala3(
+        (Compile / doc / apiMappings).value.map {
+          case (ref, api) => converter.toPath(ref).toFile -> api
+        }
+      )
+      // Not used when reading TASTy
+      val ignoredOptions = Seq("-Xplugin", "-P:", "-Wconf")
+      val options = (Compile / doc / scalacOptions).value
+        .filterNot(opt => ignoredOptions.exists(opt.startsWith(_)))
+
+      IO.delete(out)
+      IO.createDirectory(out)
+      if (hasSources) IO.withTemporaryDirectory { tmp =>
+        val exitCode = Fork.java(
+          ForkOptions()
+            .withOutputStrategy(LoggedOutput(log))
+            .withRunJVMOptions(
+              Vector("-Xmx2G", "-Xss4M", "-cp", Path.makeString(scaladocJars))
+            ),
+          Seq(
+            launcher.getAbsolutePath,
+            classes.getAbsolutePath,
+            (tmp / "java.base.jar").getAbsolutePath,
+            "-d",
+            out.getAbsolutePath,
+            "-classpath",
+            Path.makeString(classpath)
+          ) ++ options ++ apiOptions
+        )
+        if (exitCode != 0)
+          sys.error(s"Scaladoc for javalib failed with exit code $exitCode")
+      }
+      out
+    }
+  )
+
   // MiMa
   lazy val mimaSettings = Seq(
     mimaFailOnNoPrevious := false,
