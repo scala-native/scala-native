@@ -298,10 +298,8 @@ object Build {
 
   /** Settings of programs that run the tools on Native. */
   private lazy val nativeToolsConfig = nativeConfig ~= {
-    // Multiple check warnings due to usage of self-types
-    _.withCheckFatalWarnings(false)
-      // LLDB formatter script, see `build.LLVM.embedLLDBScript`
-      .withEmbedResources(true)
+    // LLDB formatter script, see `build.LLVM.embedLLDBScript`
+    _.withEmbedResources(true)
       // Jars on the classpath are read through the zip file system
       .withServiceProviders(
         Map(
