@@ -150,7 +150,7 @@ private[testinterface] class ComRunner(
     var native2jvm: DataInputStream = null
 
     try {
-      serverSocket.setSoTimeout(40 * 1000)
+      serverSocket.setSoTimeout(connectionTimeoutMillis)
       comSocket = serverSocket.accept()
       serverSocket.close() // we don't need it anymore.
       jvm2native = new DataOutputStream(
@@ -184,6 +184,17 @@ private[testinterface] class ComRunner(
 }
 
 private[testinterface] object ComRunner {
+
+  /** How long to wait for the test binary to connect. A custom launcher, e.g.
+   *  the one spawning processes in the iOS simulator, can need much longer to
+   *  start the binary on a busy machine. A process which terminates before
+   *  connecting is reported immediately, without waiting for the timeout.
+   */
+  private lazy val connectionTimeoutMillis: Int = {
+    val seconds = if (TargetRunner.fromEnv().isEmpty) 40 else 5 * 60
+    seconds * 1000
+  }
+
   private def closeAll(c: Closeable*): Unit =
     c.withFilter(_ != null).foreach(_.close())
 
