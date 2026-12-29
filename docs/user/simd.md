@@ -106,6 +106,8 @@ any other extern method. Vectors in their signatures map to the types above, for
 example both `Int32x4` and `UInt32x4` to `<4 x i32>`. Some of these functions work everywhere:
 
 ``` scala
+import scala.scalanative.unsafe._
+
 @extern object Intrinsics {
   @name("llvm.ctpop.v4i32")
   def countBits(v: Int32x4): Int32x4 = extern
@@ -117,6 +119,7 @@ has, SSE2 on x86-64 and NEON on AArch64, can be called behind a check of the tar
 
 ``` scala
 import scala.scalanative.meta.LinktimeInfo
+import scala.scalanative.unsafe._
 
 @extern object X86 {
   @name("llvm.x86.sse2.pmadd.wd")

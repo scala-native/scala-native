@@ -77,7 +77,11 @@ class VectorCheckTest extends LinkerSpec {
           Op.VectorShuffle(ints, ints, Seq(0, 7)),
           Op.Load(Int32x4, Val.Null, alignment = Some(1)),
           Op.Store(Int32x4, Val.Null, ints, alignment = Some(16)),
-          Op.Stackalloc(Int32x4, Val.Size(1))
+          Op.Stackalloc(Int32x4, Val.Size(1)),
+          Op.Stackalloc(
+            Type.StructValue(Seq(Type.ArrayValue(Int32x4, 2), Type.Byte)),
+            Val.Size(1)
+          )
         ))
       assertEquals(op.show, Nil, errors(op).toList)
   }
@@ -103,6 +107,8 @@ class VectorCheckTest extends LinkerSpec {
           Op.VectorShuffle(ints, ints, Seq(0, 8)),
           Op.VectorShuffle(ints, ints, Seq(0, 1, 2)),
           Op.Load(Bool4, Val.Null),
+          Op.Load(Type.StructValue(Seq(Bool4, Type.Byte)), Val.Null),
+          Op.Stackalloc(Type.ArrayValue(Bool4, 2), Val.Size(1)),
           Op.Load(Type.Vector(Type.Ptr, 2), Val.Null),
           Op.Load(Int32x4, Val.Null, alignment = Some(3)),
           Op.Load(Int32x4, Val.Null, Some(MemoryOrder.Unordered)),

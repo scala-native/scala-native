@@ -44,7 +44,7 @@ gyb_files $nativelib $scala $unsafe Tag Nat CStruct CFuncPtr Size
 gyb_files $nativelib $scala $unsigned USize
 gyb_files $nativelib $scala $runtime Arrays Boxes Primitives SimdIntrinsics SimdFunctions
 gyb_files $nativelib scala-2 $simd Simd
-gyb_files $nativelib scala-3 $simd Simd SimdOps SimdNames
+gyb_files $nativelib scala-3 $simd SimdOps SimdNames
 gyb_files $nativelib scala-3 $runtime BoxedSimd
 gyb_files $nativelib $scala $concurrent atomic
 

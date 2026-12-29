@@ -615,7 +615,9 @@ private[scalanative] final class Check(notCallable: Check.NotCallable)(implicit
     case nir.Type.Vector(elem, _) =>
       checkVector(ty)
       if (elem == nir.Type.Bool) error(s"${ty.show} can't be kept in memory")
-    case _ => ok
+    case nir.Type.ArrayValue(elem, _) => checkInMemory(elem)
+    case nir.Type.StructValue(tys)    => tys.foreach(checkInMemory)
+    case _                            => ok
   }
 
   def checkAccess(

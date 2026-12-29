@@ -384,8 +384,8 @@ Corresponds to LLVM's
 ```
 
 Load value of given type from memory. Corresponds to LLVM's
-[load](http://llvm.org/docs/LangRef.html#load-instruction). The address has to
-be aligned as the type is, or to `n` bytes when given.
+[load](http://llvm.org/docs/LangRef.html#load-instruction). The optional
+operands are described at `store`.
 
 ### store
 
@@ -394,8 +394,11 @@ be aligned as the type is, or to `n` bytes when given.
 ```
 
 Store value of given type to memory. Corresponds to LLVM's
-[store](http://llvm.org/docs/LangRef.html#store-instruction). The address has
-to be aligned as the type is, or to `n` bytes when given.
+[store](http://llvm.org/docs/LangRef.html#store-instruction).
+
+`align $n` says that the address is aligned to `n` bytes. Without it the address
+has to be aligned as the type is, but at most to the size of a pointer. For
+example, 8 bytes are enough for a vector of 128 bits on 64-bit targets.
 
 `$order` is the memory order of an atomic access. `$access` says what the
 access reads or writes: `field` (a field of an object), `arrayelem` (an element

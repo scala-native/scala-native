@@ -562,7 +562,10 @@ class SimdTest {
       )
     // Tells also zeros of different signs
     def check(expected: Double, actual: Double): Unit =
-      assertEquals(expected, actual, 0.0)
+      assertEquals(
+        java.lang.Double.doubleToLongBits(expected),
+        java.lang.Double.doubleToLongBits(actual)
+      )
     for (x <- values; y <- values) {
       val a = Float64x2(x, y)
       val b = Float64x2(y, x)

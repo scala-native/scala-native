@@ -1052,7 +1052,8 @@ private[interflow] trait Eval { self: Interflow =>
         }
       case nir.Conv.Sext =>
         (value, ty) match {
-          case (nir.Val.Bool(v), _: nir.Type.FixedSizeI) =>
+          case (nir.Val.Bool(v), _: nir.Type.FixedSizeI)
+              if ty != nir.Type.Int128 =>
             nir.Val.integer(ty, if (v) -1 else 0)
           case (nir.Val.Byte(v), nir.Type.Short) => nir.Val.Short(v.toShort)
           case (nir.Val.Byte(v), nir.Type.Char)  => nir.Val.Char(v.toChar)
