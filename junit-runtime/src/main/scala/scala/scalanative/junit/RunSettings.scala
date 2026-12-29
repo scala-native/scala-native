@@ -56,71 +56,27 @@ private[junit] final class RunSettings(
     compiledGlobs.isEmpty ||
       compiledGlobs.exists(_.matcher(plainName).matches())
 
-  def hasMethodFilter(
-      className: String,
-      selectors: Array[Selector]
-  ): Boolean =
-    compiledTestFilters.nonEmpty || hasMethodSelectors(className, selectors)
-
+  /* None if no test is filtered out. Like on JVM, a test is selected if it
+   * matches either --tests= or one of the selectors.
+   */
   def methodFilter(
       className: String,
       methodNames: List[String],
       selectors: Array[Selector]
-  ): String => Boolean = {
+  ): Option[String => Boolean] = {
     val hasSelectors = hasMethodSelectors(className, selectors)
-    val selectorRegexes =
-      if (!hasSelectors) Nil
-      else {
-        // The dots in a reported name, like pkg.Sample.alpha, are no wildcards
-        val reportedNames =
-          methodNames.flatMap(qualifiedNames(className, _)).toSet
-        compileSelectorRegexes(
-          selectors.toList
-            .collect { case sel: TestSelector => sel.testName() }
-            .filterNot(reportedNames)
-        )
-      }
-    methodName =>
-      matchesTestFilters(methodName) && (
-        !hasSelectors ||
-        matchesSelectors(className, methodName, selectors) ||
-        selectorRegexes.exists(_.matcher(methodName).matches())
-      )
+    if (!hasSelectors && compiledTestFilters.isEmpty) None
+    else if (!hasSelectors) Some(matchesTestFilters(_))
+    else {
+      val matchesSelectors =
+        selectorFilter(className, methodNames, selectors.toList)
+      Some(name => matchesTestFilters(name) || matchesSelectors(name))
+    }
   }
 
   private def matchesTestFilters(methodName: String): Boolean = {
-    val decodedMethod = decodeName(methodName)
-    compiledTestFilters.isEmpty || compiledTestFilters.exists { p =>
-      p.matcher(methodName).matches() ||
-      (decodedMethod != methodName && p.matcher(decodedMethod).matches())
-    }
-  }
-
-  private def matchesSelectors(
-      className: String,
-      methodName: String,
-      selectors: Array[Selector]
-  ): Boolean = {
-    /* Accept each name encoded and decoded, whether -s is set or not. With
-     * -s Reporter puts the encoded class name before the decoded method
-     * name, and a rerun can have other options than the run that reported
-     * the name. The name in the selector itself is not decoded, because
-     * op$plus and op$u002B are two methods, but both decode to op+.
-     */
-    val suites = encodedAndDecoded(className)
-    val methods = encodedAndDecoded(methodName)
-    val qualified = qualifiedNames(className, methodName)
-    selectors.exists {
-      case sel: TestSelector =>
-        val target = sel.testName()
-        methods.contains(target) || qualified.contains(target)
-      case sel: NestedTestSelector =>
-        suites.contains(sel.suiteId()) && methods.contains(sel.testName())
-      case sel: TestWildcardSelector =>
-        qualified.exists(_.contains(sel.testWildcard()))
-      case _ =>
-        false
-    }
+    val names = List(methodName, decodeName(methodName)).distinct
+    compiledTestFilters.exists(p => names.exists(p.matcher(_).matches()))
   }
 }
 
@@ -148,11 +104,11 @@ object RunSettings {
     List(name, decode(name)).distinct
 
   private def qualifiedNames(
-      className: String,
+      suites: List[String],
       methodName: String
   ): List[String] =
     for {
-      suite <- encodedAndDecoded(className)
+      suite <- suites
       method <- encodedAndDecoded(methodName)
     } yield s"$suite.$method"
 
@@ -170,6 +126,52 @@ object RunSettings {
       case _ => false
     }
   }
+
+  /* Accept each name encoded and decoded, whether -s is set or not. With -s
+   * Reporter puts the encoded class name before the decoded method name, and a
+   * rerun can have other options than the run that reported the name. The name
+   * in the selector itself is not decoded, because op$plus and op$u002B are two
+   * methods, but both decode to op+.
+   */
+  private def selectorFilter(
+      className: String,
+      methodNames: List[String],
+      selectors: List[Selector]
+  ): String => Boolean = {
+    val suites = encodedAndDecoded(className)
+    val testNames = selectors.collect { case s: TestSelector => s.testName() }
+    // The dots in a reported name, like pkg.Sample.alpha, are no wildcards
+    val reportedNames = methodNames.flatMap(qualifiedNames(suites, _)).toSet
+    val regexes = compileSelectorRegexes(testNames.filterNot(reportedNames))
+    val exactNames = testNames.toSet ++ selectors.collect {
+      case s: NestedTestSelector if suites.contains(s.suiteId()) => s.testName()
+    }
+    val wildcards = selectors.collect {
+      case s: TestWildcardSelector => s.testWildcard()
+    }
+
+    methodName =>
+      encodedAndDecoded(methodName).exists(exactNames) ||
+        qualifiedNames(suites, methodName).exists(exactNames) ||
+        regexes.exists(_.matcher(methodName).matches()) ||
+        wildcards.exists(includedInTestName(suites, methodName, _))
+  }
+
+  /* The wildcard can start in the class name, like in Sample.al, but it has to
+   * reach the method name. Otherwise it would select each test of the class.
+   */
+  private def includedInTestName(
+      suites: List[String],
+      methodName: String,
+      wildcard: String
+  ): Boolean =
+    suites.exists { suite =>
+      val methodStart = suite.length + 1
+      qualifiedNames(List(suite), methodName).exists { name =>
+        val start = name.lastIndexOf(wildcard)
+        start >= 0 && start + wildcard.length > methodStart
+      }
+    }
 
   /* JUnit on JVM takes the name in a TestSelector as a regex for the encoded
    * method name. Names like op+* are no valid regex and only match literally.

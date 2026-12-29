@@ -77,6 +77,21 @@ object SelectorMultiSelectIgnoredSample {
   }
 }
 
+object SelectorMultiSelectIgnoredTestsSample {
+  @BeforeClass def beforeClass(): Unit = {
+    SelectorMultiSelectSample.lifecycle += "beforeClass"
+  }
+
+  @AfterClass def afterClass(): Unit = {
+    SelectorMultiSelectSample.lifecycle += "afterClass"
+  }
+}
+
+class SelectorMultiSelectIgnoredTestsSample {
+  @Ignore @Test def alpha(): Unit = ()
+  @Ignore @Test def beta(): Unit = ()
+}
+
 class SelectorMultiSelectAssertions {
   private val sampleFqcn = classOf[SelectorMultiSelectSample].getName
 
@@ -266,10 +281,101 @@ class SelectorMultiSelectAssertions {
       val res =
         runSample(List("-v", "-n", arg), Array(new SuiteSelector()), className)
       assertEquals(arg, List((Status.Ignored, className)), res.events)
+      assertEquals(arg, Nil, res.lifecycle)
       assertTrue(
         arg,
         res.logs.exists(_.contains("0 failed, 1 ignored, 0 total"))
       )
+    }
+  }
+
+  @Test def ignoredClassDoesNotRunBeforeAndAfterClass(): Unit = {
+    val className = classOf[SelectorMultiSelectIgnoredSample].getName
+    val selectors =
+      List(
+        new SuiteSelector(),
+        new TestSelector("alpha"),
+        new TestSelector("x")
+      )
+    for (selector <- selectors) {
+      val res = runSample(List("-v", "-n"), Array(selector), className)
+      assertEquals(
+        selector.toString,
+        List((Status.Ignored, className)),
+        res.events
+      )
+      assertEquals(selector.toString, Nil, res.lifecycle)
+      assertTrue(
+        selector.toString,
+        res.logs.exists(_.contains("0 failed, 1 ignored, 0 total"))
+      )
+    }
+  }
+
+  @Test def onlyIgnoredTestsDoNotRunBeforeAndAfterClass(): Unit = {
+    val className = classOf[SelectorMultiSelectIgnoredTestsSample].getName
+    val all =
+      runSample(List("-v", "-n"), Array(new SuiteSelector()), className)
+    assertEquals(
+      List("alpha", "beta").map(n => (Status.Ignored, s"$className.$n")),
+      all.events.sortBy(_._2)
+    )
+    assertEquals(Nil, all.lifecycle)
+    assertTrue(all.logs.exists(_.contains("0 failed, 2 ignored, 0 total")))
+
+    // The other tests of the class would run, but they are not selected
+    val runs = List(
+      runSample(List("-v", "-n"), Array(new TestSelector("gammaIgnored"))),
+      runSample(
+        List("-v", "-n", "--tests=gammaIgnored"),
+        Array(new SuiteSelector())
+      ),
+      runSample(List("-v", "-n", "*.gammaIgnored"), Array(new SuiteSelector()))
+    )
+    for (res <- runs) {
+      assertTrue(
+        res.events.contains((Status.Ignored, s"$sampleFqcn.gammaIgnored"))
+      )
+      assertEquals(Nil, res.lifecycle)
+      assertTrue(res.logs.exists(_.contains("0 failed, 1 ignored, 0 total")))
+    }
+  }
+
+  @Test def cliTestsOptionAddsToTheTestSelectors(): Unit = {
+    def succeeded(args: String*)(selectors: Selector*): Set[String] =
+      runSample(List("-v", "-n") ++ args, selectors.toArray).events.collect {
+        case (Status.Success, n) => n.stripPrefix(s"$sampleFqcn.")
+      }.toSet
+
+    val alpha = new TestSelector("alpha")
+    assertEquals(Set("alpha", "delta"), succeeded("--tests=del.*")(alpha))
+    assertEquals(Set("alpha"), succeeded("--tests=,")(alpha))
+    // A glob limits both, and the whole class is no single test
+    assertEquals(Set("delta"), succeeded("*.delta", "--tests=del.*")(alpha))
+    assertEquals(
+      Set("delta"),
+      succeeded("--tests=del.*")(new SuiteSelector(), alpha)
+    )
+  }
+
+  @Test def testWildcardSelectorHasToReachTheMethodName(): Unit = {
+    // JUnit on JVM ignores a TestWildcardSelector
+    if (!JUnitTestPlatformImpl.isJVM) {
+      def succeeded(wildcard: String): Set[String] =
+        runSample(
+          List("-v", "-n"),
+          Array(new TestWildcardSelector(wildcard))
+        ).events.collect {
+          case (Status.Success, n) => n.stripPrefix(s"$sampleFqcn.")
+        }.toSet
+
+      assertEquals(Set("alpha"), succeeded("lph"))
+      assertEquals(Set("alpha"), succeeded("Sample.al"))
+      assertEquals(Set("alpha"), succeeded(s"$sampleFqcn.alpha"))
+      assertEquals(Set("op$plus$times"), succeeded("+"))
+      assertEquals(Set.empty[String], succeeded("MultiSelect"))
+      assertEquals(Set.empty[String], succeeded("Sample."))
+      assertEquals(Set.empty[String], succeeded(sampleFqcn + ".alphabet"))
     }
   }
 

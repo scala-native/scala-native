@@ -40,94 +40,81 @@ private[junit] final class JUnitTask(
     val selectors = taskDef().selectors()
 
     val selectedTests =
-      if (classMetadata.ignored) allTests
+      if (classMetadata.ignored) Nil
       else {
         val globMatched =
           allTests.filter(t => runSettings.matchesGlob(fqcn, t.name))
-        if (!runSettings.hasMethodFilter(fqcn, selectors)) globMatched
-        else {
-          val matchesFilter =
-            runSettings.methodFilter(fqcn, allTests.map(_.name), selectors)
-          val (matched, rejected) =
-            globMatched.partition(t => matchesFilter(t.name))
-          rejected.foreach(t => reporter.reportIgnored(Some(t.name)))
-          matched
+        runSettings.methodFilter(fqcn, allTests.map(_.name), selectors) match {
+          case None                => globMatched
+          case Some(matchesFilter) =>
+            val (matched, rejected) =
+              globMatched.partition(t => matchesFilter(t.name))
+            rejected.foreach(t => reporter.reportIgnored(Some(t.name)))
+            matched
         }
       }
-
-    // Like on JVM, an ignored class has no methods that a glob could match
-    val nothingSelected =
-      if (classMetadata.ignored) !runSettings.matchesGlob(fqcn)
-      else selectedTests.isEmpty && allTests.nonEmpty
 
     reporter.reportRunStarted()
 
-    if (nothingSelected) {
-      reporter.reportRunFinished(
-        failed = 0,
-        ignored = 0,
-        total = 0,
-        timeInSeconds = 0.0
-      )
-    } else {
-      var failed = 0
-      var ignored = 0
-      var total = 0
+    var failed = 0
+    var ignored = 0
+    var total = 0
 
-      @tailrec
-      def runTests(
-          tests: List[TestMetadata],
-          testClass: TestClassMetadata
-      ): Try[Unit] = {
-        val (nextIgnored, other) = tests.span(_.ignored)
+    @tailrec
+    def runTests(tests: List[TestMetadata]): Try[Unit] = {
+      val (nextIgnored, other) = tests.span(_.ignored)
 
-        if (testClass.ignored) {
-          reporter.reportIgnored(None)
-          ignored += 1
+      nextIgnored.foreach(t => reporter.reportIgnored(Some(t.name)))
+      ignored += nextIgnored.size
+
+      other match {
+        case t :: ts =>
+          total += 1
+
+          val fc = executeTestMethod(bootstrapper, t, reporter)
+          failed += fc
+          runTests(ts)
+
+        case Nil =>
           Success(())
-        } else {
-          nextIgnored.foreach(t => reporter.reportIgnored(Some(t.name)))
-          ignored += nextIgnored.size
-
-          other match {
-            case t :: ts =>
-              total += 1
-
-              val fc = executeTestMethod(bootstrapper, t, reporter)
-              failed += fc
-              runTests(ts, testClass)
-
-            case Nil =>
-              Success(())
-          }
-        }
       }
-
-      val result = runTestLifecycle {
-        Success(())
-      } { _ => catchAll(bootstrapper.beforeClass()) } { _ =>
-        runTests(selectedTests, classMetadata)
-      } { _ => catchAll(bootstrapper.afterClass()) }
-
-      val (errors, timeInSeconds) = result
-
-      errors match {
-        case e :: Nil if isAssumptionViolation(e) =>
-          reporter.reportAssumptionViolation(None, timeInSeconds, e)
-
-        case es =>
-          val errorsWithSkipped = es.map {
-            case error: org.junit.internal.AssumptionViolatedException =>
-              new TestCouldNotBeSkippedException(error)
-            case error =>
-              error
-          }
-          failed += es.size
-          reporter.reportErrors("Test ", None, timeInSeconds, errorsWithSkipped)
-      }
-
-      reporter.reportRunFinished(failed, ignored, total, timeInSeconds)
     }
+
+    // Like on JVM, a glob can only match an ignored class by the class name
+    if (classMetadata.ignored && runSettings.matchesGlob(fqcn)) {
+      reporter.reportIgnored(None)
+      ignored += 1
+    }
+
+    // Like on JVM, @BeforeClass and @AfterClass only run if a test runs
+    val (errors, timeInSeconds) =
+      if (selectedTests.forall(_.ignored)) {
+        runTests(selectedTests)
+        (Nil, 0.0)
+      } else {
+        runTestLifecycle {
+          Success(())
+        } { _ => catchAll(bootstrapper.beforeClass()) } { _ =>
+          runTests(selectedTests)
+        } { _ => catchAll(bootstrapper.afterClass()) }
+      }
+
+    errors match {
+      case e :: Nil if isAssumptionViolation(e) =>
+        reporter.reportAssumptionViolation(None, timeInSeconds, e)
+
+      case es =>
+        val errorsWithSkipped = es.map {
+          case error: org.junit.internal.AssumptionViolatedException =>
+            new TestCouldNotBeSkippedException(error)
+          case error =>
+            error
+        }
+        failed += es.size
+        reporter.reportErrors("Test ", None, timeInSeconds, errorsWithSkipped)
+    }
+
+    reporter.reportRunFinished(failed, ignored, total, timeInSeconds)
   }
 
   private def executeTestMethod(
