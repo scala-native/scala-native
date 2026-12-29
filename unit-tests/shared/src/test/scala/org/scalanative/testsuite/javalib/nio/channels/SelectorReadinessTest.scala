@@ -325,11 +325,10 @@ class SelectorReadinessTest {
         val connected =
           try ch.connect(addr)
           catch { case _: java.io.IOException => true }
-        if (!connected) {
-          ch.register(sel, OP_READ)
-          Thread.sleep(100) // lets the refusal arrive
-          assertSelectWaits(sel)
-        }
+        assumeFalse("connect was refused at once", connected)
+        ch.register(sel, OP_READ)
+        Thread.sleep(100) // lets the refusal arrive
+        assertSelectWaits(sel)
       } finally ch.close()
     }
   }
