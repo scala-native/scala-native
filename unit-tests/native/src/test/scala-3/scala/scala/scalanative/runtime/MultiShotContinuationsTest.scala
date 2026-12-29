@@ -4,6 +4,7 @@ import org.junit.Assert._
 import org.junit.Test
 
 import scala.scalanative.annotation.nooptimize
+import scala.scalanative.meta.LinktimeInfo
 import scala.scalanative.meta.LinktimeInfo.{
   isMultiShotContinuationsSupported, isMultithreadingEnabled, isWindows
 }
@@ -91,12 +92,15 @@ class MultiShotContinuationsTest extends ContinuationsApiTest:
   private final val heapResumeStack = 256L * 1024
   // Default thread stacks are smaller than these frames
   private final val captureStack = 64L * 1024 * 1024
+  // Boehm is not told when a thread runs on a heap block: a collection then
+  // scans from that block to the bottom of the thread's stack
+  private def resumesOnTheHeap: Boolean =
+    !isWindows && !LinktimeInfo.gc.isBoehm &&
+      isMultiShotContinuationsSupported && isMultithreadingEnabled
 
   // Too large for the stack of the thread, both resumes run on the heap
   @Test def nestedResumesOnTheHeapDoNotShareFrames(): Unit =
-    if !isWindows && isMultiShotContinuationsSupported &&
-        isMultithreadingEnabled
-    then
+    if resumesOnTheHeap then
       val depth = heapResumeDepth
       val capture = captureStack
       assertEquals(-1, onThread(capture)(boundary[Int](resumeNested(depth))))
@@ -124,9 +128,7 @@ class MultiShotContinuationsTest extends ContinuationsApiTest:
 
   // The frames up to a boundary of the resumer are not all on the heap
   @Test def resumeOnTheHeapCannotSuspendToItsResumer(): Unit =
-    if !isWindows && isMultiShotContinuationsSupported &&
-        isMultithreadingEnabled
-    then
+    if resumesOnTheHeap then
       assertEquals(
         -1,
         onThread(captureStack)(boundary[Int](suspendToResumer(heapResumeDepth)))
