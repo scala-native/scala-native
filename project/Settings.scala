@@ -284,7 +284,7 @@ object Settings {
       val out = (Compile / doc / target).value
       val hasSources = (Compile / doc / sources).value.nonEmpty
       val launcher =
-        (ThisBuild / baseDirectory).value / "project" / "scaladoc" / "JavalibScaladoc.java"
+        (ThisBuild / baseDirectory).value / "project" / "scaladoc" / "JavalibScaladoc.scala"
       val scaladocJars = (Compile / doc / scalaInstance).value.allJars.toSeq
       val classpath = (Compile / dependencyClasspath).value
         .map(entry => converter.toPath(entry.data).toFile)
@@ -310,6 +310,9 @@ object Settings {
               Vector("-Xmx2G", "-Xss4M", "-cp", Path.makeString(scaladocJars))
             ),
           Seq(
+            "dotty.tools.scripting.Main",
+            "-usejavacp",
+            "-script",
             launcher.getAbsolutePath,
             classes.getAbsolutePath,
             (tmp / "java.base.jar").getAbsolutePath,
