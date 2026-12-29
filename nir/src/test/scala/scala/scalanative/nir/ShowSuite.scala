@@ -35,4 +35,14 @@ class ShowSuite {
       Op.Load(ty, Val.Local(Local(2), Type.Ptr), alignment = Some(16)).show
     )
   }
+
+  @Test def targetFeatures(): Unit =
+    assertEquals(
+      "target-features(\"aarch64.sha2\", \"x86.sse4.1\")",
+      Attrs.None
+        .withTargetFeatures(Seq("aarch64.sha2", "x86.sse4.1"))
+        .toSeq
+        .head
+        .show
+    )
 }

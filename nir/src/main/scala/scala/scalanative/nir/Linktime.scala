@@ -42,4 +42,12 @@ private[scalanative] object Linktime {
 
   final def PropertyResolveFunction(retty: Type): Val.Global =
     Val.Global(PropertyResolveFunctionName, PropertyResolveFunctionTy(retty))
+
+  /** Reads a link-time property. */
+  def resolveProperty(name: String, ty: Type): Op.Call =
+    Op.Call(
+      PropertyResolveFunctionTy(ty),
+      PropertyResolveFunction(ty),
+      Seq(Val.String(name))
+    )
 }
