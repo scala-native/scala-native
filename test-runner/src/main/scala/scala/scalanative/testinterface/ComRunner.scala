@@ -25,15 +25,16 @@ private[testinterface] class ComRunner(
     extends AutoCloseable {
   import ComRunner._
 
-  processRunner.future.onComplete {
-    case Failure(exception) => forceClose(exception)
-    case Success(_)         => onNativeTerminated()
-  }
-
   @volatile
   private var state: State = AwaitingConnection(Nil)
 
   private val promise: Promise[Unit] = Promise[Unit]()
+
+  // The process may be terminated already, `state` and `promise` have to be set.
+  processRunner.future.onComplete {
+    case Failure(exception) => forceClose(exception)
+    case Success(_)         => onNativeTerminated()
+  }
 
   // TODO replace this with scheduled tasks on the execution context.
   new Thread {
@@ -187,8 +188,8 @@ private[testinterface] object ComRunner {
 
   /** How long to wait for the test binary to connect. A custom launcher, e.g.
    *  the one spawning processes in the iOS simulator, can need much longer to
-   *  start the binary on a busy machine. A process which terminates before
-   *  connecting is reported immediately, without waiting for the timeout.
+   *  start the binary on a busy machine. A process which fails before
+   *  connecting is reported without waiting for the timeout.
    */
   private lazy val connectionTimeoutMillis: Int = {
     val seconds = if (TargetRunner.fromEnv().isEmpty) 40 else 5 * 60
