@@ -83,11 +83,11 @@ private[channels] final class ServerSocketChannelImpl private (
 
   private[channels] def selectorFd: Int = nfd.fd
 
-  private[channels] def eventInterest(ops: Int): Int =
-    if ((ops & SelectionKey.OP_ACCEPT) != 0) SelectorWait.ReadInterest else 0
+  private[channels] def eventInterest(ops: Int): SelectorWait.Interest =
+    if ((ops & SelectionKey.OP_ACCEPT) != 0) SelectorWait.Interest.Read else 0
 
-  private[channels] def readyOps(flags: Int): Int = {
-    import EventQueue.{Error, HangUp, Readable}
+  private[channels] def readyOps(flags: EventQueue.Readiness): Int = {
+    import EventQueue.Readiness.{Error, HangUp, Readable}
     if ((flags & (Readable | Error | HangUp)) != 0) SelectionKey.OP_ACCEPT
     else 0
   }

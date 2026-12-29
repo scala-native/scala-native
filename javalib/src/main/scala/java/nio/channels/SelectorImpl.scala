@@ -245,7 +245,7 @@ private[channels] final class SelectorImpl(selProvider: SelectorProvider)
             queue.register(
               k.fd.toLong,
               wanted,
-              EventQueue.LevelTriggered,
+              EventQueue.Mode.LevelTriggered,
               k.token
             )
             k.armed = wanted
@@ -253,7 +253,7 @@ private[channels] final class SelectorImpl(selProvider: SelectorProvider)
             queue.modify(
               k.fd.toLong,
               wanted,
-              EventQueue.LevelTriggered,
+              EventQueue.Mode.LevelTriggered,
               k.token
             )
             k.armed = wanted

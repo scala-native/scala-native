@@ -3,6 +3,9 @@ package java.nio.channels
 import java.nio.channels.spi.AbstractSelectionKey
 import java.util.concurrent.atomic.AtomicInteger
 
+import scala.scalanative.nio.SelectorWait
+import scala.scalanative.runtime.io.EventQueue
+
 /** A channel that the default [[SelectorImpl]] can register: it owns a socket
  *  descriptor and maps between selection operations and readiness.
  */
@@ -16,12 +19,12 @@ private[channels] trait SelChImpl { self: SelectableChannel =>
   private[channels] def selectorFd: Int
 
   /** The `EventQueue` interest set for the selection operations `ops`. */
-  private[channels] def eventInterest(ops: Int): Int
+  private[channels] def eventInterest(ops: Int): SelectorWait.Interest
 
   /** The ready operations for `EventQueue` event `flags`; the caller masks them
    *  with the key's interest set.
    */
-  private[channels] def readyOps(flags: Int): Int
+  private[channels] def readyOps(flags: EventQueue.Readiness): Int
 }
 
 /** The key of a [[SelChImpl]] channel with a [[SelectorImpl]]. */
@@ -37,7 +40,7 @@ private[channels] final class SelectionKeyImpl(
 
   // Guarded by the selector's registration lock.
   /** The interest set armed in the queue, or -1 when not in it. */
-  private[channels] var armed = -1
+  private[channels] var armed: SelectorWait.Interest = -1
 
   /** The descriptor is no longer this key's: closed or deregistered. */
   private[channels] var detached = false
@@ -47,7 +50,7 @@ private[channels] final class SelectionKeyImpl(
   private[channels] var selectInterest = 0
 
   // Owned by the selecting thread.
-  private[channels] var pendingFlags = 0
+  private[channels] var pendingFlags: EventQueue.Readiness = 0
   private[channels] var lastSelection = 0L
 
   /** `EventQueue` token: the key's sequence number and its descriptor. */

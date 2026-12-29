@@ -19,9 +19,14 @@ import scala.scalanative.runtime.io.{EventQueue, IOWait}
  */
 object SelectorWait {
 
-  /** The queue interest bits, for the channel classes in java.nio.channels. */
-  final val ReadInterest = IOPoller.Interest.Read
-  final val WriteInterest = IOPoller.Interest.Write
+  /** What to wait for on a channel's descriptor. The same bits as in
+   *  `IOPoller.Interest`, which `java.nio.channels` cannot see.
+   */
+  type Interest = Int
+  object Interest {
+    final val Read = IOPoller.Interest.Read
+    final val Write = IOPoller.Interest.Write
+  }
 
   /** Waits for events until `timeoutNanos` (-1: no limit) passes, the queue is
    *  woken up, `stop` holds or the thread is interrupted; returns the events

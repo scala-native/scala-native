@@ -296,14 +296,14 @@ private[channels] final class SocketChannelImpl private (
    * errors and hangups unasked, which would make a level-triggered selection
    * return at once with nothing to select.
    */
-  private[channels] def eventInterest(ops: Int): Int = {
+  private[channels] def eventInterest(ops: Int): SelectorWait.Interest = {
     import SelectionKey._
     state match {
       case State.Pending =>
-        if ((ops & OP_CONNECT) != 0) SelectorWait.WriteInterest else 0
+        if ((ops & OP_CONNECT) != 0) SelectorWait.Interest.Write else 0
       case State.Connected =>
-        (if ((ops & OP_READ) != 0) SelectorWait.ReadInterest else 0) |
-          (if ((ops & OP_WRITE) != 0) SelectorWait.WriteInterest else 0)
+        (if ((ops & OP_READ) != 0) SelectorWait.Interest.Read else 0) |
+          (if ((ops & OP_WRITE) != 0) SelectorWait.Interest.Write else 0)
       case _ => 0
     }
   }
@@ -312,9 +312,9 @@ private[channels] final class SocketChannelImpl private (
    * complete it (OP_CONNECT). Once connected, an error or hangup makes every
    * operation ready, so the next call reports it.
    */
-  private[channels] def readyOps(flags: Int): Int = {
+  private[channels] def readyOps(flags: EventQueue.Readiness): Int = {
     import SelectionKey._
-    import EventQueue.{Error, HangUp, Readable, Writable}
+    import EventQueue.Readiness.{Error, HangUp, Readable, Writable}
     state match {
       case State.Pending =>
         if ((flags & (Writable | Error | HangUp)) != 0) OP_CONNECT else 0
