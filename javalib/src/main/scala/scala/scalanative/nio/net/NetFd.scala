@@ -9,7 +9,7 @@ import scala.scalanative.meta.LinktimeInfo.{isApple, isWindows}
 import scala.scalanative.posix.pthread.pthread_self
 import scala.scalanative.posix.sys.socket
 import scala.scalanative.posix.sys.types.pthread_t
-import scala.scalanative.posix.{fcntl, unistd}
+import scala.scalanative.posix.{errno, fcntl, unistd}
 import scala.scalanative.runtime.IOPoller
 import scala.scalanative.runtime.io.unix.Wakeup
 import scala.scalanative.runtime.io.{BuiltinIOPoller, IOWait, ReadyCallback}
@@ -282,8 +282,10 @@ final class NetFd(val fd: Int, stream: Boolean = true)
   // Under `lock`. Never on Windows, where only stream sockets block.
   private def endCallsBySignal(): Unit = if (!isWindows) {
     // dup2 clears FD_CLOEXEC; the fd is closed soon, at the last lease.
-    if (unistd.dup2(placeholderFd(), fd) >= 0)
-      fcntl.fcntl(fd, fcntl.F_SETFD, fcntl.FD_CLOEXEC)
+    var rc = unistd.dup2(placeholderFd(), fd)
+    while (rc < 0 && errno.errno == errno.EINTR)
+      rc = unistd.dup2(placeholderFd(), fd)
+    if (rc >= 0) fcntl.fcntl(fd, fcntl.F_SETFD, fcntl.FD_CLOEXEC)
     signalCallers()
   }
 
