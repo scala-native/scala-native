@@ -4,7 +4,7 @@ package codegen
 import org.junit.Assert._
 import org.junit.Test
 
-import scala.scalanative.build.BuildException
+import scala.scalanative.build.{BuildException, Mode}
 
 class SimdTest extends CodeGenSpec {
   private val Linux = "aarch64-unknown-linux-gnu"
@@ -19,11 +19,13 @@ class SimdTest extends CodeGenSpec {
           |$code""".stripMargin
   )
 
-  private def llvmIR(triple: String)(code: String): String =
+  private def llvmIR(triple: String, mode: Mode = Mode.debug)(
+      code: String
+  ): String =
     codegen(
       entry = "Test",
       sources = source(code.stripMargin),
-      setupConfig = _.withTargetTriple(triple)
+      setupConfig = _.withTargetTriple(triple).withMode(mode)
     ) {
       case (_, _, outfiles) =>
         emittedIr(outfiles)
@@ -232,23 +234,49 @@ class SimdTest extends CodeGenSpec {
     llvmIR(RiscV)(code(s"@alwaysinline $twice", "twice"))
   }
 
-  // LLVM would inline `helper` to a method that passes vectors differently
+  // `featured` would pass vectors to `twice` differently
   @Test def callersOfMethodsWithVectorsAreNotInlined(): Unit = {
-    val code =
-      """|object Test {
-         |  @noinline def twice(v: Int32x4): Int32x4 = v + v
-         |  def helper(ptr: Ptr[Int]): Unit = twice(Int32x4.load(ptr)).store(ptr)
-         |  @noinline @targetFeatures(X86.avx, "v")
-         |  def featured(ptr: Ptr[Int]): Unit = helper(ptr)
-         |  def main(args: Array[String]): Unit = featured(stackalloc[Int](4))
-         |}"""
-    def definition(triple: String) =
-      function(llvmIR(triple)(code), "5Test$D6helper").head
-    val riscv = definition(RiscV)
+    def code(annotation: String) =
+      s"""|object Test {
+          |  @noinline def twice(v: Int32x4): Int32x4 = v + v
+          |  $annotation def helper(ptr: Ptr[Int]): Unit =
+          |    twice(Int32x4.load(ptr)).store(ptr)
+          |  @noinline @targetFeatures(X86.avx, "v")
+          |  def featured(ptr: Ptr[Int]): Unit = helper(ptr)
+          |  def main(args: Array[String]): Unit = featured(stackalloc[Int](4))
+          |}"""
+    def definition(triple: String, mode: Mode, annotation: String = "") =
+      function(
+        llvmIR(triple, mode)(code(annotation)),
+        "5Test$D6helper"
+      ).head
+    // By LLVM
+    val riscv = definition(RiscV, Mode.debug)
     assertTrue(riscv, riscv.contains("noinline"))
-    val x86 = definition(X86_64)
+    val x86 = definition(X86_64, Mode.debug)
     assertFalse(x86, x86.contains("noinline"))
+    // By Interflow
+    definition(RiscV, Mode.debug, "@alwaysinline")
+    definition(RiscV, Mode.releaseFast)
+    definition(RiscV, Mode.releaseFast, "@alwaysinline")
   }
+
+  @Test def methodsInliningCallsWithVectorsAreInlined(): Unit =
+    Seq(Mode.debug, Mode.releaseFast).foreach { mode =>
+      val ir = llvmIR(RiscV, mode) {
+        """|object Test {
+           |  @alwaysinline def twice(v: Int32x4): Int32x4 = v + v
+           |  @alwaysinline def helper(ptr: Ptr[Int]): Unit =
+           |    twice(twice(Int32x4.load(ptr))).store(ptr)
+           |  @noinline @targetFeatures(X86.avx, "v")
+           |  def featured(ptr: Ptr[Int]): Unit = helper(ptr)
+           |  def main(args: Array[String]): Unit = featured(stackalloc[Int](4))
+           |}"""
+      }
+      val featured = function(ir, "5Test$D8featured")
+      assertContains(featured, "add <4 x i32>")
+      assertFalse(mode.toString, featured.exists(_.contains("D6helper")))
+    }
 
   @Test def methodsWithFeaturesCallIntrinsics(): Unit =
     WithoutVectorRegisters.foreach { triple =>

@@ -1,6 +1,9 @@
 package scala.scalanative
 package interflow
 
+import scala.collection.mutable
+
+import scala.scalanative.codegen.VectorPassing
 import scala.scalanative.linker._
 import scala.scalanative.nir.Defn.Define.DebugInfo
 import scala.scalanative.util.unreachable
@@ -68,6 +71,10 @@ private[interflow] trait Inline { self: Interflow =>
         // See [[Frame]]
         def stackallocWithHandlers = !mergeProcessor.frame.admits(defn)
         def lacksTargetFeatures = !mergeProcessor.frame.hasFeaturesOf(defn)
+        // The caller would pass vectors differently than the callee
+        def changesVectorPassing =
+          mergeProcessor.frame.hasMoreFeaturesThan(defn) &&
+            callsPassingVectors(defn)
         // Throw helpers are cold, inlining them only bloats the caller
         def isCold = defn.ty match {
           case nir.Type.Function(_, nir.Type.Nothing) =>
@@ -92,7 +99,8 @@ private[interflow] trait Inline { self: Interflow =>
         lazy val shallNot = {
           def hardLimits =
             isRecursive || isDenylisted || noInline || isExtern ||
-              hasHandlers || stackallocWithHandlers || lacksTargetFeatures
+              hasHandlers || stackallocWithHandlers || lacksTargetFeatures ||
+              changesVectorPassing
           def softLimits =
             calleeTooBig || callerTooBig || inlineDepthLimitExceeded || isCold
           // With handlers, merging keeps a state per throwing instruction
@@ -123,6 +131,8 @@ private[interflow] trait Inline { self: Interflow =>
                 logger("* brings stack allocations and handlers together")
               if (lacksTargetFeatures)
                 logger("* needs target features that the caller lacks")
+              if (changesVectorPassing)
+                logger("* has calls that pass vectors, the caller can't")
               if (inlineDepthLimitExceeded)
                 logger("* inline depth limit exceeded")
               if (isCold) logger("* never returns")
@@ -136,6 +146,45 @@ private[interflow] trait Inline { self: Interflow =>
 
         shall && !shallNot
       }
+  }
+
+  /** Whether a method, when inlined, leaves calls that pass vectors in a way
+   *  that depends on the features of the caller.
+   */
+  private def callsPassingVectors(defn: nir.Defn.Define)(implicit
+      analysis: ReachabilityAnalysis.Result
+  ): Boolean = {
+    val visited = mutable.Set.empty[nir.Global]
+    def hasCalls(defn: nir.Defn.Define): Boolean =
+      visited.add(defn.name) && defn.insts.exists {
+        case nir.Inst.Let(_, call: nir.Op.Call, _) =>
+          VectorPassing.dependsOnFeatures(call) &&
+            (mode != build.Mode.Debug || staysCalled(call.ptr, defn))
+        case _ => false
+      }
+    // Only debug builds inline into the body of a callee after it is inlined
+    def staysCalled(ptr: nir.Val, caller: nir.Defn.Define): Boolean =
+      calledMethod(ptr, caller).flatMap(maybeOriginal).forall { callee =>
+        val isInlined = callee.name.sig.isCtor ||
+          callee.attrs.inlineHint == nir.Attr.AlwaysInline
+        !isInlined || hasCalls(callee)
+      }
+    hasCalls(defn)
+  }
+
+  /** The only method that a call in a not yet optimized method can reach. */
+  private def calledMethod(ptr: nir.Val, caller: nir.Defn.Define)(implicit
+      analysis: ReachabilityAnalysis.Result
+  ): Option[nir.Global.Member] = ptr match {
+    case nir.Val.Global(name: nir.Global.Member, _) => Some(name)
+    case nir.Val.Local(id, _)                       =>
+      caller.insts
+        .collectFirst {
+          case nir.Inst.Let(`id`, nir.Op.Method(obj, sig), _) => (obj.ty, sig)
+        }
+        .collect { case (ScopeRef(scope), sig) => analysis.targets(scope, sig) }
+        .collect { case targets if targets.size == 1 => targets.head }
+    case _ => None
   }
 
   /** Whether a method throws, out of it, an exception read from a field or a

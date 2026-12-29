@@ -51,6 +51,12 @@ private[interflow] final class Frame(
   def hasFeaturesOf(callee: nir.Defn.Define): Boolean =
     callee.attrs.targetFeatures.forall(targetFeatures.contains)
 
+  /** Whether this method is compiled for CPU features that a callee does not
+   *  declare.
+   */
+  def hasMoreFeaturesThan(callee: nir.Defn.Define): Boolean =
+    !targetFeatures.forall(callee.attrs.targetFeatures.contains)
+
   private def allocatesNextToHandlers(callee: nir.Defn.Define): Boolean =
     callee.hasStackalloc && (hasHandlers || callee.hasUnwind)
 
