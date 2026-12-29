@@ -403,7 +403,7 @@ object Continuations {
   // Default interface: `Continuations.boundary` is `single.boundary`
   // ==========================================================================
 
-  // Written out instead of exported from `single`: Scala 3.1 does not see an
+  // Written out instead of exported from `single`: Scala 3 does not see an
   // exported `BoundaryLabel` as the type the exported methods expect.
   type BoundaryLabel[T] = single.BoundaryLabel[T]
 
