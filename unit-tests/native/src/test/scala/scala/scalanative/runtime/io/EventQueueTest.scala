@@ -642,6 +642,7 @@ abstract class EventQueueSuite {
     val h = ev.toLong
     val calls = new AtomicInteger()
     val rejectedCalls = new AtomicInteger()
+    var workerDone = true
     def await(): Unit =
       assertTrue(WaitableHandle.await(h, () => { calls.incrementAndGet(); () }))
     def assertNotWaitable(): Unit =
@@ -701,17 +702,18 @@ abstract class EventQueueSuite {
       for (round <- 1 to 200) {
         await()
         val stop = new AtomicBoolean()
+        workerDone = false
         val other = worker(awaitOnceTaken(stop))
         try {
           SetEvent(ev)
           awaitOnceTaken()
           other.get(Bound, TimeUnit.MILLISECONDS)
         } finally {
-          // It must not wait on the event once that is released and closed.
           stop.set(true)
           other
             .handle[Unit]((_, _) => ())
             .get(Bound, TimeUnit.MILLISECONDS)
+          workerDone = true
         }
         WaitableHandle.release(h)
         assertNotWaitable()
@@ -739,10 +741,11 @@ abstract class EventQueueSuite {
         queue.register(h, Read, OneShot, 1L)
         queue.unregister(h)
       } finally IocpQueue.removeWaitable(h)
-    } finally {
-      WaitableHandle.release(h)
-      CloseHandle(ev)
-    }
+    } finally
+      if (workerDone) {
+        WaitableHandle.release(h)
+        CloseHandle(ev)
+      } // else a stuck worker may still use the event: leave it open
   }
 
   @Test def timeoutsRoundUpWithoutOverflow(): Unit = {
