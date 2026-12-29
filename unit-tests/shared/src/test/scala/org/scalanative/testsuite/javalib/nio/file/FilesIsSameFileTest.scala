@@ -32,6 +32,11 @@ class FilesIsSameFileTest {
   private val missingFileIsDifferent =
     !Platform.executingInJVMOnLowerThanJDK(27)
 
+  private def assertDangling(link: Path, other: Path): Unit =
+    if (missingFileIsDifferent) assertDifferent(link, other)
+    else
+      assertThrows(classOf[NoSuchFileException], Files.isSameFile(link, other))
+
   @Test def hardLink(): Unit = withFile { (dir, file) =>
     val link = Files.createLink(dir.resolve("link"), file)
     assertSame(file, link)
@@ -88,12 +93,7 @@ class FilesIsSameFileTest {
       assertSame(file, link)
       val dangling =
         Files.createSymbolicLink(dir.resolve("dangling"), dir.resolve("gone"))
-      if (missingFileIsDifferent) assertDifferent(dangling, file)
-      else
-        assertThrows(
-          classOf[NoSuchFileException],
-          Files.isSameFile(dangling, file)
-        )
+      assertDangling(dangling, file)
 
       Files.copy(link, file, StandardCopyOption.REPLACE_EXISTING)
       assertArrayEquals(Array[Byte](1), Files.readAllBytes(file))
@@ -113,11 +113,7 @@ class FilesIsSameFileTest {
       } finally Files.delete(link)
 
       IoTestHelpers.createJunction(link, dir.resolve("missing"))
-      try
-        assertThrows(
-          classOf[NoSuchFileException],
-          Files.isSameFile(link, target)
-        )
+      try assertDangling(link, target)
       finally Files.delete(link)
     }
   }
