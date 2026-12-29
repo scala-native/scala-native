@@ -59,8 +59,8 @@ private[security] object Digests {
     private var bufferLength = 0
     private var byteCount = 0L
 
-    /** Processes the block of `blockLength` bytes at `offset`. */
-    protected def compress(block: Array[Byte], offset: Int): Unit
+    /** Processes `count` blocks of `blockLength` bytes starting at `offset`. */
+    protected def compress(data: Array[Byte], offset: Int, count: Int): Unit
 
     /** Writes the hash value to `out` at `offset`. */
     protected def output(out: Array[Byte], offset: Int): Unit
@@ -79,7 +79,7 @@ private[security] object Digests {
       bufferLength += 1
       byteCount += 1
       if (bufferLength == blockLength) {
-        compress(buffer, 0)
+        compress(buffer, 0, 1)
         bufferLength = 0
       }
     }
@@ -99,14 +99,15 @@ private[security] object Digests {
         off += k
         n -= k
         if (bufferLength == blockLength) {
-          compress(buffer, 0)
+          compress(buffer, 0, 1)
           bufferLength = 0
         }
       }
-      while (n >= blockLength) {
-        compress(input, off)
-        off += blockLength
-        n -= blockLength
+      if (n >= blockLength) {
+        val count = n / blockLength
+        compress(input, off, count)
+        off += count * blockLength
+        n -= count * blockLength
       }
       if (n > 0) {
         System.arraycopy(input, off, buffer, 0, n)
@@ -151,7 +152,7 @@ private[security] object Digests {
       bufferLength += 1
       if (bufferLength > blockLength - lengthBytes) {
         java.util.Arrays.fill(buffer, bufferLength, blockLength, 0.toByte)
-        compress(buffer, 0)
+        compress(buffer, 0, 1)
         bufferLength = 0
       }
       java.util.Arrays.fill(buffer, bufferLength, blockLength, 0.toByte)
@@ -162,7 +163,7 @@ private[security] object Digests {
         else buffer(blockLength - 1 - i) = b
         i += 1
       }
-      compress(buffer, 0)
+      compress(buffer, 0, 1)
       output(out, offset)
       engineReset()
     }
@@ -216,7 +217,19 @@ private[security] object Digests {
 
     override protected def cloneArrays(): Unit = x = new Array[Int](16)
 
-    override protected def compress(block: Array[Byte], offset: Int): Unit = {
+    override protected def compress(
+        data: Array[Byte],
+        offset: Int,
+        count: Int
+    ): Unit = {
+      var i = 0
+      while (i < count) {
+        compressBlock(data, offset + 64 * i)
+        i += 1
+      }
+    }
+
+    private def compressBlock(block: Array[Byte], offset: Int): Unit = {
       val x = this.x
       val k = MD5.K
       val s = MD5.S
@@ -313,22 +326,40 @@ private[security] object Digests {
 
   /** SHA-1 (FIPS 180-4, section 6.1). */
   final class SHA1 extends BlockDigest("SHA-1", 20, 64, false) {
-    private var h0, h1, h2, h3, h4 = 0
-    private var w = new Array[Int](80)
+    private var state = new Array[Int](5)
+    // The message schedule, null until it is needed
+    private var w: Array[Int] = null
 
     resetState()
 
     override protected def resetState(): Unit = {
-      h0 = 0x67452301
-      h1 = 0xefcdab89
-      h2 = 0x98badcfe
-      h3 = 0x10325476
-      h4 = 0xc3d2e1f0
+      state(0) = 0x67452301
+      state(1) = 0xefcdab89
+      state(2) = 0x98badcfe
+      state(3) = 0x10325476
+      state(4) = 0xc3d2e1f0
     }
 
-    override protected def cloneArrays(): Unit = w = new Array[Int](80)
+    override protected def cloneArrays(): Unit = {
+      state = state.clone()
+      w = null
+    }
 
-    override protected def compress(block: Array[Byte], offset: Int): Unit = {
+    override protected def compress(
+        data: Array[Byte],
+        offset: Int,
+        count: Int
+    ): Unit =
+      if (!DigestInstructions.sha1(state, data, offset, count)) {
+        if (w == null) w = new Array[Int](80)
+        var i = 0
+        while (i < count) {
+          compressBlock(data, offset + 64 * i)
+          i += 1
+        }
+      }
+
+    private def compressBlock(block: Array[Byte], offset: Int): Unit = {
       val w = this.w
       var t = 0
       while (t < 16) {
@@ -340,11 +371,12 @@ private[security] object Digests {
           Integer.rotateLeft(w(t - 3) ^ w(t - 8) ^ w(t - 14) ^ w(t - 16), 1)
         t += 1
       }
-      var a = h0
-      var b = h1
-      var c = h2
-      var d = h3
-      var e = h4
+      val state = this.state
+      var a = state(0)
+      var b = state(1)
+      var c = state(2)
+      var d = state(3)
+      var e = state(4)
       t = 0
       while (t < 20) {
         val temp = Integer.rotateLeft(a, 5) + ((b & c) | (~b & d)) + e +
@@ -386,44 +418,54 @@ private[security] object Digests {
         a = temp
         t += 1
       }
-      h0 += a
-      h1 += b
-      h2 += c
-      h3 += d
-      h4 += e
+      state(0) += a
+      state(1) += b
+      state(2) += c
+      state(3) += d
+      state(4) += e
     }
 
     override protected def output(out: Array[Byte], offset: Int): Unit = {
-      putIntBE(h0, out, offset)
-      putIntBE(h1, out, offset + 4)
-      putIntBE(h2, out, offset + 8)
-      putIntBE(h3, out, offset + 12)
-      putIntBE(h4, out, offset + 16)
+      putIntBE(state(0), out, offset)
+      putIntBE(state(1), out, offset + 4)
+      putIntBE(state(2), out, offset + 8)
+      putIntBE(state(3), out, offset + 12)
+      putIntBE(state(4), out, offset + 16)
     }
   }
 
   /** SHA-224 and SHA-256 (FIPS 180-4, sections 6.2 and 6.3). */
   final class SHA256(name: String, digestLength: Int, initial: Array[Int])
       extends BlockDigest(name, digestLength, 64, false) {
-    private var h0, h1, h2, h3, h4, h5, h6, h7 = 0
-    private var w = new Array[Int](64)
+    private var state = new Array[Int](8)
+    // The message schedule, null until it is needed
+    private var w: Array[Int] = null
 
     resetState()
 
-    override protected def resetState(): Unit = {
-      h0 = initial(0)
-      h1 = initial(1)
-      h2 = initial(2)
-      h3 = initial(3)
-      h4 = initial(4)
-      h5 = initial(5)
-      h6 = initial(6)
-      h7 = initial(7)
+    override protected def resetState(): Unit =
+      System.arraycopy(initial, 0, state, 0, 8)
+
+    override protected def cloneArrays(): Unit = {
+      state = state.clone()
+      w = null
     }
 
-    override protected def cloneArrays(): Unit = w = new Array[Int](64)
+    override protected def compress(
+        data: Array[Byte],
+        offset: Int,
+        count: Int
+    ): Unit =
+      if (!DigestInstructions.sha256(state, data, offset, count)) {
+        if (w == null) w = new Array[Int](64)
+        var i = 0
+        while (i < count) {
+          compressBlock(data, offset + 64 * i)
+          i += 1
+        }
+      }
 
-    override protected def compress(block: Array[Byte], offset: Int): Unit = {
+    private def compressBlock(block: Array[Byte], offset: Int): Unit = {
       val w = this.w
       val k = SHA256.K
       var t = 0
@@ -441,14 +483,15 @@ private[security] object Digests {
         w(t) = w(t - 16) + s0 + w(t - 7) + s1
         t += 1
       }
-      var a = h0
-      var b = h1
-      var c = h2
-      var d = h3
-      var e = h4
-      var f = h5
-      var g = h6
-      var h = h7
+      val state = this.state
+      var a = state(0)
+      var b = state(1)
+      var c = state(2)
+      var d = state(3)
+      var e = state(4)
+      var f = state(5)
+      var g = state(6)
+      var h = state(7)
       t = 0
       while (t < 64) {
         val s1 = Integer.rotateRight(e, 6) ^ Integer.rotateRight(e, 11) ^
@@ -468,30 +511,30 @@ private[security] object Digests {
         a = t1 + s0 + maj
         t += 1
       }
-      h0 += a
-      h1 += b
-      h2 += c
-      h3 += d
-      h4 += e
-      h5 += f
-      h6 += g
-      h7 += h
+      state(0) += a
+      state(1) += b
+      state(2) += c
+      state(3) += d
+      state(4) += e
+      state(5) += f
+      state(6) += g
+      state(7) += h
     }
 
     override protected def output(out: Array[Byte], offset: Int): Unit = {
-      putIntBE(h0, out, offset)
-      putIntBE(h1, out, offset + 4)
-      putIntBE(h2, out, offset + 8)
-      putIntBE(h3, out, offset + 12)
-      putIntBE(h4, out, offset + 16)
-      putIntBE(h5, out, offset + 20)
-      putIntBE(h6, out, offset + 24)
-      if (digestLength == 32) putIntBE(h7, out, offset + 28)
+      putIntBE(state(0), out, offset)
+      putIntBE(state(1), out, offset + 4)
+      putIntBE(state(2), out, offset + 8)
+      putIntBE(state(3), out, offset + 12)
+      putIntBE(state(4), out, offset + 16)
+      putIntBE(state(5), out, offset + 20)
+      putIntBE(state(6), out, offset + 24)
+      if (digestLength == 32) putIntBE(state(7), out, offset + 28)
     }
   }
 
   object SHA256 {
-    private val K = Array(
+    val K = Array(
       0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1,
       0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3,
       0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786,
@@ -521,25 +564,35 @@ private[security] object Digests {
    */
   final class SHA512(name: String, digestLength: Int, initial: Array[Long])
       extends BlockDigest(name, digestLength, 128, false) {
-    private var h0, h1, h2, h3, h4, h5, h6, h7 = 0L
-    private var w = new Array[Long](80)
+    private var state = new Array[Long](8)
+    // The message schedule, null until it is needed
+    private var w: Array[Long] = null
 
     resetState()
 
-    override protected def resetState(): Unit = {
-      h0 = initial(0)
-      h1 = initial(1)
-      h2 = initial(2)
-      h3 = initial(3)
-      h4 = initial(4)
-      h5 = initial(5)
-      h6 = initial(6)
-      h7 = initial(7)
+    override protected def resetState(): Unit =
+      System.arraycopy(initial, 0, state, 0, 8)
+
+    override protected def cloneArrays(): Unit = {
+      state = state.clone()
+      w = null
     }
 
-    override protected def cloneArrays(): Unit = w = new Array[Long](80)
+    override protected def compress(
+        data: Array[Byte],
+        offset: Int,
+        count: Int
+    ): Unit =
+      if (!DigestInstructions.sha512(state, data, offset, count)) {
+        if (w == null) w = new Array[Long](80)
+        var i = 0
+        while (i < count) {
+          compressBlock(data, offset + 128 * i)
+          i += 1
+        }
+      }
 
-    override protected def compress(block: Array[Byte], offset: Int): Unit = {
+    private def compressBlock(block: Array[Byte], offset: Int): Unit = {
       import java.lang.Long.rotateRight
       val w = this.w
       val k = SHA512.K
@@ -556,14 +609,15 @@ private[security] object Digests {
         w(t) = w(t - 16) + s0 + w(t - 7) + s1
         t += 1
       }
-      var a = h0
-      var b = h1
-      var c = h2
-      var d = h3
-      var e = h4
-      var f = h5
-      var g = h6
-      var h = h7
+      val state = this.state
+      var a = state(0)
+      var b = state(1)
+      var c = state(2)
+      var d = state(3)
+      var e = state(4)
+      var f = state(5)
+      var g = state(6)
+      var h = state(7)
       t = 0
       while (t < 80) {
         val s1 = rotateRight(e, 14) ^ rotateRight(e, 18) ^ rotateRight(e, 41)
@@ -581,25 +635,22 @@ private[security] object Digests {
         a = t1 + s0 + maj
         t += 1
       }
-      h0 += a
-      h1 += b
-      h2 += c
-      h3 += d
-      h4 += e
-      h5 += f
-      h6 += g
-      h7 += h
+      state(0) += a
+      state(1) += b
+      state(2) += c
+      state(3) += d
+      state(4) += e
+      state(5) += f
+      state(6) += g
+      state(7) += h
     }
 
     override protected def output(out: Array[Byte], offset: Int): Unit = {
-      putWord(h0, out, offset, 0)
-      putWord(h1, out, offset, 8)
-      putWord(h2, out, offset, 16)
-      putWord(h3, out, offset, 24)
-      putWord(h4, out, offset, 32)
-      putWord(h5, out, offset, 40)
-      putWord(h6, out, offset, 48)
-      putWord(h7, out, offset, 56)
+      var i = 0
+      while (8 * i < digestLength) {
+        putWord(state(i), out, offset, 8 * i)
+        i += 1
+      }
     }
 
     /** Writes the bytes of the word at `at` of the digest which it keeps,
@@ -616,7 +667,7 @@ private[security] object Digests {
   }
 
   object SHA512 {
-    private val K = Array(
+    val K = Array(
       0x428a2f98d728ae22L, 0x7137449123ef65cdL, 0xb5c0fbcfec4d3b2fL,
       0xe9b5dba58189dbbcL, 0x3956c25bf348b538L, 0x59f111f1b605d019L,
       0x923f82a4af194f9bL, 0xab1c5ed5da6d8118L, 0xd807aa98a3030242L,

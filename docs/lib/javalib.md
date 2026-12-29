@@ -41,6 +41,10 @@ MD2 are not included.
 There are known ways to create collisions of MD5 and SHA-1. Use them only where
 an existing format or protocol requires it.
 
+SHA-1 and SHA-2 use instructions of the CPU where it has them: all of them on
+AArch64, SHA-1, SHA-224 and SHA-256 on x86-64. See
+[CPU features](../user/cpu-features.md) for how the CPU is checked.
+
 Differences from the JDK:
 
 -   These digests do not belong to any provider: `getProvider()` returns `null`,
