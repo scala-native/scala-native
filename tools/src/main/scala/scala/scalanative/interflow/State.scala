@@ -404,6 +404,7 @@ private[interflow] final class State(
       case nir.Op.Comp(_, _, v1, v2)     => reachVal(v1); reachVal(v2)
       case nir.Op.Conv(_, _, v)          => reachVal(v)
       case nir.Op.Fence(_)               => ()
+      case op: nir.Op.Atomic             => op.vals.foreach(reachVal)
 
       case nir.Op.Classalloc(_, zh)        => zh.foreach(reachVal)
       case nir.Op.Fieldload(_, v, _)       => reachVal(v)
@@ -793,6 +794,7 @@ private[interflow] final class State(
       case nir.Op.Comp(_, _, v1, v2)     => reachVal(v1); reachVal(v2)
       case nir.Op.Conv(_, _, v)          => reachVal(v)
       case nir.Op.Fence(_)               => ()
+      case op: nir.Op.Atomic             => op.vals.foreach(reachVal)
 
       case nir.Op.Classalloc(_, zh)        => zh.foreach(reachVal)
       case nir.Op.Fieldload(_, v, _)       => reachVal(v)
@@ -847,7 +849,8 @@ private[interflow] final class State(
         nir.Op.Comp(comp, ty, escapedVal(v1), escapedVal(v2))
       case nir.Op.Conv(conv, ty, v) =>
         nir.Op.Conv(conv, ty, escapedVal(v))
-      case nir.Op.Fence(_) => op
+      case nir.Op.Fence(_)   => op
+      case op: nir.Op.Atomic => op.mapVals(escapedVal)
 
       case op: nir.Op.Classalloc =>
         op

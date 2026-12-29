@@ -143,6 +143,28 @@ size_t scalanative_string_count_high(const uint8_t *src, size_t len) {
     return n;
 }
 
+// Number of bytes that UTF-16 `src` takes in UTF-8. Counts the low surrogate
+// of a pair as 3 and any other surrogate as 1, so a pair takes 4 bytes, and an
+// unpaired surrogate the 1 of its replacement '?'.
+int64_t scalanative_string_utf8_length(const uint16_t *src, size_t len) {
+    int64_t n = 0;
+    uint16_t prev = 0;
+    size_t i = 0;
+    while (i < len) {
+        size_t end = len - i > 4096 ? i + 4096 : len;
+        uint16_t acc = 0; // <= 3 * 4096: narrow lanes vectorize wider
+        for (; i < end; i++) {
+            uint16_t c = src[i];
+            uint16_t top = c >> 10; // 0x36: high surrogate, 0x37: low surrogate
+            bool one = top == 0x36 || (top == 0x37 && prev != 0x36);
+            acc += one ? 1 : 3 - (c < 0x80) - (c < 0x800);
+            prev = top;
+        }
+        n += acc;
+    }
+    return n;
+}
+
 // Whether every char is <= 0xFF; stops at the first block that is not
 bool scalanative_string_is_latin1(const uint16_t *src, size_t len) {
     size_t i = 0;

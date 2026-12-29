@@ -11,14 +11,12 @@ import java.util.{ArrayDeque, IdentityHashMap, Objects}
 import scala.noinline
 
 import scala.scalanative.annotation.alwaysinline
-import scala.scalanative.libc.stdatomic.{AtomicBool, AtomicInt, AtomicRef}
+import scala.scalanative.concurrent.atomic._
 import scala.scalanative.meta.LinktimeInfo.{isMultithreadingEnabled, isVirtualThreadsSupported}
 import scala.scalanative.runtime
 import scala.scalanative.runtime.javalib.Proxy
 import scala.scalanative.runtime.monitor.LockStack
-import scala.scalanative.runtime.{
-  Continuations, Intrinsics, NativeThread, RawPtr, UnsupportedFeature, VirtualThreadScheduler, fromRawPtr
-}
+import scala.scalanative.runtime.{Continuations, NativeThread, RawPtr, UnsupportedFeature, VirtualThreadScheduler}
 import scala.scalanative.unsafe.{extern, name}
 
 /** Loom-style virtual thread: a `Runnable` fiber that mounts on a platform carrier, suspends via
@@ -28,8 +26,8 @@ import scala.scalanative.unsafe.{extern, name}
  *    - `parkPermit` / `Unparked` — async unpark and timed `park` (`LockSupport` semantics).
  *    - `blockPermit` / `Unblocked` — `Object.wait` / notify and contended monitor enter (`ObjectMonitor`).
  *
- *  Field updates that participate in races use libc atomics (`AtomicInt` / `AtomicBool`) on the corresponding
- *  `volatile` fields. See companion `State` for the `state` bit assignments.
+ *  Field updates that participate in races use atomic operations on the corresponding `volatile` fields. See companion
+ *  `State` for the `state` bit assignments.
  */
 private[java] final class VirtualThread(
     name: String,
@@ -143,26 +141,14 @@ private[java] final class VirtualThread(
   // Atomic field access & state predicates
   // ---------------------------------------------------------------------------
 
-  @alwaysinline
-  private def stateAtomic =
-    new AtomicInt(fromRawPtr(Intrinsics.classFieldRawPtr(this, "state")))
-
-  @alwaysinline
-  private def runDispatchStateAtomic =
-    new AtomicInt(fromRawPtr(Intrinsics.classFieldRawPtr(this, "runDispatchState")))
-
-  @alwaysinline
-  private def terminationAtomic =
-    new AtomicRef[CountDownLatch](fromRawPtr(Intrinsics.classFieldRawPtr(this, "termination")))
-
   @inline private[java] def compareAndSetState(expected: VirtualThread.State, value: VirtualThread.State): Boolean =
-    stateAtomic.compareExchangeStrong(expected, value)
+    state.atomic.compareAndSet(expected, value)
 
   @inline private[java] def compareAndSetDispatchState(
       expected: VirtualThread.DispatchState,
       value: VirtualThread.DispatchState
   ): Boolean =
-    runDispatchStateAtomic.compareExchangeStrong(expected, value)
+    runDispatchState.atomic.compareAndSet(expected, value)
 
   @inline private def isRecursiveSuspendState(s: VirtualThread.State): Boolean =
     s == State.Parking || s == State.Parked
@@ -183,12 +169,8 @@ private[java] final class VirtualThread(
   /** When true, the next park() does not block. Set by unpark(), cleared in park(). */
   @volatile private[lang] var parkPermit: scala.Boolean = false
 
-  @alwaysinline
-  private def parkPermitAtomic =
-    new AtomicBool(fromRawPtr(Intrinsics.classFieldRawPtr(this, "parkPermit")))
-
   @alwaysinline private def getAndSetParkPermit(value: scala.Boolean): scala.Boolean =
-    parkPermitAtomic.exchange(value)
+    parkPermit.atomic.exchange(value)
 
   @alwaysinline private def setParkPermit(value: scala.Boolean): Unit =
     parkPermit = value
@@ -307,15 +289,11 @@ private[java] final class VirtualThread(
 
   @volatile private[lang] var blockPermit: scala.Boolean = false
 
-  @alwaysinline
-  private def blockPermitAtomic =
-    new AtomicBool(fromRawPtr(Intrinsics.classFieldRawPtr(this, "blockPermit")))
-
   @alwaysinline private def getAndSetBlockPermit(value: scala.Boolean): scala.Boolean =
-    blockPermitAtomic.exchange(value)
+    blockPermit.atomic.exchange(value)
 
   @alwaysinline private def setBlockPermit(value: scala.Boolean): Unit =
-    blockPermitAtomic.store(value)
+    blockPermit.atomic.store(value)
 
   /** Set while in Object.wait() (blockForMonitorWait) so interrupt() can wake this VT. */
   @volatile private var currentWaitResume: () => Unit = compiletime.uninitialized
@@ -501,19 +479,22 @@ private[java] final class VirtualThread(
    */
   @volatile private var wakeRetry: VirtualThread.WakeRetry = compiletime.uninitialized
 
-  @alwaysinline private def wakeRetryAtomic =
-    new AtomicRef[VirtualThread.WakeRetry](fromRawPtr(Intrinsics.classFieldRawPtr(this, "wakeRetry")))
+  @alwaysinline private def compareAndSetWakeRetry(
+      expected: VirtualThread.WakeRetry,
+      value: VirtualThread.WakeRetry
+  ): Boolean =
+    wakeRetry.atomic.compareAndSet(expected, value)
 
   private def retryUnblock(retry: VirtualThread.WakeRetry): Unit = pinned {
     var done = false
     while (!done) {
       val due = wakeRetry
       if (due != null && due.generation >= retry.generation) done = true
-      else if (wakeRetryAtomic.compareExchangeStrong(due, retry)) {
+      else if (compareAndSetWakeRetry(due, retry)) {
         if (due != null) due.cancel()
         if (isActiveResumeGeneration(retry.generation)) retry.schedule()
         else {
-          wakeRetryAtomic.compareExchangeStrong(retry, null: VirtualThread.WakeRetry)
+          compareAndSetWakeRetry(retry, null: VirtualThread.WakeRetry)
           retry.cancel()
         }
         done = true
@@ -525,7 +506,7 @@ private[java] final class VirtualThread(
   private def cancelWakeRetry(upToGeneration: Long): Unit = {
     val due = wakeRetry
     if (due != null && due.generation <= upToGeneration &&
-        wakeRetryAtomic.compareExchangeStrong(due, null: VirtualThread.WakeRetry)) {
+        compareAndSetWakeRetry(due, null: VirtualThread.WakeRetry)) {
       due.cancel()
     }
   }
@@ -1189,7 +1170,7 @@ private[java] final class VirtualThread(
     this.termination match {
       case null =>
         val term = new CountDownLatch(1)
-        if (terminationAtomic.compareExchangeStrong(null: CountDownLatch, term)) term
+        if (termination.atomic.compareAndSet(null: CountDownLatch, term)) term
         else this.termination
       case termination => termination
     }
@@ -1506,7 +1487,7 @@ object VirtualThread {
           }
         } catch {
           case ex: Throwable => // no memory or no thread for the timer
-            vt.wakeRetryAtomic.compareExchangeStrong(this, null: WakeRetry)
+            vt.compareAndSetWakeRetry(this, null: WakeRetry)
             reportOnce(ex)
         }
       }
@@ -1526,14 +1507,14 @@ object VirtualThread {
       try WakeRetry.dispatch(vt.scheduler, () => attempt())
       catch {
         case ex: Throwable =>
-          vt.wakeRetryAtomic.compareExchangeStrong(this, null: WakeRetry)
+          vt.compareAndSetWakeRetry(this, null: WakeRetry)
           onFailure(ex)
       }
     }
 
     private def attempt(): Unit = {
       if (cancelled) return
-      vt.wakeRetryAtomic.compareExchangeStrong(this, null: WakeRetry)
+      vt.compareAndSetWakeRetry(this, null: WakeRetry)
       // Does nothing when the thread was resumed meanwhile
       try vt.submitUnblocked(resume, generation, tentatively = true)
       catch {

@@ -21,6 +21,10 @@ private[scalanative] class Metadata(
   final val keepFramePointers: Boolean =
     buildConfig.keepsFramePointers
 
+  /** See `build.TargetFunctionAttributes` */
+  final val targetFunctionAttributes: Seq[(String, String)] =
+    build.TargetFunctionAttributes(buildConfig, analysis)
+
   /** Whole-program facts that code generation reads besides the definitions
    *  emitted to a file. Files generated with other facts are not reused, see
    *  IncrementalCodeGenContext.
@@ -28,6 +32,7 @@ private[scalanative] class Metadata(
   def emissionFacts: Seq[Any] =
     Seq(
       keepFramePointers,
+      targetFunctionAttributes,
       usesCompactClassRefs,
       usesCompactHeaders,
       listsStringLiterals
@@ -46,6 +51,11 @@ private[scalanative] class Metadata(
     platform.isMultithreadingEnabled && !usesCompactHeaders
   val lockWordType = if (usesLockWords) Some(nir.Type.Ptr) else None
   private[codegen] val lockWordVals = lockWordType.map(_ => nir.Val.Null).toList
+
+  /** Aligns elements of arrays to 8 bytes, see ArrayHeader in objectHeader.h */
+  private[codegen] val arrayHeaderPadding: List[nir.Val] =
+    if (platform.is32Bit && !usesLockWords) nir.Val.Int(0) :: Nil
+    else Nil
 
   /** See ClassReference */
   final val usesCompactClassRefs = ClassReference.isUsed(config)
@@ -209,14 +219,40 @@ private[scalanative] class Metadata(
   /** Key of a trait in itables, see StableHash.traitKey */
   def traitKey(trt: Trait): Int = traitKeys(trt)
 
-  /** Traits implemented by the class or trait, ordered by name, as seen by
-   *  reflection: without array markers.
+  /** Result of `Class.getInterfaces`: direct parents in declaration order. Like
+   *  in the bytecode of scalac, without the ones inherited through another
+   *  parent. Classes of the JDK are not compiled by scalac and keep them.
    */
-  def interfaces(info: ScopeInfo): Seq[Trait] =
-    implementedTraits(info)(!isArrayMarker(_))
+  def interfaces(info: ScopeInfo): Seq[Trait] = info match {
+    // Declared by runtime.Array, the superclass of all array classes
+    case cls: Class if isAt(cls, 1, nir.Rt.GenericArray.name) =>
+      lineage(cls)(1).traits
+    case cls: Class => directInterfaces(cls, cls.traits, cls.parent)
+    case trt: Trait => directInterfaces(trt, trt.traits, None)
+  }
 
-  /** Traits in the itable of the class: its interfaces and the array markers
-   *  used by type tests.
+  private def directInterfaces(
+      info: ScopeInfo,
+      traits: Seq[Trait],
+      superclass: Option[Class]
+  ): Seq[Trait] = {
+    val declared = traits.distinct.filterNot(isArrayMarker)
+    if (isJavaClass(info)) declared
+    else {
+      val parents = declared ++ superclass
+      declared.filterNot(trt => parents.exists(p => p != trt && p.is(trt)))
+    }
+  }
+
+  /** Traits extended by `trt` that are not in `direct`, its `interfaces` */
+  def inheritedInterfaces(trt: Trait, direct: Seq[Trait]): Seq[Trait] =
+    implementedTraits(trt)(t => !isArrayMarker(t) && !direct.contains(t))
+
+  private def isJavaClass(info: ScopeInfo): Boolean =
+    info.name.id.startsWith("java.") || info.name.id.startsWith("javax.")
+
+  /** Traits in the itable of the class: all implemented ones and the array
+   *  markers used by type tests.
    */
   def itableTraits(cls: Class): Seq[Trait] =
     implementedTraits(cls)(traitKeys.contains)

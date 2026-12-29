@@ -121,10 +121,10 @@ typedef struct ITableEntry {
 typedef struct Rtti {
     // Fields shared by all classes
     struct BaseRtti {
-        ObjectHeader header; // of a java.lang.Class
-        int32_t flags;       // RTTI_FLAG_*
-        int32_t interfacesCount;
-        struct BaseRtti **interfaces; // all implemented traits
+        ObjectHeader header;          // of a java.lang.Class
+        int32_t flags;                // RTTI_FLAG_*
+        int32_t interfacesCount;      // direct ones only
+        struct BaseRtti **interfaces; // see _Class in runtime/Class.scala
         StringObject *name;
     } rt;
     // Fields defined only for instantiable types (classes)
@@ -159,6 +159,9 @@ typedef struct {
     ObjectHeader header;
     int32_t length;
     int32_t stride;
+#if UINTPTR_MAX == UINT32_MAX && !defined(USES_LOCKWORD)
+    int32_t padding; // elements of 64 bits have to be 8-byte aligned
+#endif
 } ArrayHeader;
 
 typedef struct {

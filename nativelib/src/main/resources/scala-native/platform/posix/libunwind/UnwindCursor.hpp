@@ -1849,6 +1849,12 @@ bool UnwindCursor<A, R>::getInfoFromDwarfSection(
       foundInCache = foundFDE;
     }
   }
+#if defined(__NetBSD__) && defined(_LIBUNWIND_SUPPORT_DWARF_INDEX)
+  // Scala Native: the .eh_frame of ld.elf_so has no terminator, a scan would
+  // read past its end. The index lists all FDEs, as libgcc expects as well.
+  if (!foundFDE && sects.dwarf_index_section != 0)
+    return false;
+#endif
   if (!foundFDE) {
     // Still not found, do full scan of __eh_frame section.
     foundFDE = CFI_Parser<A>::template findFDE<R>(

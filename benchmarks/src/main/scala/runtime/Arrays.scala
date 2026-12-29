@@ -25,6 +25,7 @@ class Arrays:
   private var bytesCopy: Array[Byte] = uninitialized
   private var ints: Array[Int] = uninitialized
   private var intsDst: Array[Int] = uninitialized
+  private var intsCopy: Array[Int] = uninitialized
   private var refs: Array[AnyRef] = uninitialized
   private var refsDst: Array[AnyRef] = uninitialized
   private var strings: Array[String] = uninitialized
@@ -38,6 +39,7 @@ class Arrays:
     bytesCopy = bytes.clone()
     ints = Array.fill(length)(random.nextInt())
     intsDst = new Array[Int](length)
+    intsCopy = ints.clone()
     strings = Array.tabulate(length)(_.toString)
     refs = strings.map(s => s: AnyRef)
     refsDst = new Array[AnyRef](length)
@@ -67,6 +69,8 @@ class Arrays:
     ju.Arrays.fill(intsDst, 42); intsDst
 
   @Benchmark def equalsBytes(): Boolean = ju.Arrays.equals(bytes, bytesCopy)
+
+  @Benchmark def equalsInts(): Boolean = ju.Arrays.equals(ints, intsCopy)
 
   @Benchmark def hashCodeInts(): Int = ju.Arrays.hashCode(ints)
 

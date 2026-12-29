@@ -1,0 +1,6 @@
+package java.lang
+
+import scala.scalanative.reflect.annotation.EnableReflectiveInstantiation
+
+@EnableReflectiveInstantiation
+class _NullPointerException

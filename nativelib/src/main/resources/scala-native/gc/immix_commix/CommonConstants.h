@@ -1,6 +1,7 @@
 #ifndef IMMIX_COMMON_CONSTANTS_H
 #define IMMIX_COMMON_CONSTANTS_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #define WORD_SIZE (sizeof(word_t))
@@ -24,7 +25,8 @@
 #error "BLOCK_BATCH_MAX must be at least 1"
 #endif
 
-#define BLOCK_TOTAL_SIZE (1 << BLOCK_SIZE_BITS)
+// size_t, as a number of blocks times this does not fit in 32 bits
+#define BLOCK_TOTAL_SIZE ((size_t)1 << BLOCK_SIZE_BITS)
 #define LINE_SIZE (1ULL << LINE_SIZE_BITS)
 #define LINE_METADATA_SIZE 1
 #define MAX_BLOCK_COUNT (1 << BLOCK_COUNT_BITS)

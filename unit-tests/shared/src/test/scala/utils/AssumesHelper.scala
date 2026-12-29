@@ -37,11 +37,6 @@ object AssumesHelper {
   }
 
   def assumeSupportsStackTraces() = {
-    Assume.assumeFalse(
-      "NetBSD doesn't work well with unwind, disable stacktrace tests",
-      Platform.isNetBSD
-    )
-
     // Release-size binaries on Windows have an empty symbol table, so stack traces
     // name no methods. CI sets this variable for such builds.
     Assume.assumeFalse(

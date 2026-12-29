@@ -1,6 +1,8 @@
+// scalafmt: { maxColumn = 160 }
 package scala.scalanative
 package runtime
 
+import scala.scalanative.concurrent.atomic.MemoryOrder
 import scala.scalanative.unsigned._
 import scalanative.unsafe._
 
@@ -11,6 +13,14 @@ object Intrinsics {
     def sizeOf(cls: Class[_]): RawSize = intrinsic
     // Carries inline wrappers' evidence until layout intrinsics are resolved.
     def withLayoutTag[T, R](tag: Tag[T], value: R): R = intrinsic
+    // The address of a field, given a read of it. See concurrent.atomic
+    def fieldRawPtr(field: Boolean): RawPtr = intrinsic
+    def fieldRawPtr(field: Byte): RawPtr = intrinsic
+    def fieldRawPtr(field: Short): RawPtr = intrinsic
+    def fieldRawPtr(field: Char): RawPtr = intrinsic
+    def fieldRawPtr(field: Int): RawPtr = intrinsic
+    def fieldRawPtr(field: Long): RawPtr = intrinsic
+    def fieldRawPtr(field: Object): RawPtr = intrinsic
   }
 
   /** Intrinsified stack allocation of sizeOf[T] bytes. */
@@ -199,4 +209,108 @@ object Intrinsics {
 
   def multiplyHigh(x: scala.Long, y: scala.Long): scala.Long = intrinsic
   def unsignedMultiplyHigh(x: scala.Long, y: scala.Long): scala.Long = intrinsic
+
+  // Atomic operations on a naturally aligned location. An order that is not
+  // a constant is switched on at runtime. See scala.scalanative.concurrent.atomic
+
+  def atomicLoadBoolean(rawptr: RawPtr, order: MemoryOrder): Boolean = intrinsic
+  def atomicLoadByte(rawptr: RawPtr, order: MemoryOrder): Byte = intrinsic
+  def atomicLoadShort(rawptr: RawPtr, order: MemoryOrder): Short = intrinsic
+  def atomicLoadChar(rawptr: RawPtr, order: MemoryOrder): Char = intrinsic
+  def atomicLoadInt(rawptr: RawPtr, order: MemoryOrder): Int = intrinsic
+  def atomicLoadLong(rawptr: RawPtr, order: MemoryOrder): Long = intrinsic
+  def atomicLoadRawPtr(rawptr: RawPtr, order: MemoryOrder): RawPtr = intrinsic
+  def atomicLoadRawSize(rawptr: RawPtr, order: MemoryOrder): RawSize = intrinsic
+  def atomicLoadObject(rawptr: RawPtr, order: MemoryOrder): Object = intrinsic
+
+  def atomicStore(rawptr: RawPtr, value: Boolean, order: MemoryOrder): Unit = intrinsic
+  def atomicStore(rawptr: RawPtr, value: Byte, order: MemoryOrder): Unit = intrinsic
+  def atomicStore(rawptr: RawPtr, value: Short, order: MemoryOrder): Unit = intrinsic
+  def atomicStore(rawptr: RawPtr, value: Char, order: MemoryOrder): Unit = intrinsic
+  def atomicStore(rawptr: RawPtr, value: Int, order: MemoryOrder): Unit = intrinsic
+  def atomicStore(rawptr: RawPtr, value: Long, order: MemoryOrder): Unit = intrinsic
+  def atomicStore(rawptr: RawPtr, value: RawPtr, order: MemoryOrder): Unit = intrinsic
+  def atomicStore(rawptr: RawPtr, value: RawSize, order: MemoryOrder): Unit = intrinsic
+  def atomicStore(rawptr: RawPtr, value: Object, order: MemoryOrder): Unit = intrinsic
+
+  /** Stores `value`, yields the previous one. */
+  def atomicExchange(rawptr: RawPtr, value: Boolean, order: MemoryOrder): Boolean = intrinsic
+  def atomicExchange(rawptr: RawPtr, value: Byte, order: MemoryOrder): Byte = intrinsic
+  def atomicExchange(rawptr: RawPtr, value: Short, order: MemoryOrder): Short = intrinsic
+  def atomicExchange(rawptr: RawPtr, value: Char, order: MemoryOrder): Char = intrinsic
+  def atomicExchange(rawptr: RawPtr, value: Int, order: MemoryOrder): Int = intrinsic
+  def atomicExchange(rawptr: RawPtr, value: Long, order: MemoryOrder): Long = intrinsic
+  def atomicExchange(rawptr: RawPtr, value: RawPtr, order: MemoryOrder): RawPtr = intrinsic
+  def atomicExchange(rawptr: RawPtr, value: RawSize, order: MemoryOrder): RawSize = intrinsic
+  def atomicExchange(rawptr: RawPtr, value: Object, order: MemoryOrder): Object = intrinsic
+
+  /** Applies `value`, yields the previous value. */
+  def atomicFetchAdd(rawptr: RawPtr, value: Byte, order: MemoryOrder): Byte = intrinsic
+  def atomicFetchAdd(rawptr: RawPtr, value: Short, order: MemoryOrder): Short = intrinsic
+  def atomicFetchAdd(rawptr: RawPtr, value: Int, order: MemoryOrder): Int = intrinsic
+  def atomicFetchAdd(rawptr: RawPtr, value: Long, order: MemoryOrder): Long = intrinsic
+  def atomicFetchAdd(rawptr: RawPtr, value: RawSize, order: MemoryOrder): RawSize = intrinsic
+
+  def atomicFetchSub(rawptr: RawPtr, value: Byte, order: MemoryOrder): Byte = intrinsic
+  def atomicFetchSub(rawptr: RawPtr, value: Short, order: MemoryOrder): Short = intrinsic
+  def atomicFetchSub(rawptr: RawPtr, value: Int, order: MemoryOrder): Int = intrinsic
+  def atomicFetchSub(rawptr: RawPtr, value: Long, order: MemoryOrder): Long = intrinsic
+  def atomicFetchSub(rawptr: RawPtr, value: RawSize, order: MemoryOrder): RawSize = intrinsic
+
+  def atomicFetchAnd(rawptr: RawPtr, value: Boolean, order: MemoryOrder): Boolean = intrinsic
+  def atomicFetchAnd(rawptr: RawPtr, value: Byte, order: MemoryOrder): Byte = intrinsic
+  def atomicFetchAnd(rawptr: RawPtr, value: Short, order: MemoryOrder): Short = intrinsic
+  def atomicFetchAnd(rawptr: RawPtr, value: Int, order: MemoryOrder): Int = intrinsic
+  def atomicFetchAnd(rawptr: RawPtr, value: Long, order: MemoryOrder): Long = intrinsic
+  def atomicFetchAnd(rawptr: RawPtr, value: RawSize, order: MemoryOrder): RawSize = intrinsic
+
+  def atomicFetchOr(rawptr: RawPtr, value: Boolean, order: MemoryOrder): Boolean = intrinsic
+  def atomicFetchOr(rawptr: RawPtr, value: Byte, order: MemoryOrder): Byte = intrinsic
+  def atomicFetchOr(rawptr: RawPtr, value: Short, order: MemoryOrder): Short = intrinsic
+  def atomicFetchOr(rawptr: RawPtr, value: Int, order: MemoryOrder): Int = intrinsic
+  def atomicFetchOr(rawptr: RawPtr, value: Long, order: MemoryOrder): Long = intrinsic
+  def atomicFetchOr(rawptr: RawPtr, value: RawSize, order: MemoryOrder): RawSize = intrinsic
+
+  def atomicFetchXor(rawptr: RawPtr, value: Boolean, order: MemoryOrder): Boolean = intrinsic
+  def atomicFetchXor(rawptr: RawPtr, value: Byte, order: MemoryOrder): Byte = intrinsic
+  def atomicFetchXor(rawptr: RawPtr, value: Short, order: MemoryOrder): Short = intrinsic
+  def atomicFetchXor(rawptr: RawPtr, value: Int, order: MemoryOrder): Int = intrinsic
+  def atomicFetchXor(rawptr: RawPtr, value: Long, order: MemoryOrder): Long = intrinsic
+  def atomicFetchXor(rawptr: RawPtr, value: RawSize, order: MemoryOrder): RawSize = intrinsic
+
+  /** Stores `value` if the current one is `expected`, yields whether it did. */
+  def atomicCompareAndSet(rawptr: RawPtr, expected: Boolean, value: Boolean, success: MemoryOrder, failure: MemoryOrder): Boolean = intrinsic
+  def atomicCompareAndSet(rawptr: RawPtr, expected: Byte, value: Byte, success: MemoryOrder, failure: MemoryOrder): Boolean = intrinsic
+  def atomicCompareAndSet(rawptr: RawPtr, expected: Short, value: Short, success: MemoryOrder, failure: MemoryOrder): Boolean = intrinsic
+  def atomicCompareAndSet(rawptr: RawPtr, expected: Char, value: Char, success: MemoryOrder, failure: MemoryOrder): Boolean = intrinsic
+  def atomicCompareAndSet(rawptr: RawPtr, expected: Int, value: Int, success: MemoryOrder, failure: MemoryOrder): Boolean = intrinsic
+  def atomicCompareAndSet(rawptr: RawPtr, expected: Long, value: Long, success: MemoryOrder, failure: MemoryOrder): Boolean = intrinsic
+  def atomicCompareAndSet(rawptr: RawPtr, expected: RawPtr, value: RawPtr, success: MemoryOrder, failure: MemoryOrder): Boolean = intrinsic
+  def atomicCompareAndSet(rawptr: RawPtr, expected: RawSize, value: RawSize, success: MemoryOrder, failure: MemoryOrder): Boolean = intrinsic
+  def atomicCompareAndSet(rawptr: RawPtr, expected: Object, value: Object, success: MemoryOrder, failure: MemoryOrder): Boolean = intrinsic
+
+  /** As `atomicCompareAndSet`, but may fail spuriously. */
+  def atomicWeakCompareAndSet(rawptr: RawPtr, expected: Boolean, value: Boolean, success: MemoryOrder, failure: MemoryOrder): Boolean = intrinsic
+  def atomicWeakCompareAndSet(rawptr: RawPtr, expected: Byte, value: Byte, success: MemoryOrder, failure: MemoryOrder): Boolean = intrinsic
+  def atomicWeakCompareAndSet(rawptr: RawPtr, expected: Short, value: Short, success: MemoryOrder, failure: MemoryOrder): Boolean = intrinsic
+  def atomicWeakCompareAndSet(rawptr: RawPtr, expected: Char, value: Char, success: MemoryOrder, failure: MemoryOrder): Boolean = intrinsic
+  def atomicWeakCompareAndSet(rawptr: RawPtr, expected: Int, value: Int, success: MemoryOrder, failure: MemoryOrder): Boolean = intrinsic
+  def atomicWeakCompareAndSet(rawptr: RawPtr, expected: Long, value: Long, success: MemoryOrder, failure: MemoryOrder): Boolean = intrinsic
+  def atomicWeakCompareAndSet(rawptr: RawPtr, expected: RawPtr, value: RawPtr, success: MemoryOrder, failure: MemoryOrder): Boolean = intrinsic
+  def atomicWeakCompareAndSet(rawptr: RawPtr, expected: RawSize, value: RawSize, success: MemoryOrder, failure: MemoryOrder): Boolean = intrinsic
+  def atomicWeakCompareAndSet(rawptr: RawPtr, expected: Object, value: Object, success: MemoryOrder, failure: MemoryOrder): Boolean = intrinsic
+
+  /** Stores `value` if the current one is `expected`, yields the one it found. */
+  def atomicCompareAndExchange(rawptr: RawPtr, expected: Boolean, value: Boolean, success: MemoryOrder, failure: MemoryOrder): Boolean = intrinsic
+  def atomicCompareAndExchange(rawptr: RawPtr, expected: Byte, value: Byte, success: MemoryOrder, failure: MemoryOrder): Byte = intrinsic
+  def atomicCompareAndExchange(rawptr: RawPtr, expected: Short, value: Short, success: MemoryOrder, failure: MemoryOrder): Short = intrinsic
+  def atomicCompareAndExchange(rawptr: RawPtr, expected: Char, value: Char, success: MemoryOrder, failure: MemoryOrder): Char = intrinsic
+  def atomicCompareAndExchange(rawptr: RawPtr, expected: Int, value: Int, success: MemoryOrder, failure: MemoryOrder): Int = intrinsic
+  def atomicCompareAndExchange(rawptr: RawPtr, expected: Long, value: Long, success: MemoryOrder, failure: MemoryOrder): Long = intrinsic
+  def atomicCompareAndExchange(rawptr: RawPtr, expected: RawPtr, value: RawPtr, success: MemoryOrder, failure: MemoryOrder): RawPtr = intrinsic
+  def atomicCompareAndExchange(rawptr: RawPtr, expected: RawSize, value: RawSize, success: MemoryOrder, failure: MemoryOrder): RawSize = intrinsic
+  def atomicCompareAndExchange(rawptr: RawPtr, expected: Object, value: Object, success: MemoryOrder, failure: MemoryOrder): Object = intrinsic
+
+  def atomicThreadFence(order: MemoryOrder): Unit = intrinsic
+  def atomicSignalFence(order: MemoryOrder): Unit = intrinsic
 }

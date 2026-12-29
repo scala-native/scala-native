@@ -164,35 +164,20 @@ class ThrowToHandlerTest extends OptimizerSpec {
       assertEquals("it is thrown nowhere else" + dump, 1, throws.size)
     }
 
-  /* The slot for the expected value of the compare-and-swap in take is
-   * allocated in the entry block of run, which has the handler. It is still
-   * zeroed in the block of the compare-and-swap, before the expected value is
-   * stored to it and its address is passed to the compare-and-swap. The stack
-   * guards of the loop of take are gone.
+  /* The compare-and-swap in take needs no stack slot for the expected value, so
+   * none is allocated in run and the loop of take has no stack guards.
    */
-  @Test def slotOfCompareAndSwapIsAllocatedInEntryBlock(): Unit =
+  @Test def compareAndSwapNeedsNoSlot(): Unit =
     optimized(queue) { defns =>
       val run = optimizedMethod(defns, "Test$", "run")
       val dump = "\n" + run.show
       assertFalse("take is inlined" + dump, calls(run, "take"))
-      val code = nir.ControlFlow.Graph(run.insts)
-      val entry = code.entry.insts
 
       val slots = run.insts.collect {
-        case inst @ nir.Inst.Let(id, nir.Op.Stackalloc(_, n), _) =>
-          assertTrue("in the entry block" + dump, entry.contains(inst))
-          assertEquals("of one element" + dump, nir.Val.Size(1), n)
-          id
+        case nir.Inst.Let(id, _: nir.Op.Stackalloc, _) => id
       }
-      val Seq(slot) = slots: @unchecked
+      assertEquals("no slots" + dump, Nil, slots)
 
-      val Seq(cas) = code.all
-        .map(_.insts)
-        .filter(_.exists {
-          case nir.Inst.Let(_, nir.Op.Call(_, nir.Val.Global(f, _), _), _) =>
-            f.show.contains("compare_exchange_strong")
-          case _ => false
-        }): @unchecked
       // What take read from `first`, the value the compare-and-swap expects,
       // cast to a String
       val read = run.insts.collect {
@@ -200,31 +185,21 @@ class ThrowToHandlerTest extends OptimizerSpec {
             if field.show.contains("AtomicReferenceF5value") =>
           id
       }
-      val Seq(taken) = run.insts.collect {
+      val taken = run.insts.collect {
         case nir.Inst.Let(id, nir.Op.As(_, from), _)
             if local(from).exists(read.contains) =>
           id
-      }: @unchecked
-      val uses = cas.collect {
-        case nir.Inst.Let(_, nir.Op.Store(_, ptr, value, order, _), _)
-            if local(ptr).contains(slot) =>
-          if (order.isEmpty && value == nir.Val.Null) "zero"
-          else if (order.nonEmpty && local(value).contains(taken)) "expected"
-          else s"store of ${value.show}"
-        case nir.Inst.Let(_, nir.Op.Call(_, _, args), _)
-            if args.flatMap(local).contains(slot) =>
-          args.drop(1) match {
-            case Seq(nir.Val.Local(`slot`, _), nir.Val.Null) =>
-              "compare-and-swap"
-            case _ => s"call with ${args.map(_.show).mkString(", ")}"
-          }
+      }
+      val swaps = run.insts.collect {
+        case nir.Inst.Let(_, op: nir.Op.CmpXchg, _) =>
+          (local(op.expected), op.desired)
       }
       assertEquals(
-        "the slot is zeroed, given the value take read, then passed to " +
-          "swap it for null" + dump,
-        Seq("zero", "expected", "compare-and-swap"),
-        uses
+        "swaps the value take read for null" + dump,
+        taken.map(id => (Option(id), nir.Val.Null)),
+        swaps
       )
+      assertEquals("one swap" + dump, 1, swaps.size)
 
       import scala.scalanative.interflow.Interflow.LLVMIntrinsics
       val guards = run.insts.collect {
@@ -238,19 +213,23 @@ class ThrowToHandlerTest extends OptimizerSpec {
 
   /* Inlined into run, the loop of spin is evaluated with i known to be 0,
    * then again once i is a phi, and its body with it: the body is the same
-   * block and takes the same ids up to the slot, as the compare-and-swap comes
-   * first and does not use i. The slot of each evaluation needs an id of its
-   * own, as the entry block holds the slots of both until the one that is not
-   * used is left out. This is the shape of ForkJoinTask.trySetCancelled.
+   * block and takes the same ids up to the slot, as the slot comes first and
+   * does not use i. The slot of each evaluation needs an id of its own, as the
+   * entry block holds the slots of both until the one that is not used is left
+   * out.
    */
   @Test def slotsInLoopHaveDistinctIds(): Unit = optimized(
-    """|import java.util.concurrent.atomic.AtomicReference
+    """|import scala.scalanative.runtime.{Intrinsics, RawPtr}
        |object Signal extends Throwable(null, null, false, false)
-       |final class Spin(ref: AtomicReference[String]) {
+       |final class Spin(limit: Int) {
+       |  @noinline def accept(slot: RawPtr): Boolean =
+       |    Intrinsics.loadInt(slot) < limit
        |  def spin(n: Int): Int = {
        |    var i = 0
        |    while (i < n) {
-       |      if (!ref.compareAndSet(null, null)) throw Signal
+       |      val slot = Intrinsics.stackalloc[Int]()
+       |      Intrinsics.storeInt(slot, 1)
+       |      if (!accept(slot)) throw Signal
        |      i += 1
        |    }
        |    i
@@ -261,15 +240,18 @@ class ThrowToHandlerTest extends OptimizerSpec {
        |    try s.spin(n)
        |    catch { case Signal => -1 }
        |  def main(args: Array[String]): Unit =
-       |    println(run(new Spin(new AtomicReference[String]), args.length))
+       |    println(run(new Spin(args.length + 2), args.length))
        |}
        |""".stripMargin
   ) { defns =>
     val run = optimizedMethod(defns, "Test$", "run")
     val dump = "\n" + run.show
     assertFalse("spin is inlined" + dump, calls(run, "spin"))
+    val entry = nir.ControlFlow.Graph(run.insts).entry.insts
     val slots = run.insts.collect {
-      case nir.Inst.Let(id, _: nir.Op.Stackalloc, _) => id
+      case inst @ nir.Inst.Let(id, _: nir.Op.Stackalloc, _) =>
+        assertTrue("in the entry block" + dump, entry.contains(inst))
+        id
     }
     assertEquals(
       "the slot of the evaluation that is kept" + dump,

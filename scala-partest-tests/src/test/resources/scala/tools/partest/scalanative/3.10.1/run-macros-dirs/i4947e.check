@@ -1,0 +1,8 @@
+assertImpl: Test$.main(Unknown Source)
+true
+assertImpl: Test$.main(Unknown Source)
+false
+assertImpl: Test$.main(Unknown Source)
+hi: Test$.main(Unknown Source)
+hi again: Test$.main(Unknown Source)
+false

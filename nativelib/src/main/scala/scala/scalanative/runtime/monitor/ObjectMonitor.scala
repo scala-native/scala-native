@@ -7,15 +7,12 @@ import java.util.concurrent.locks.LockSupport
 import scala.annotation.tailrec
 
 import scala.scalanative.annotation.alwaysinline
+import scala.scalanative.concurrent.atomic._
 import scala.scalanative.meta.LinktimeInfo
 import scala.scalanative.runtime.Intrinsics._
-import scala.scalanative.runtime.ffi._
-import scala.scalanative.runtime.ffi.stdatomic._
-import scala.scalanative.runtime.ffi.stdatomic.memory_order._
 import scala.scalanative.runtime.{
-  GC, Intrinsics, MemoryLayout, NativeThread, RawPtr, StaticRoots, VirtualThread
+  GC, Intrinsics, MemoryLayout, NativeThread, StaticRoots, VirtualThread
 }
-import scala.scalanative.unsafe.{sizeOf => _, stackalloc => _, _}
 
 /** Heavy-weight monitor of an object: created when its lightweight lock is
  *  contended, waited on, or does not fit the lock stack of its owner.
@@ -209,12 +206,12 @@ private[monitor] class ObjectMonitor(obj: Object)
    *  initialization would use a monitor.
    */
   @alwaysinline private[monitor] def markDeflated(): Unit = {
-    atomic_store_intptr(
-      ownerThreadPtr,
-      castObjectToRawPtr(this),
-      memory_order_release
+    Intrinsics.atomicStore(
+      classFieldRawPtr(this, "ownerThread"),
+      this,
+      MemoryOrder.Release
     )
-    atomic_thread_fence(memory_order_seq_cst)
+    Fence.thread()
   }
 
   /** Threads that queued while the monitor was being deflated. */
@@ -273,7 +270,7 @@ private[monitor] class ObjectMonitor(obj: Object)
     while ({
       val next = entryList
       node.next = next
-      !casWaitList(entryListPtr, next, node)
+      !casEntryList(next, node)
     }) if (tryLock(currentThread)) {
       node.pinnedVirtualThread = false
       if (isVT) decrementUnmountedVThreads()
@@ -322,7 +319,7 @@ private[monitor] class ObjectMonitor(obj: Object)
       if (next != null) next.prev = prev
       else entryListTail = prev
       node.prev = null
-    } else if (casWaitList(entryListPtr, node, next)) {
+    } else if (casEntryList(node, next)) {
       if (next != null) next.prev = null
       else entryListTail = null
     } else removeFromEntryList(node) // no longer the newest one
@@ -413,7 +410,7 @@ private[monitor] class ObjectMonitor(obj: Object)
                     originalCarrier.state = NativeThread.State.Running
                   // Publish (resume, generation) atomically in one holder.
                   node.enterResume = new ResumeSlot(resume, generation)
-                  atomic_thread_fence(memory_order_seq_cst)
+                  Fence.thread()
                   // Dekker check against onExit, handOffToStarving, and
                   // markDeflated/wakeEntrants; also catches barging when onExit
                   // already nominated this thread as successorThread.
@@ -474,7 +471,7 @@ private[monitor] class ObjectMonitor(obj: Object)
         if (wasSuccessor) successorThread = null
         if (activeWaiterThread eq currentThread) activeWaiterThread = null
         wasNominatedOrStarving = wasStarving || wasSuccessor
-        atomic_thread_fence(memory_order_seq_cst)
+        Fence.thread()
       }
     }
 
@@ -496,11 +493,11 @@ private[monitor] class ObjectMonitor(obj: Object)
 
       if (successorThread eq currentThread) successorThread = null
       node.state = WaiterNode.Active
-      atomic_thread_fence(memory_order_seq_cst)
+      Fence.thread()
     } else {
       // Deflated while this thread was queued, or awaitLock failed. An owner may
       // have nominated this thread until its node was cancelled.
-      atomic_thread_fence(memory_order_seq_cst)
+      Fence.thread()
       val wasNominated = (successorThread eq currentThread) &&
         casSuccessorThread(currentThread, null)
       if (wasNominated || wasNominatedOrStarving)
@@ -529,8 +526,8 @@ private[monitor] class ObjectMonitor(obj: Object)
 
   private def exitMonitor(currentThread: Thread): Unit = {
     @alwaysinline def releaseOwnerThread() = {
-      atomic_store_intptr(ownerThreadPtr, null, memory_order_release)
-      atomic_thread_fence(memory_order_seq_cst)
+      ownerThread.atomic.store(null, MemoryOrder.Release)
+      Fence.thread()
     }
 
     /** Wake the nominated successor. We do not unlink node from entry list. */
@@ -596,12 +593,8 @@ private[monitor] class ObjectMonitor(obj: Object)
               starvingLeaseStartNanos = 0L
               starvingThread = null
               successorThread = starving
-              atomic_store_intptr(
-                ownerThreadPtr,
-                castObjectToRawPtr(starving),
-                memory_order_release
-              )
-              atomic_thread_fence(memory_order_seq_cst)
+              ownerThread.atomic.store(starving, MemoryOrder.Release)
+              Fence.thread()
               wakePlatformWaiter(starving)
               true
           }
@@ -647,7 +640,7 @@ private[monitor] class ObjectMonitor(obj: Object)
     if (contendedAt != 0L) keepInflated()
     val node = new WaiterNode(currentThread, WaiterNode.Waiting)
     node.nativeThread = initialNativeThread
-    atomic_thread_fence(memory_order_seq_cst)
+    Fence.thread()
 
     acquireWaitList()
     try {
@@ -691,7 +684,7 @@ private[monitor] class ObjectMonitor(obj: Object)
             nanos,
             (resume: () => Unit, generation: Long) => {
               node.waitResume = new ResumeSlot(resume, generation)
-              atomic_thread_fence(memory_order_seq_cst)
+              Fence.thread()
               if (node.isNotified) {
                 if (!tryScheduleWithResume(vt, resume, generation)) {
                   rollbackFailedWake(currentThread)
@@ -745,7 +738,7 @@ private[monitor] class ObjectMonitor(obj: Object)
       finally releaseWaitList()
     }
 
-    atomic_thread_fence(memory_order_acquire)
+    Fence.thread(MemoryOrder.Acquire)
     clearSuccessorAndFenceBeforeRetry(currentThread)
 
     // Thread is alive again, wait for ownership
@@ -841,7 +834,7 @@ private[monitor] class ObjectMonitor(obj: Object)
           node.setTimedParkHint(forceTimedRecheck)
         }
         node.state = WaiterNode.InEnterQueue
-        atomic_thread_fence(memory_order_seq_cst)
+        Fence.thread()
         node.isNotified = true
         markBlockedOnMonitorEnter(node)
         // Push notifyee to head of entry list. Successor is always the tail
@@ -852,7 +845,7 @@ private[monitor] class ObjectMonitor(obj: Object)
         while ({
           val head = entryList
           node.next = head
-          !casWaitList(entryListPtr, head, node)
+          !casEntryList(head, node)
         }) ()
         // A pinned VT keeps its carrier while it waits, and an older entrant
         // might need that carrier: it has to look for the monitor itself.
@@ -867,24 +860,8 @@ private[monitor] class ObjectMonitor(obj: Object)
     finally releaseWaitList()
   }
 
-  @alwaysinline private def ownerThreadPtr =
-    classFieldRawPtr(this, "ownerThread")
-  @alwaysinline private def successorThreadPtr =
-    classFieldRawPtr(this, "successorThread")
-  @alwaysinline private def entryListPtr =
-    classFieldRawPtr(this, "entryList")
-
-  @alwaysinline private def waitListModificationLockPtr =
-    classFieldRawPtr(this, "waitListModifcationLock")
-
-  @alwaysinline private def unmountedVThreadsPtr =
-    classFieldRawPtr(this, "unmountedVThreads")
-
-  @alwaysinline private def activeWaiterThreadPtr =
-    classFieldRawPtr(this, "activeWaiterThread")
-
   @alwaysinline private def hasUnmountedVThreads(): Boolean =
-    atomic_load_llong(unmountedVThreadsPtr, memory_order_seq_cst) > 0L
+    unmountedVThreads.atomic.load() > 0L
 
   /** After clearing successor, retry ownership only after a full fence so
    *  successor/queue metadata is observed consistently.
@@ -893,7 +870,7 @@ private[monitor] class ObjectMonitor(obj: Object)
       currentThread: Thread
   ): Unit = {
     if (successorThread eq currentThread) successorThread = null
-    atomic_thread_fence(memory_order_seq_cst)
+    Fence.thread()
   }
 
   @alwaysinline private def incrementUnmountedVThreads(): Unit =
@@ -906,17 +883,11 @@ private[monitor] class ObjectMonitor(obj: Object)
     }
 
   private def casUpdateUnmountedVThreads(f: Long => Long): Unit = {
-    val expected = stackalloc[Long]()
     var done = false
     while (!done) {
       val current =
-        atomic_load_llong(unmountedVThreadsPtr, memory_order_seq_cst)
-      storeLong(expected, current)
-      done = atomic_compare_exchange_llong(
-        unmountedVThreadsPtr,
-        expected,
-        f(current)
-      )
+        unmountedVThreads.atomic.load()
+      done = unmountedVThreads.atomic.compareAndSet(current, f(current))
       if (!done) NativeThread.onSpinWait()
     }
   }
@@ -1006,7 +977,7 @@ private[monitor] class ObjectMonitor(obj: Object)
             // seq_cst Dekker checks; only pinned VTs park their carrier.
             if (node.pinnedVirtualThread) {
               val carrier = vt.carrierThread
-              atomic_thread_fence(memory_order_acquire)
+              Fence.thread(MemoryOrder.Acquire)
               if (carrier != null && node.pinnedVirtualThread)
                 LockSupport.unpark(carrier)
             }
@@ -1030,7 +1001,7 @@ private[monitor] class ObjectMonitor(obj: Object)
     // by the last one that rejected the wake, not by their position.
     var rejected: WaiterNode = null
     var done = false
-    atomic_thread_fence(memory_order_seq_cst)
+    Fence.thread()
     while (!done && !isDeflated && (ownerThread eq null) &&
         (successorThread eq null)) {
       // The oldest one which is newer than `rejected`
@@ -1044,7 +1015,7 @@ private[monitor] class ObjectMonitor(obj: Object)
       if (candidate == null || !casSuccessorThread(null, candidate.thread))
         done = true
       else {
-        atomic_thread_fence(memory_order_seq_cst)
+        Fence.thread()
         if (isDeflated || (ownerThread ne null) ||
             candidate.state != WaiterNode.InEnterQueue)
           // An owner may have seen this nomination and left without waking
@@ -1052,7 +1023,7 @@ private[monitor] class ObjectMonitor(obj: Object)
           casSuccessorThread(candidate.thread, null)
         else if (tryWakeSingleQueuedNode(candidate)) done = true
         else rejected = candidate
-        atomic_thread_fence(memory_order_seq_cst)
+        Fence.thread()
       }
     }
   }
@@ -1079,75 +1050,31 @@ private[monitor] class ObjectMonitor(obj: Object)
   @alwaysinline private def casOwnerThread(
       expected: Thread,
       value: Thread
-  ): Boolean = {
-    val expectedPtr = stackalloc[CVoidPtr]()
-    storeObject(expectedPtr, expected)
-    atomic_compare_exchange_intptr(
-      ownerThreadPtr,
-      expectedPtr,
-      castObjectToRawPtr(value)
-    )
-  }
+  ): Boolean = ownerThread.atomic.compareAndSet(expected, value)
 
   @alwaysinline private def casSuccessorThread(
       expected: Thread,
       value: Thread
-  ): Boolean = {
-    val expectedPtr = stackalloc[CVoidPtr]()
-    storeObject(expectedPtr, expected)
-    atomic_compare_exchange_intptr(
-      successorThreadPtr,
-      expectedPtr,
-      castObjectToRawPtr(value)
-    )
-  }
+  ): Boolean = successorThread.atomic.compareAndSet(expected, value)
 
   @alwaysinline private def casActiveWaiterThread(
       expected: Thread,
       value: Thread
-  ): Boolean = {
-    val expectedPtr = stackalloc[CVoidPtr]()
-    storeObject(expectedPtr, expected)
-    atomic_compare_exchange_intptr(
-      activeWaiterThreadPtr,
-      expectedPtr,
-      castObjectToRawPtr(value)
-    )
-  }
+  ): Boolean = activeWaiterThread.atomic.compareAndSet(expected, value)
 
   @alwaysinline private def casStarvingThread(
       expected: Thread,
       value: Thread
-  ): Boolean = {
-    val expectedPtr = stackalloc[CVoidPtr]()
-    storeObject(expectedPtr, expected)
-    atomic_compare_exchange_intptr(
-      classFieldRawPtr(this, "starvingThread"),
-      expectedPtr,
-      castObjectToRawPtr(value)
-    )
-  }
+  ): Boolean = starvingThread.atomic.compareAndSet(expected, value)
 
-  @alwaysinline private def casWaitList(
-      ref: RawPtr,
+  @alwaysinline private def casEntryList(
       expected: WaiterNode,
       value: WaiterNode
-  ): Boolean = {
-    val expectedPtr = stackalloc[CVoidPtr]()
-    storeObject(expectedPtr, expected)
-    atomic_compare_exchange_intptr(ref, expectedPtr, castObjectToRawPtr(value))
-  }
+  ): Boolean = entryList.atomic.compareAndSet(expected, value)
 
   private def acquireWaitList(): Unit = {
-    val expected = stackalloc[Byte]()
-    def tryAcquire() = {
-      storeByte(expected, 0)
-      atomic_compare_exchange_byte(
-        waitListModificationLockPtr,
-        expected,
-        1: Byte
-      )
-    }
+    def tryAcquire() =
+      waitListModifcationLock.atomic.compareAndSet(0: Byte, 1: Byte)
 
     @tailrec def waitForLockRelease(
         yields: Int = 0,
@@ -1172,16 +1099,16 @@ private[monitor] class ObjectMonitor(obj: Object)
     while (!tryAcquire()) {
       waitForLockRelease(0, backoffNanos = 1000)
     }
-    atomic_thread_fence(memory_order_seq_cst)
+    Fence.thread()
   }
 
   @alwaysinline private def releaseWaitList() = {
     waitListModifcationLock = 0
-    atomic_thread_fence(memory_order_seq_cst)
+    Fence.thread()
   }
 
   @alwaysinline protected def checkOwnership(currentThread: Thread): Unit = {
-    atomic_thread_fence(memory_order_seq_cst)
+    Fence.thread()
     if (currentThread ne ownerThread) {
       throw new IllegalMonitorStateException(
         "Thread is not an owner of this object"
@@ -1332,15 +1259,7 @@ private object ObjectMonitor {
     def casState(
         expected: WaiterNode.NodeState,
         value: WaiterNode.NodeState
-    ): Boolean = {
-      val expectedPtr = stackalloc[Int]()
-      storeInt(expectedPtr, expected)
-      atomic_compare_exchange_int(
-        classFieldRawPtr(this, "state"),
-        expectedPtr,
-        value
-      )
-    }
+    ): Boolean = state.atomic.compareAndSet(expected, value)
 
     /** Of a thread in `Object.wait`, null in other nodes. */
     var nativeThread: NativeThread = null

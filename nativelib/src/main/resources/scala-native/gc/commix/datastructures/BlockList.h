@@ -19,6 +19,9 @@ BlockMeta *BlockList_getNextBlock(word_t *blockMetaStart, BlockMeta *blockMeta);
 BlockMeta *BlockList_Pop(BlockList *blockList, word_t *blockMetaStart);
 BlockMeta *BlockList_PopOnlyThread(BlockList *blockList,
                                    word_t *blockMetaStart);
+// Removes the first superblock of at least `size` blocks
+BlockMeta *BlockList_PopSizeOnlyThread(BlockList *blockList,
+                                       word_t *blockMetaStart, uint32_t size);
 void BlockList_Push(BlockList *blockList, word_t *blockMetaStart,
                     BlockMeta *block);
 void BlockList_PushAll(BlockList *blockList, word_t *blockMetaStart,

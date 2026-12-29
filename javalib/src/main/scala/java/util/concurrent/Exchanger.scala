@@ -18,12 +18,7 @@ package java.util.concurrent
 import java.util.concurrent.locks.LockSupport
 
 import scala.scalanative.annotation.alwaysinline
-import scala.scalanative.libc.stdatomic.memory_order.{
-  memory_order_acquire, memory_order_release
-}
-import scala.scalanative.libc.stdatomic.{AtomicInt, AtomicRef}
-import scala.scalanative.runtime.{Intrinsics, ObjectArray, fromRawPtr}
-import scala.scalanative.unsafe.Ptr
+import scala.scalanative.concurrent.atomic._
 /*
  * A synchronization point at which threads can pair and swap elements
  * within pairs.  Each thread presents some object on entry to the
@@ -164,12 +159,8 @@ object Exchanger {
     // Item provided by releasing thread
     @volatile var `match`: Object = _
 
-    @alwaysinline private[Exchanger] def atomicMatch = new AtomicRef[Object](
-      fromRawPtr(Intrinsics.classFieldRawPtr(this, "match"))
-    )
-
     def setMatchRelease(v: Object): Unit = {
-      atomicMatch.store(v, memory_order_release)
+      `match`.atomic.store(v, MemoryOrder.Release)
     }
 
     // Set to this thread when parked, else null
@@ -339,35 +330,22 @@ class Exchanger[V <: AnyRef] {
   @volatile private[Exchanger] var arena: Array[Node] = _
 
   @alwaysinline
-  private def arrayGetAtomicRef[E <: AnyRef](
-      a: Array[E],
-      i: Int
-  ): AtomicRef[E] = {
-    val elemRef = a.asInstanceOf[ObjectArray].at(i).asInstanceOf[Ptr[E]]
-    new AtomicRef[E](elemRef)
-  }
-
-  @alwaysinline
   private def arrayCompareAndSet[E <: AnyRef](
       a: Array[E],
       i: Int,
       e: E,
       v: E
   ): Boolean =
-    arrayGetAtomicRef(a, i).compareExchangeStrong(e, v)
+    a(i).atomic.compareAndSet(e, v)
 
   @alwaysinline
   private def arrayGetAcquire[E <: AnyRef](a: Array[E], i: Int): E =
-    arrayGetAtomicRef(a, i).load(memory_order_acquire)
+    a(i).atomic.load(MemoryOrder.Acquire)
 
   /*
    * Slot used until contention detected.
    */
   @volatile private[Exchanger] var slot: Node = _
-
-  @alwaysinline private def atomicSlot = new AtomicRef[Node](
-    fromRawPtr(Intrinsics.classFieldRawPtr(this, "slot"))
-  )
 
   /*
    * The index of the largest valid arena position, OR'ed with SEQ
@@ -376,10 +354,6 @@ class Exchanger[V <: AnyRef] {
    * constructed only once.
    */
   @volatile private[Exchanger] var bound: Int = _
-
-  @alwaysinline private def atomicBound = new AtomicInt(
-    fromRawPtr(Intrinsics.classFieldRawPtr(this, "bound"))
-  )
 
   /*
    * Exchange function when arenas enabled. See above for explanation.
@@ -464,7 +438,7 @@ class Exchanger[V <: AnyRef] {
             } else if (arrayGetAcquire(a, j) == p &&
                 arrayCompareAndSet(a, j, p, null)) {
               if (m != 0) // try to shrink
-                atomicBound.compareExchangeStrong(b, b + SEQ - 1)
+                bound.atomic.compareAndSet(b, b + SEQ - 1)
               p.item = null
               p.hash = h
               i = { p.index >>>= 1; p.index } // descend
@@ -487,7 +461,7 @@ class Exchanger[V <: AnyRef] {
             if (i != m || m == 0) m
             else m - 1
         } else if ({ c = p.collides; c } < m || m == FULL ||
-            !atomicBound.compareExchangeStrong(b, b + SEQ + 1)) {
+            !bound.atomic.compareAndSet(b, b + SEQ + 1)) {
 
           p.collides = c + 1
           i =
@@ -530,7 +504,7 @@ class Exchanger[V <: AnyRef] {
 
     while (!breakSeen) {
       if ({ q = slot; q } != null) {
-        if (atomicSlot.compareExchangeStrong(q, null)) {
+        if (slot.atomic.compareAndSet(q, null)) {
           val v = q.item
           q.`match` = item
           val w = q.parked
@@ -541,14 +515,14 @@ class Exchanger[V <: AnyRef] {
 
         // create arena on contention, but continue until slot null
         if (NCPU > 1 && bound == 0 &&
-            atomicBound.compareExchangeStrong(0, SEQ)) {
+            bound.atomic.compareAndSet(0, SEQ)) {
           arena = new Array[Node]({ (FULL + 2) << ASHIFT })
         }
       } else if (arena != null) {
         return null // caller must reroute to arenaExchange
       } else {
         p.item = item
-        if (atomicSlot.compareExchangeStrong(null.asInstanceOf[Node], p))
+        if (slot.atomic.compareAndSet(null.asInstanceOf[Node], p))
           breakSeen = true
         else
           p.item = null
@@ -590,7 +564,7 @@ class Exchanger[V <: AnyRef] {
             LockSupport.parkNanos(this, nanos)
         }
         p.parked = null
-      } else if (atomicSlot.compareExchangeStrong(p, null)) {
+      } else if (slot.atomic.compareAndSet(p, null)) {
         v =
           if (timed && nanos <= 0L && !t.isInterrupted()) TIMED_OUT
           else null

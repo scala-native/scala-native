@@ -49,4 +49,25 @@ object MemoryOrder {
    */
   case object SeqCst extends MemoryOrder(5)
 
+  /** The orders as values, which atomic operations take. Those of
+   *  `scala.scalanative.concurrent.atomic.MemoryOrder`, and consume of libc.
+   */
+  object Value {
+    final val Relaxed = 0
+    final val Consume = 1
+    final val Acquire = 2
+    final val Release = 3
+    final val AcqRel = 4
+    final val SeqCst = 5
+  }
+
+  /** The order of a [[Value]]. */
+  def fromValue(order: Int): Option[MemoryOrder] = order match {
+    case Value.Relaxed                 => Some(Monotonic)
+    case Value.Consume | Value.Acquire => Some(Acquire)
+    case Value.Release                 => Some(Release)
+    case Value.AcqRel                  => Some(AcqRel)
+    case Value.SeqCst                  => Some(SeqCst)
+    case _                             => None
+  }
 }
