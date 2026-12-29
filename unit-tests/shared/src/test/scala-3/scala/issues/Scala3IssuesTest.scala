@@ -144,7 +144,68 @@ class Scala3IssuesTest:
     assertEquals("ABC", fn.apply("abc"))
   }
 
+  @Test def test_dottyIssue2337(): Unit = {
+    import dottyIssue2337.*
+    val foo = new Foo[Int]
+    assertSame(foo, foo.viaDefine)
+    assertSame(foo, (foo: Super1[Int]).viaSuper1)
+    assertSame(foo, (foo: Super2[Int]).viaSuper2)
+  }
+
+  // Bridges must not replace overloads with the same erased parameters
+  @Test def bridgesOfErasedOverloads(): Unit = {
+    import erasedOverloads.*
+    val cls = new Cls
+    assertEquals("Base", cls.map(_._1))
+    assertEquals("Pairs", cls.map(identity).name)
+
+    val lambda: Lambda = () => 1
+    assertEquals("Base", lambda.map(_._1))
+    assertEquals("Pairs", lambda.map(identity).name)
+
+    val seqMap = scala.collection.immutable.SeqMap("a" -> 1)
+    assertEquals(List("a"), seqMap.map(_._1).toList)
+    assertEquals(List("a"), seqMap.flatMap(x => List(x._1)).toList)
+    assertEquals(List("a"), seqMap.collect { case (k, _) => k }.toList)
+  }
+
 end Scala3IssuesTest
+
+private object erasedOverloads {
+  class Result(val name: String)
+  trait Once[A] {
+    def map[B](f: A => B): AnyRef
+  }
+  trait Base[A] extends Once[A] {
+    def map[B](f: A => B): AnyRef = "Base"
+  }
+  trait Pairs[K, V] extends Base[(K, V)] {
+    def map[K2, V2](f: ((K, V)) => (K2, V2)): Result = new Result("Pairs")
+  }
+  class Cls extends Pairs[String, Int]
+  trait Lambda extends Pairs[String, Int] { def get(): Int }
+}
+
+private object dottyIssue2337 {
+  trait Define[A] {
+    protected def coll: Define[A]
+    def viaDefine = coll
+  }
+  trait Iterable[A] extends Define[A] {
+    protected def coll: this.type = this
+  }
+  trait Seq[A] extends Iterable[A]
+
+  trait Super1[A] {
+    protected def coll: Iterable[A]
+    def viaSuper1 = coll
+  }
+  trait Super2[A] extends Super1[A] {
+    override protected def coll: Seq[A]
+    def viaSuper2 = coll
+  }
+  class Foo[T] extends Seq[T] with Super2[T]
+}
 
 private object issue2484 {
   final class CallByNeed[A] private (private var eval: () => A) {

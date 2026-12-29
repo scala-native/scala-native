@@ -3,16 +3,25 @@ package nir
 
 import scala.util.hashing.MurmurHash3
 
-/** Shape of a lambda created with [[Op.Lambda]]. The linker synthesizes one
- *  class per descriptor, see docs/contrib/nir.md.
+/** Describes a lambda created with [[Op.Lambda]]. The linker synthesizes one
+ *  class per [[shape]], see docs/contrib/nir.md.
+ *
+ *  @param reflectiveSig
+ *    method with the precise parameter types of the lambda, found only by
+ *    reflective calls. Not a part of the shape.
  */
 final case class LambdaDescriptor(
     traits: Seq[Global.Top],
     sam: Sig,
     captureTypes: Seq[Type],
-    bridges: Seq[Sig] = Nil
+    bridges: Seq[Sig] = Nil,
+    reflectiveSig: Option[Sig] = None
 ) {
   require(traits.nonEmpty, "lambda needs to implement at least 1 interface")
+
+  /** Descriptor shared by all lambdas using [[className]] */
+  lazy val shape: LambdaDescriptor =
+    if (reflectiveSig.isEmpty) this else copy(reflectiveSig = None)
 
   /** Parameter (excluding receiver) and result types of the SAM method */
   lazy val (samParamTypes: Seq[Type], samResultType: Type) =
@@ -23,17 +32,19 @@ final case class LambdaDescriptor(
     Type.Function(captureTypes ++ samParamTypes, samResultType)
 
   /** Name of the class synthesized by the linker for this shape */
-  lazy val className: Global.Top = {
-    val captureCodes = captureTypes.map(LambdaDescriptor.typeCode).mkString
-    val hash = MurmurHash3.orderedHash(
-      (traits.map(_.id) ++ (sam +: bridges).map(_.mangle)).iterator
-    )
-    Global.Top(
-      // Capture codes are upper-case, hash is lower-case hex
-      traits.head.id + LambdaDescriptor.ClassNameInfix + captureCodes +
-        java.lang.Integer.toHexString(hash)
-    )
-  }
+  lazy val className: Global.Top =
+    if (shape ne this) shape.className
+    else {
+      val captureCodes = captureTypes.map(LambdaDescriptor.typeCode).mkString
+      val hash = MurmurHash3.orderedHash(
+        (traits.map(_.id) ++ (sam +: bridges).map(_.mangle)).iterator
+      )
+      Global.Top(
+        // Capture codes are upper-case, hash is lower-case hex
+        traits.head.id + LambdaDescriptor.ClassNameInfix + captureCodes +
+          java.lang.Integer.toHexString(hash)
+      )
+    }
 
   /** Subclass of [[className]] calling implementations through a pointer */
   lazy val genericClassName: Global.Top = Global.Top(className.id + "$Fn")

@@ -400,7 +400,7 @@ private[scalanative] final class Check(notCallable: Check.NotCallable)(implicit
         if (!nir.LambdaDescriptor.isNormalizedCaptureType(ty))
           error(s"lambda capture type ${ty.show} is not normalized")
       }
-      desc.bridges.foreach { sig =>
+      (desc.bridges ++ desc.reflectiveSig).foreach { sig =>
         if (sig == desc.sam || !nir.LambdaDescriptor.canBridge(desc.sam, sig))
           error(s"lambda cannot bridge ${sig.show} to ${desc.sam.show}")
       }

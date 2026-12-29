@@ -413,7 +413,8 @@ final class BinaryDeserializer(buffer: ByteBuffer, nirSource: NIRSource) {
           traits = getGlobals().map(_.narrow[nir.Global.Top]),
           sam = getSig(),
           captureTypes = getTypes(),
-          bridges = getSeq(getSig())
+          bridges = getSeq(getSig()),
+          reflectiveSig = getOpt(getSig())
         )
         Op.Lambda(desc, getVal().asInstanceOf[Val.Global], getVals())
     }

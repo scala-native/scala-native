@@ -263,13 +263,6 @@ run/specialized-trait-package-contains-object-multi-file
 run/specialized-trait-package-contains-object.scala
 run/t8199.scala
 
-# Endless recursion of bridges, StackOverflowError
-run/i2337.scala
-run/i2337b.scala
-
-# ClassCastException, SeqMap.map of a named tuple
-run/namedtuples-buildcolumn.scala
-
 # Stack trace of an exception starts with its constructor
 run-macros/splice-position
 
