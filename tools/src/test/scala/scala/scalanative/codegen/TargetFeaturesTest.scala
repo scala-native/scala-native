@@ -277,6 +277,41 @@ class TargetFeaturesTest extends CodeGenSpec {
       })
   }
 
+  /** Some versions of LLVM need one more feature for them. */
+  @Test def registersOf512Bits(): Unit =
+    Seq(Nil, Seq("-march=x86-64-v3")).foreach { options =>
+      val ir = codegen(
+        entry = "Test",
+        sources = source(
+          """|import scala.scalanative.simd._
+             |import scala.scalanative.unsafe._
+             |object Test {
+             |  @noinline @targetFeatures(X86.avx512f)
+             |  def twice(ptr: Ptr[Int]): Unit = {
+             |    val v = Int32x16.load(ptr)
+             |    (v + v).store(ptr)
+             |  }
+             |  def main(args: Array[String]): Unit = twice(stackalloc[Int](16))
+             |}"""
+        ),
+        setupConfig = config(X86, options)
+      ) { case (_, _, outfiles) => emittedIr(outfiles) }
+      val features = featuresOf(ir, "5twice").getOrElse("")
+      val function =
+        s"""|define void @test(ptr %p) "target-cpu"="x86-64-v3" "target-features"="$features" {
+            |  %a = load <16 x i32>, ptr %p, align 4
+            |  %b = add <16 x i32> %a, %a
+            |  store <16 x i32> %b, ptr %p, align 4
+            |  ret void
+            |}
+            |""".stripMargin
+      val command = Seq(Discover.clang().toString, "-target", X86) ++
+        Seq("-Wno-override-module", "-x", "ir", "-S", "-o", "-", "-")
+      val input = new ByteArrayInputStream(function.getBytes)
+      val assembly = (Process(command) #< input).!!
+      assertTrue(s"$features\n$assembly", assembly.contains("zmm"))
+    }
+
   /** LLVM only warns about features that it does not know. */
   @Test def featuresAreKnownToLLVM(): Unit = {
     def unknownTo(triple: String, features: Iterable[String]): Set[String] = {

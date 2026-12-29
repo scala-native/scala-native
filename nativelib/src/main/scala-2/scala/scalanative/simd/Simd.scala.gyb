@@ -243,7 +243,7 @@ final class ${V} private[scalanative] (
   @alwaysinline def all: Boolean = Intrinsics.all(rawValue)
 
   /** A number with a bit set for each set lane, the lowest one for lane 0. */
-  @alwaysinline def toBitMask: Int = Intrinsics.toBitMask(rawValue)
+  @alwaysinline def toBitMask: ${bit_mask(n)} = Intrinsics.toBitMask(rawValue)
 
 % for (op, f) in [('&', 'and'), ('|', 'or'), ('^', 'xor')]:
   @alwaysinline def ${op}(that: ${V}): ${V} =

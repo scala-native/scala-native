@@ -20,7 +20,7 @@ opaque type Simd[N <: Simd.Lanes, T <: Simd.Lane] = Simd.Repr[N, T]
 object Simd extends SimdOps {
 
   /** Numbers of lanes. */
-  type Lanes = 2 | 4 | 8 | 16
+  type Lanes = 2 | 4 | 8 | 16 | 32 | 64
 
   /** Types of lanes. */
   type Lane = SignedLane | UnsignedLane
@@ -63,11 +63,15 @@ object Simd extends SimdOps {
     case 4  => 2
     case 8  => 4
     case 16 => 8
+    case 32 => 16
+    case 64 => 32
   }
   type Twice[N <: Lanes] <: Lanes = N match {
-    case 2 => 4
-    case 4 => 8
-    case 8 => 16
+    case 2  => 4
+    case 4  => 8
+    case 8  => 16
+    case 16 => 32
+    case 32 => 64
   }
 
   /** Supported vectors and their representation. The first case never applies,
@@ -97,6 +101,28 @@ object Simd extends SimdOps {
     case (2, Long)   => BoxedInt64x2
     case (2, ULong)  => BoxedUInt64x2
     case (2, Double) => BoxedFloat64x2
+    // 256 bits
+    case (32, Byte)   => BoxedInt8x32
+    case (32, UByte)  => BoxedUInt8x32
+    case (16, Short)  => BoxedInt16x16
+    case (16, UShort) => BoxedUInt16x16
+    case (8, Int)     => BoxedInt32x8
+    case (8, UInt)    => BoxedUInt32x8
+    case (8, Float)   => BoxedFloat32x8
+    case (4, Long)    => BoxedInt64x4
+    case (4, ULong)   => BoxedUInt64x4
+    case (4, Double)  => BoxedFloat64x4
+    // 512 bits
+    case (64, Byte)   => BoxedInt8x64
+    case (64, UByte)  => BoxedUInt8x64
+    case (32, Short)  => BoxedInt16x32
+    case (32, UShort) => BoxedUInt16x32
+    case (16, Int)    => BoxedInt32x16
+    case (16, UInt)   => BoxedUInt32x16
+    case (16, Float)  => BoxedFloat32x16
+    case (8, Long)    => BoxedInt64x8
+    case (8, ULong)   => BoxedUInt64x8
+    case (8, Double)  => BoxedFloat64x8
   }
 }
 
@@ -107,6 +133,13 @@ object Simd extends SimdOps {
 opaque type Mask[N <: Simd.Lanes, T <: Simd.Lane] = Mask.Repr[N, T]
 
 object Mask extends MaskOps {
+
+  /** Type of a number with a bit for each of `N` lanes. */
+  type Bits[N <: Simd.Lanes] <: Int | Long = N match {
+    case 64 => Long
+    case _  => Int
+  }
+
   private[scalanative] type Repr[N <: Simd.Lanes, T <: Simd.Lane] =
     (N, T) match {
       case (0, Byte) => AnyRef // see Simd.Repr
@@ -119,5 +152,15 @@ object Mask extends MaskOps {
       case (8, Short) => BoxedMask16x8
       case (4, Int)   => BoxedMask32x4
       case (2, Long)  => BoxedMask64x2
+      // 256 bits
+      case (32, Byte)  => BoxedMask8x32
+      case (16, Short) => BoxedMask16x16
+      case (8, Int)    => BoxedMask32x8
+      case (4, Long)   => BoxedMask64x4
+      // 512 bits
+      case (64, Byte)  => BoxedMask8x64
+      case (32, Short) => BoxedMask16x32
+      case (16, Int)   => BoxedMask32x16
+      case (8, Long)   => BoxedMask64x8
     }
 }

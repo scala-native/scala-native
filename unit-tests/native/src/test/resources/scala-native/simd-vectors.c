@@ -1,5 +1,14 @@
 #include <stdint.h>
 
+/* Larger vectors are passed by pointers */
+void scalanative_test_simd_reverse(int32_t *values, int32_t size) {
+    for (int32_t i = 0; i < size / 2; i++) {
+        int32_t value = values[i];
+        values[i] = values[size - 1 - i];
+        values[size - 1 - i] = value;
+    }
+}
+
 #if defined(__x86_64__) || defined(__aarch64__)
 typedef int32_t int32x4 __attribute__((vector_size(16)));
 typedef uint32_t uint32x4 __attribute__((vector_size(16)));

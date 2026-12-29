@@ -155,6 +155,51 @@ class SimdTest {
     assertBoxed(defns)
   }
 
+  @Test def wideVectors(): Unit = compileAndLoad(
+    source(
+      s"""|class Box(val vector: Float64x8)
+          |object Test {
+          |  def sum(a: Int32x8, b: Int32x8): Int32x8 = a + b
+          |  def join(a: Int32x8, b: Int32x8): Int32x16 = a.concat(b)
+          |  def narrow(v: Int16x16): Int8x16 = v.toInt8x16
+          |  def bits(v: Mask8x32): Int = v.toBitMask
+          |  def longBits(v: Mask8x64): Long = v.toBitMask
+          |  def constant: Int8x64 = Int8x64(${(0 until 64).mkString(", ")})
+          |  def reversed(v: Int8x32): Int8x32 =
+          |    v.shuffle(v, ${(0 until 32).reverse.mkString(", ")})
+          |  def equal(a: Int8x64, b: Int8x64): Boolean = a == b
+          |}""".stripMargin
+    )
+  ) { defns =>
+    def tpe(name: String): (Seq[Type], Type) = {
+      val Type.Function(args, ret) = findMethod(defns, name).ty: @unchecked
+      (args.tail, ret)
+    }
+    val Int32x8 = Type.Vector(Type.Int, 8)
+    val Int8x32 = Type.Vector(Type.Byte, 32)
+    val Int8x64 = Type.Vector(Type.Byte, 64)
+    assertEquals((Seq(Int32x8, Int32x8), Int32x8), tpe("sum"))
+    assertEquals(
+      (Seq(Int32x8, Int32x8), Type.Vector(Type.Int, 16)),
+      tpe("join")
+    )
+    assertEquals(
+      (Seq(Type.Vector(Type.Short, 16)), Type.Vector(Type.Byte, 16)),
+      tpe("narrow")
+    )
+    assertEquals((Seq(Int8x32), Type.Int), tpe("bits$Mask8x32"))
+    assertEquals((Seq(Int8x64), Type.Long), tpe("longBits$Mask8x64"))
+    assertEquals((Nil, Int8x64), tpe("constant"))
+    assertEquals(
+      Seq((0 until 32).reverse),
+      allOps(Seq(findMethod(defns, "reversed"))).collect {
+        case Op.VectorShuffle(_, _, mask) => mask
+      }
+    )
+    assertEquals((Seq(Int8x64, Int8x64), Type.Bool), tpe("equal"))
+    assertBoxed(defns)
+  }
+
   // Both have the same type in NIR, so names of methods have to differ
   @Test def signedAndUnsignedLanes(): Unit = compileAndLoad(
     source(

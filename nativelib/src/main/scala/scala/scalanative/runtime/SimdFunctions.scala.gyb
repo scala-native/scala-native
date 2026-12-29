@@ -18,6 +18,8 @@ import scala.scalanative.unsafe.{extern, name}
 %{ from gyb_simd import * }%
 %{
    def llvm_type(kind, bits, n): return 'v%d%s%d' % (n, 'f' if kind == 'Float' else 'i', bits)
+   # Parameters for a table of bytes, in as many vectors of 128 bits
+   def table_parts(parts): return ', '.join('table%d: RawUInt8x16' % i for i in range(parts))
 }%
 /** Operations on vectors that have no counterpart in NIR, or one that is slower
  *  on some targets. Unlike the ones of `SimdIntrinsics` they are ordinary methods, and published code calls them:
@@ -48,18 +50,22 @@ private[scalanative] object SimdFunctions {
   }
 
   @extern private object Neon {
-    @name("llvm.aarch64.neon.tbl1.v16i8")
-    def lookup(table: RawUInt8x16, indices: RawUInt8x16): RawUInt8x16 = extern
     @name("llvm.aarch64.neon.tbl1.v8i8")
-    def lookup8(table: RawUInt8x16, indices: RawUInt8x8): RawUInt8x8 = extern
+    def lookup(table: RawUInt8x16, indices: RawUInt8x8): RawUInt8x8 = extern
+% for parts in [1, 2, 4]:
+    @name("llvm.aarch64.neon.tbl${parts}.v16i8")
+    def lookup(${table_parts(parts)}, indices: RawUInt8x16): RawUInt8x16 = extern
+% end
 % for (V, kind, T, bits, n) in vectors:
 %   if kind == 'Float':
 %     suffix = llvm_type(kind, bits, n)
 %     for (op, f) in [('min', 'minimum'), ('max', 'maximum')]:
     @name("llvm.${f}.${suffix}")
     def ${op}${V}(a: Raw${V}, b: Raw${V}): Raw${V} = extern
+%       if bits * n <= 128:
     @name("llvm.aarch64.neon.f${op}v.f${bits}.${suffix}")
     def reduce${op.capitalize()}${V}(v: Raw${V}): ${T} = extern
+%       end
 %     end
 %   end
 % end
@@ -78,8 +84,12 @@ private[scalanative] object SimdFunctions {
 %     for op in ['reduceMin', 'reduceMax']:
 
   @alwaysinline def ${op}(v: ${R}): ${T} =
+%       if bits * n > 128:
+    ${op}(${op[len('reduce'):].lower()}(SimdIntrinsics.low(v), SimdIntrinsics.high(v)))
+%       else:
     if (LinktimeInfo.target.arch == "aarch64") Neon.${op}${V}(v)
     else SimdIntrinsics.${op}(v)
+%       end
 %     end
 
   @alwaysinline def sqrt(v: ${R}): ${R} = LLVM.sqrt${V}(v)
@@ -106,35 +116,70 @@ private[scalanative] object SimdFunctions {
 
   /** Lanes of `v` selected by `indices`, 0 for the ones that do not exist. */
   @alwaysinline def swizzle(v: ${R}, indices: ${Indices}): ${R} =
-    if (LinktimeInfo.target.arch == "aarch64")
-%     if n == 16:
-      ${result('Neon.lookup(%s, indices)' % bytes('v'))}
+%     if n > 16:
+    ${result('swizzleParts(%s, indices)' % bytes('v'))}
 %     else:
-      ${result('Neon.lookup8(SimdIntrinsics.concat(%s, SimdIntrinsics.zeroUInt8x8()), indices)' % bytes('v'))}
-%     end
+    if (LinktimeInfo.target.arch == "aarch64")
+%       if n == 16:
+      ${result('Neon.lookup(%s, indices)' % bytes('v'))}
+%       else:
+      ${result('Neon.lookup(SimdIntrinsics.concat(%s, SimdIntrinsics.zeroUInt8x8()), indices)' % bytes('v'))}
+%       end
     else ${result('lookup(%s, indices)' % bytes('v'))}
+%     end
 %   end
 % end
-% for n in [8, 16]:
 
-  @noinline private def lookup(
-      table: RawUInt8x${n},
-      indices: RawUInt8x${n}
-  ): RawUInt8x${n} = {
+  // Tables larger than 128 bits are passed in parts, and each part of the result
+  // is found on its own. Methods with target features can pass only parts.
+% for parts in [2, 4]:
+%{
+   n = 16 * parts
+   half = 'RawUInt8x%d' % (n // 2)
+   # Expressions of all parts of 128 bits of a vector
+   def split(value): return ['SimdIntrinsics.%s(%s)' % (f, v) for v in ([value] if parts == 2 else split_halves(value)) for f in ['low', 'high']]
+   def split_halves(value): return ['SimdIntrinsics.low(%s)' % value, 'SimdIntrinsics.high(%s)' % value]
+   def join(values): return values[0] if len(values) == 1 else 'SimdIntrinsics.concat(%s, %s)' % (join(values[:len(values) // 2]), join(values[len(values) // 2:]))
+   tables = ', '.join('table%d' % i for i in range(parts))
+}%
+
+  @alwaysinline
+  private def swizzleParts(v: RawUInt8x${n}, indices: RawUInt8x${n}): RawUInt8x${n} = {
+%   for (i, part) in enumerate(split('v')):
+    val table${i} = ${part}
+%   end
+%   for (i, part) in enumerate(split('indices')):
+    val part${i} = lookupPart(${tables}, ${part})
+%   end
+    ${join(['part%d' % i for i in range(parts)])}
+  }
+
+  @alwaysinline
+  private def lookupPart(${table_parts(parts)}, indices: RawUInt8x16): RawUInt8x16 =
+    if (LinktimeInfo.target.arch == "aarch64") Neon.lookup(${tables}, indices)
+    else lookup(${tables}, indices)
+% end
+% for (T, n, parts) in [('RawUInt8x8', 8, 1), ('RawUInt8x16', 16, 1), ('RawUInt8x16', 16, 2), ('RawUInt8x16', 16, 4)]:
+%   size = n * parts
+
+  @noinline
+  private def lookup(${', '.join('table%d: %s' % (i, T) for i in range(parts))}, indices: ${T}): ${T} = {
     // The last element is 0, for indices out of range
-    val values = Intrinsics.stackalloc[Byte](Intrinsics.castIntToRawSize(${n + 1}))
+    val values = Intrinsics.stackalloc[Byte](Intrinsics.castIntToRawSize(${size + 1}))
     val lanes = Intrinsics.stackalloc[Byte](Intrinsics.castIntToRawSize(${n}))
-    SimdIntrinsics.store(values, table)
+%   for i in range(parts):
+    SimdIntrinsics.store(Intrinsics.elemRawPtr(values, ${i * n}), table${i})
+%   end
     SimdIntrinsics.store(lanes, indices)
     var i = 0
     while (i < ${n}) {
       val lane = Intrinsics.elemRawPtr(lanes, i)
       val index = Intrinsics.loadByte(lane) & 0xff
-      val existing = if (index < ${n}) index else ${n}
+      val existing = if (index < ${size}) index else ${size}
       Intrinsics.storeByte(lane, Intrinsics.loadByte(Intrinsics.elemRawPtr(values, existing)))
       i += 1
     }
-    SimdIntrinsics.loadUInt8x${n}(lanes)
+    SimdIntrinsics.load${T[3:]}(lanes)
   }
 % end
 }

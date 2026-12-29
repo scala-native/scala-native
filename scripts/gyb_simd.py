@@ -4,7 +4,7 @@ The same shapes are listed in `SimdOps.Types` of the compiler plugin and in
 `simd.Simd.Repr` and `simd.Mask.Repr` of Scala 3.
 """
 
-WIDTHS = [64, 128]
+WIDTHS = [64, 128, 256, 512]
 
 # Kind of a lane, type of its bits, number of bits
 _LANES = [('Int', 'Byte', 8), ('Int', 'Short', 16),
@@ -31,6 +31,11 @@ mask_names = [mask[0] for mask in masks]
 
 # Supported numbers of lanes
 counts = sorted(set(vector[4] for vector in vectors))
+
+
+def bit_mask(n):
+    """Type of a number with a bit for each of lanes."""
+    return 'Long' if n > 32 else 'Int'
 
 
 def named(kind, bits, n):
