@@ -13,8 +13,7 @@ import java.util.function._
 import scala.annotation.tailrec
 
 import scala.scalanative.annotation.safePublish
-import scala.scalanative.libc.stdatomic.AtomicInt
-import scala.scalanative.runtime.{Intrinsics, fromRawPtr}
+import scala.scalanative.concurrent.atomic._
 
 @SerialVersionUID(5595510919245408276L)
 object PriorityBlockingQueue {
@@ -167,10 +166,6 @@ class PriorityBlockingQueue[E <: AnyRef] private (
 
   @volatile private var allocationSpinLock = 0
 
-  private def atomicAllocationSpinLock = new AtomicInt(
-    fromRawPtr(Intrinsics.classFieldRawPtr(this, "allocationSpinLock"))
-  )
-
   def this(initialCapacity: Int, comparator: Comparator[_ >: E]) = {
     this(
       queue = {
@@ -229,8 +224,8 @@ class PriorityBlockingQueue[E <: AnyRef] private (
     lock.unlock() // must release and then re-acquire main lock
 
     var newArray: Array[E] = null
-    if (allocationSpinLock == 0 && atomicAllocationSpinLock
-          .compareExchangeStrong(0, 1)) {
+    if (allocationSpinLock == 0 && allocationSpinLock.atomic
+          .compareAndSet(0, 1)) {
       try {
         val growth =
           if (oldCap < 64) oldCap + 2 // grow faster if small}

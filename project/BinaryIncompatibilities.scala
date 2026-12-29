@@ -60,6 +60,8 @@ object BinaryIncompatibilities {
     exclude[MissingClassProblem]("scala.scalanative.runtime.StringConstants"),
     exclude[MissingClassProblem]("scala.scalanative.runtime.StringConstants$"),
     exclude[MissingClassProblem]("scala.scalanative.runtime.rtti*"),
+    // Private runtime atomics, now atomic intrinsics
+    exclude[MissingClassProblem]("scala.scalanative.runtime.ffi$stdatomic*"),
     // Experimental API
     exclude[Problem]("scala.scalanative.memory.SafeZone*"),
     exclude[Problem]("scala.scalanative.runtime.SafeZoneAllocator*"),

@@ -1,8 +1,6 @@
 package java.lang.impl
 
-import scala.scalanative.libc.stdatomic.atomic_thread_fence
-import scala.scalanative.libc.stdatomic.memory_order.memory_order_seq_cst
-import scala.scalanative.meta.LinktimeInfo.isMultithreadingEnabled
+import java.lang.invoke.VarHandle
 
 /** A blocking operation that Thread.interrupt() can wake, such as a channel
  *  call. Calls do not nest.
@@ -19,7 +17,7 @@ private[java] trait Interruptible {
     val thread = Thread.currentThread()
     thread.interruptible = this
     // Pairs with the fence in Thread.notifyInterruptible.
-    if (isMultithreadingEnabled) atomic_thread_fence(memory_order_seq_cst)
+    VarHandle.fullFence()
     if (thread.isInterrupted())
       try interruptBy(thread)
       catch {
