@@ -330,6 +330,16 @@ object Settings {
     }
   )
 
+  /** Leaves out javalib packages that are not a part of the JDK API */
+  lazy val javalibDocsSkipInternals: Seq[Setting[_]] = Def.settings(
+    Compile / doc / scalacOptions ++= {
+      if (scalaVersion.value.startsWith("3."))
+        // -skip-by-id does not skip nested packages
+        Seq("-skip-by-regex:(niocharset|scala\\.scalanative)(\\..*)?")
+      else Seq("-skip-packages", "niocharset:scala.scalanative")
+    }
+  )
+
   // MiMa
   lazy val mimaSettings = Seq(
     mimaFailOnNoPrevious := false,

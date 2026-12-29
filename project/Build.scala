@@ -584,8 +584,8 @@ object Build {
       commonJavalibSettings
     )
     .mapBinaryVersions {
-      case "3" => _.settings(javalibScala3DocsSettings)
-      case _   => _.settings(docsSettings)
+      case "3" => _.settings(javalibScala3DocsSettings, javalibDocsSkipInternals)
+      case _   => _.settings(docsSettings, javalibDocsSkipInternals)
     }
     .dependsOn(posixlib, windowslib, clib)
     .withNativeCompilerPlugin
