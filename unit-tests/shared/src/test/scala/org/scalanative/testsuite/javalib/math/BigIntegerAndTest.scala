@@ -391,4 +391,24 @@ class BigIntegerAndTest {
     }
     assertEquals(0, result.signum())
   }
+
+  // The low digits of the result are zeros, so the carry of the two's complement
+  // goes on past the end of the shorter number.
+  @Test def testNegNegLowDigitsZero(): Unit = {
+    def check(a: String, b: String, expected: String): Unit = {
+      val x = new BigInteger(a)
+      val y = new BigInteger(b)
+      val res = new BigInteger(expected)
+      assertEquals(s"$a & $b", res, x.and(y))
+      assertEquals(s"$b & $a", res, y.and(x))
+    }
+    check(
+      "-51123928522755354948972567536",
+      "-660678551",
+      "-51123928522755354949547196416"
+    )
+    check("-18446744073709551615", "-2", "-18446744073709551616")
+    check("-36893488147419103231", "-2", "-36893488147419103232")
+    check("-4294967295", "-2", "-4294967296")
+  }
 }

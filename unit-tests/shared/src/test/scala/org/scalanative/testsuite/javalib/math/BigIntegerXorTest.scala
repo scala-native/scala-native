@@ -240,4 +240,30 @@ class BigIntegerXorTest {
     val result = aNumber.xor(bNumber)
     assertEquals(result.toString, res)
   }
+
+  // The low digits of the result are zeros, so the carry of the two's complement
+  // goes on past the end of the shorter number.
+  @Test def testPosNegLowDigitsZero(): Unit = {
+    checkPosNeg("4294967294", "-2", "-4294967296")
+    checkPosNeg("18446744073709551614", "-2", "-18446744073709551616")
+    checkPosNeg("36893488147419103230", "-2", "-36893488147419103232")
+    checkPosNeg("1", "-18446744073709551615", "-18446744073709551616")
+  }
+
+  @Test def testPosEndsBeforeFirstNonzeroDigitOfNeg(): Unit = {
+    checkPosNeg("2147483648", "-18446744073709551616", "-18446744071562067968")
+    checkPosNeg(
+      "2",
+      "-340282366802096219673531356967742734336",
+      "-340282366802096219673531356967742734334"
+    )
+  }
+
+  private def checkPosNeg(pos: String, neg: String, expected: String): Unit = {
+    val x = new BigInteger(pos)
+    val y = new BigInteger(neg)
+    val res = new BigInteger(expected)
+    assertEquals(s"$pos ^ $neg", res, x.xor(y))
+    assertEquals(s"$neg ^ $pos", res, y.xor(x))
+  }
 }
