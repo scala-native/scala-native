@@ -306,6 +306,13 @@ class DoubleTest {
     )
   }
 
+  @Test def parseDoubleNull(): Unit = {
+    val s: String = null
+    assertThrows(classOf[NullPointerException], Double.parseDouble(s))
+    assertThrows(classOf[NullPointerException], Double.valueOf(s))
+    assertThrows(classOf[NullPointerException], new Double(s))
+  }
+
   @Test def parseDoubleRejectsNonJavaSyntax(): Unit = {
     for (s <- DoubleTest.rejectedFloatingLiterals) {
       assertThrows(
