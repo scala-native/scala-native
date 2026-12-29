@@ -54,6 +54,22 @@ class `SelectorMultiSelectSample_+` {
   @Test def op$u002B(): Unit = ()
 }
 
+object SelectorMultiSelectIgnoredSample {
+  @BeforeClass def beforeClass(): Unit = {
+    SelectorMultiSelectSample.lifecycle += "beforeClass"
+  }
+
+  @AfterClass def afterClass(): Unit = {
+    SelectorMultiSelectSample.lifecycle += "afterClass"
+  }
+}
+
+@Ignore class SelectorMultiSelectIgnoredSample {
+  @Test def alpha(): Unit = {
+    SelectorMultiSelectSample.lifecycle += "alpha"
+  }
+}
+
 class SelectorMultiSelectAssertions {
   private val sampleFqcn = classOf[SelectorMultiSelectSample].getName
 
@@ -222,6 +238,58 @@ class SelectorMultiSelectAssertions {
     assertTrue(
       byGlob.logs.exists(_.contains("0 failed, 0 ignored, 0 total"))
     )
+  }
+
+  @Test def globMatchesIgnoredClassByItsNameOnly(): Unit = {
+    val className = classOf[SelectorMultiSelectIgnoredSample].getName
+
+    for (glob <- List("*doesNotExist", "*alpha")) {
+      val res =
+        runSample(List("-v", "-n", glob), Array(new SuiteSelector()), className)
+      assertEquals(glob, Nil, res.events)
+      assertEquals(glob, Nil, res.lifecycle)
+      assertTrue(
+        glob,
+        res.logs.exists(_.contains("0 failed, 0 ignored, 0 total"))
+      )
+    }
+
+    // Other than a glob, --tests= does not hide an ignored class
+    for (arg <- List("*IgnoredSample", "--tests=doesNotExist")) {
+      val res =
+        runSample(List("-v", "-n", arg), Array(new SuiteSelector()), className)
+      assertEquals(arg, List((Status.Ignored, className)), res.events)
+      assertTrue(
+        arg,
+        res.logs.exists(_.contains("0 failed, 1 ignored, 0 total"))
+      )
+    }
+  }
+
+  @Test def testSelectorSupportsRegex(): Unit = {
+    def succeeded(names: String*): Set[String] =
+      runSample(
+        List("-v", "-n"),
+        names.map(new TestSelector(_): Selector).toArray
+      ).events.collect { case (Status.Success, n) => n }.toSet
+
+    assertEquals(Set(s"$sampleFqcn.alpha"), succeeded("al.*"))
+    assertEquals(
+      Set(s"$sampleFqcn.alpha", s"$sampleFqcn.beta", s"$sampleFqcn.delta"),
+      succeeded("alpha|beta", "del.a")
+    )
+    // The whole name has to match
+    assertEquals(Set.empty[String], succeeded("lph"))
+
+    // JUnit on JVM has no literal match, and fails for an invalid regex
+    if (!JUnitTestPlatformImpl.isJVM) {
+      assertEquals(Set(s"$sampleFqcn.op$$plus$$times"), succeeded("op+*"))
+      assertEquals(
+        Set(s"$sampleFqcn.op$$plus$$times"),
+        succeeded("op$plus$times")
+      )
+      assertEquals(Set(s"$sampleFqcn.alpha"), succeeded("[", "al.*"))
+    }
   }
 
   @Test def cliTestsOptionWithoutAnyNameSelectsNoTest(): Unit = {

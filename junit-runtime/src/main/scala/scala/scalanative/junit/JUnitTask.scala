@@ -46,17 +46,22 @@ private[junit] final class JUnitTask(
           allTests.filter(t => runSettings.matchesGlob(fqcn, t.name))
         if (!runSettings.hasMethodFilter(fqcn, selectors)) globMatched
         else {
-          val (matched, rejected) = globMatched.partition { t =>
-            runSettings.matchesMethodFilter(fqcn, t.name, selectors)
-          }
+          val matchesFilter = runSettings.methodFilter(fqcn, selectors)
+          val (matched, rejected) =
+            globMatched.partition(t => matchesFilter(t.name))
           rejected.foreach(t => reporter.reportIgnored(Some(t.name)))
           matched
         }
       }
 
+    // Like on JVM, an ignored class has no methods that a glob could match
+    val nothingSelected =
+      if (classMetadata.ignored) !runSettings.matchesGlob(fqcn)
+      else selectedTests.isEmpty && allTests.nonEmpty
+
     reporter.reportRunStarted()
 
-    if (!classMetadata.ignored && selectedTests.isEmpty && allTests.nonEmpty) {
+    if (nothingSelected) {
       reporter.reportRunFinished(
         failed = 0,
         ignored = 0,
