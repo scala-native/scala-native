@@ -107,7 +107,9 @@ struct scalanative_tm *scalanative_gmtime_s(const time_t *clock,
     return result;
 }
 
-struct scalanative_tm *scalanative_gmtime(const time_t *clock) {
+// Not inlined: a Scala caller could keep the buffer of another thread (#5149)
+__attribute__((noinline)) struct scalanative_tm *
+scalanative_gmtime(const time_t *clock) {
     return scalanative_gmtime_s(clock, &scalanative_shared_tm_buf);
 }
 
@@ -120,7 +122,8 @@ struct scalanative_tm *scalanative_localtime_s(const time_t *clock,
     return result;
 }
 
-struct scalanative_tm *scalanative_localtime(const time_t *clock) {
+__attribute__((noinline)) struct scalanative_tm *
+scalanative_localtime(const time_t *clock) {
     // NULL for a time the CRT cannot convert, like localtime()
     return scalanative_localtime_s(clock, &scalanative_shared_tm_buf);
 }

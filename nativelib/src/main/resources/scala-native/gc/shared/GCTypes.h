@@ -2,14 +2,16 @@
 #define GC_TYPES_H
 
 #include <stdint.h>
+#include "threadLocals.h"
 
 #define NO_OPTIMIZE __attribute__((optnone))
 #define NOINLINE __attribute__((noinline))
 #define INLINE __attribute__((always_inline))
 
 // LTO decides whether to inline the allocation of small objects into Scala
-// code, unless the build optimizes for size
-#ifdef __OPTIMIZE_SIZE__
+// code, unless the build optimizes for size. Entry points stay out of Scala
+// code when thread-locals are behind accessors, so they can read them directly
+#if defined(SN_THREAD_LOCALS_OUT_OF_LINE) || defined(__OPTIMIZE_SIZE__)
 #define GC_ALLOC_INLINE NOINLINE
 #else
 #define GC_ALLOC_INLINE

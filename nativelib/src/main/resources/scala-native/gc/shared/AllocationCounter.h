@@ -18,17 +18,18 @@ typedef struct AllocationCounter {
     bool registered;
 } AllocationCounter;
 
-extern SN_ThreadLocal AllocationCounter AllocationCounter_current;
+SN_THREAD_LOCAL_DECLARE(AllocationCounter, AllocationCounter_current);
+#define AllocationCounter_current SN_THREAD_LOCAL(AllocationCounter_current)
 
 // Only the owning thread writes its counter
 static inline void AllocationCounter_add(size_t bytes) {
     if (!GC_METRICS_ENABLED)
         return;
-    atomic_store_explicit(&AllocationCounter_current.bytes,
-                          atomic_load_explicit(&AllocationCounter_current.bytes,
-                                               memory_order_relaxed) +
-                              bytes,
-                          memory_order_relaxed);
+    AllocationCounter *counter = &AllocationCounter_current;
+    atomic_store_explicit(
+        &counter->bytes,
+        atomic_load_explicit(&counter->bytes, memory_order_relaxed) + bytes,
+        memory_order_relaxed);
 }
 
 void AllocationCounter_init(void);

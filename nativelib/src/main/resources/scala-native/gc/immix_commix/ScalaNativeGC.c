@@ -29,7 +29,7 @@
 #endif
 #include "nativeThreadTLS.h"
 
-void *scalanative_GC_alloc(Rtti *info, size_t size) {
+static INLINE void *allocObject(Rtti *info, size_t size) {
     size = MathUtils_RoundToNextMultiple(size, ALLOCATION_ALIGNMENT);
 
     assert(size % ALLOCATION_ALIGNMENT == 0);
@@ -42,6 +42,10 @@ void *scalanative_GC_alloc(Rtti *info, size_t size) {
     }
     Object_SetRtti((Object *)alloc, info);
     return (void *)alloc;
+}
+
+GC_ALLOC_INLINE void *scalanative_GC_alloc(Rtti *info, size_t size) {
+    return allocObject(info, size);
 }
 
 void *scalanative_GC_alloc_large(Rtti *info, size_t size) {
@@ -63,7 +67,7 @@ NOINLINE void *scalanative_GC_alloc_array(Rtti *info, size_t length,
         __builtin_add_overflow(size, (size_t)info->size, &size) ||
         size > MAX_ALLOCATION_SIZE)
         size = MAX_ALLOCATION_SIZE;
-    ArrayHeader *alloc = (ArrayHeader *)scalanative_GC_alloc(info, size);
+    ArrayHeader *alloc = (ArrayHeader *)allocObject(info, size);
     alloc->length = length;
     alloc->stride = stride;
     return (void *)alloc;

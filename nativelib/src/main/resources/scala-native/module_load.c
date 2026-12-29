@@ -38,8 +38,10 @@ typedef struct InitializationContext {
     ModuleRef instance;
     struct InitializationContext *previous;
 } InitializationContext;
-static SN_ThreadLocal InitializationContext *currentInitializationContext =
-    NULL;
+SN_THREAD_LOCAL_DEFINE(SN_ThreadLocal, static, InitializationContext *,
+                       currentInitializationContext, NULL);
+#define currentInitializationContext                                           \
+    SN_THREAD_LOCAL(currentInitializationContext)
 
 // Module instances are aligned pointers. Tag the otherwise stack-local
 // context so readers never need to dereference it to distinguish it from an
@@ -108,7 +110,9 @@ scalanative_swapModuleInitializationContext(void *initializationContext) {
 }
 
 // Set while the thread runs the managed wait, which can itself load modules.
-static SN_ThreadLocal bool awaitingInitialization = false;
+SN_THREAD_LOCAL_DEFINE(SN_ThreadLocal, static, bool, awaitingInitialization,
+                       false);
+#define awaitingInitialization SN_THREAD_LOCAL(awaitingInitialization)
 
 bool scalanative_setAwaitingModuleInitialization(bool value) {
     bool previous = awaitingInitialization;

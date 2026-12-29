@@ -2,6 +2,7 @@
 #define COMMIX_THREAD_UTIL_H
 
 #include "shared/GCTypes.h"
+#include "threadLocals.h"
 #include <stdbool.h>
 
 #ifdef _WIN32
@@ -14,22 +15,6 @@
 #include <unistd.h>
 #include <fcntl.h>
 #endif
-
-#ifndef SCALANATIVE_MULTITHREADING_ENABLED
-#define SN_ThreadLocal
-#else
-#if __STDC_VERSION__ >= 201112L
-// TODO Use tls_model hints when building application, but not when creating
-// library #define TLS_MODEL_ATTR __attribute__((tls_model("local-exec")))
-#define SN_ThreadLocal _Thread_local
-#elif defined(_MSC_VER)
-#define SN_ThreadLocal __declspec(thread)
-#elif defined(__GNUC__) || defined(__clang__)
-#define SN_ThreadLocal __thread
-#else
-#error Unable to create thread local storage
-#endif
-#endif // SCALANATIVE_MULTITHREADING_ENABLED
 
 typedef void *(*routine_fn)(void *);
 #ifdef _WIN32

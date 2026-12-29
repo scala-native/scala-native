@@ -12,6 +12,7 @@
 #include "externalThreadGC.h"
 #define SCALANATIVE_EXCEPTIONS_EXPORT
 #include "exceptions.h"
+#include "threadLocals.h"
 #include "gc/shared/GCHooks.h"
 #include <stddef.h>
 #include <stdatomic.h>
@@ -80,7 +81,9 @@ GetExceptionWrapper(_Unwind_Exception *unwindException) {
                                 offsetof(ExceptionWrapper, unwindException));
 }
 
-static _Thread_local ExceptionWrapper fallbackExceptionWrapper;
+SN_THREAD_LOCAL_DEFINE(_Thread_local, static, ExceptionWrapper,
+                       fallbackExceptionWrapper, {0});
+#define fallbackExceptionWrapper SN_THREAD_LOCAL(fallbackExceptionWrapper)
 
 /* Wrappers for a Throwable thrown while its embedded one is in flight, as a
  * shared singleton thrown by several threads at once. They live in blocks that
@@ -104,7 +107,9 @@ static WrapperBlock *lastWrapperBlock = NULL;
 static atomic_uint nextPooledWrapper = 0;
 // The slot of the first block this thread starts from, POOLED_WRAPPERS if not
 // chosen yet
-static _Thread_local unsigned pooledWrapperHint = POOLED_WRAPPERS;
+SN_THREAD_LOCAL_DEFINE(_Thread_local, static, unsigned, pooledWrapperHint,
+                       POOLED_WRAPPERS);
+#define pooledWrapperHint SN_THREAD_LOCAL(pooledWrapperHint)
 
 /* Takes a wrapper whose inFlight flag is clear. Reads the flag first: an
  * exchange on a wrapper in flight would only make the threads throwing it take
@@ -203,7 +208,9 @@ typedef struct HostException {
     struct HostException *next;
 } HostException;
 
-static _Thread_local HostException *hostExceptions = NULL;
+SN_THREAD_LOCAL_DEFINE(_Thread_local, static, HostException *, hostExceptions,
+                       NULL);
+#define hostExceptions SN_THREAD_LOCAL(hostExceptions)
 
 static void unlinkHostException(HostException *exception) {
     for (HostException **link = &hostExceptions; *link != NULL;
