@@ -671,10 +671,10 @@ abstract class EventQueueSuite {
 
       // Waits again as soon as the poller takes the first wait, which may be
       // before that one is called back.
-      def awaitOnceTaken(): Unit = {
+      def awaitOnceTaken(stop: AtomicBoolean = new AtomicBoolean()): Unit = {
         val deadline = System.nanoTime() + millis(Bound)
         var accepted = false
-        while (!accepted)
+        while (!accepted && !stop.get())
           try {
             await()
             accepted = true
@@ -700,10 +700,19 @@ abstract class EventQueueSuite {
       // Two threads wait again at once, rejecting each other's attempts.
       for (round <- 1 to 200) {
         await()
-        val other = worker(awaitOnceTaken())
-        SetEvent(ev)
-        awaitOnceTaken()
-        other.get(Bound, TimeUnit.MILLISECONDS)
+        val stop = new AtomicBoolean()
+        val other = worker(awaitOnceTaken(stop))
+        try {
+          SetEvent(ev)
+          awaitOnceTaken()
+          other.get(Bound, TimeUnit.MILLISECONDS)
+        } finally {
+          // It must not wait on the event once that is released and closed.
+          stop.set(true)
+          other
+            .handle[Unit]((_, _) => ())
+            .get(Bound, TimeUnit.MILLISECONDS)
+        }
         WaitableHandle.release(h)
         assertNotWaitable()
         ResetEvent(ev)
