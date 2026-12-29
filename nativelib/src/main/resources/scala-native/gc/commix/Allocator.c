@@ -471,6 +471,7 @@ static bool Allocator_collectionFreedSpace(Allocator *allocator, Heap *heap,
 NOINLINE word_t *Allocator_allocSlow(Allocator *allocator, Heap *heap,
                                      uint32_t size) {
     bool clearSoft = false;
+    int lostCollections = 0;
     do {
         word_t *object = Allocator_tryAlloc(allocator, size);
 
@@ -525,10 +526,17 @@ NOINLINE word_t *Allocator_allocSlow(Allocator *allocator, Heap *heap,
         if (heap->gcCollectionStart_ns != collection)
             continue;
 
+        // Other mutators took all that was freed before this thread got to run.
+        // Collect again: a larger heap would not prevent that, unless it is so
+        // small that they need more blocks than it has.
+        bool freedSpace = Allocator_collectionFreedSpace(allocator, heap, size);
+        if (freedSpace && heap->heapSize >= EARLY_GROWTH_THRESHOLD &&
+            lostCollections++ < MAX_LOST_COLLECTIONS)
+            continue;
+
         // A small object can always fit in a single free block
         // because it is no larger than 8K while the block is 32K.
-        if (!Heap_TryGrow(heap, 1) &&
-            !Allocator_collectionFreedSpace(allocator, heap, size)) {
+        if (!Heap_TryGrow(heap, 1) && !freedSpace) {
             if (size > LINE_SIZE &&
                 Allocator_claimRejectedMedium(allocator, size)) {
                 object = Allocator_allocClaimed(allocator, size);

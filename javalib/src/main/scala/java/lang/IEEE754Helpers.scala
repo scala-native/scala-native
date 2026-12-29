@@ -84,10 +84,7 @@ private[java] object IEEE754Helpers {
   }
 
   def parseIEEE754[T](s: String, f: (CString, Ptr[CString]) => T): T = {
-    if (s == null)
-      throw new NumberFormatException(exceptionMsg(s))
-
-    val len = s.length
+    val len = s.length // NullPointerException for null, unlike parseInt
     val cStr: CString = stackalloc[scala.Byte](len + 1)
     var i = 0
     while (i < len) {

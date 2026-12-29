@@ -267,9 +267,6 @@ run/t8199.scala
 run/i2337.scala
 run/i2337b.scala
 
-# Linking fails with unknown scala.Function0.apply
-run/i10068d.scala
-
 # Compiler plugin crash, structural call with an Array argument
 pos/i25947.scala
 run/i11043.scala
@@ -281,15 +278,6 @@ run/i19394.scala
 # ClassCastException, SeqMap.map of a named tuple
 run/namedtuples-buildcolumn.scala
 
-# Exceptions of reflective calls are not wrapped in InvocationTargetException
-run/enum-values.scala
-
-# scala.util.Properties.versionNumberString is not a Scala 3 version
-run/properties-version-string.scala
-
-# Class.getInterfaces contains inherited interfaces
-run/redundantParents.scala
-
 # Stack trace of an exception starts with its constructor
 run-macros/splice-position
 
@@ -297,11 +285,5 @@ run-macros/splice-position
 neg/27078
 pos/i17135.scala
 
-# Missing outer accessor, crash of the compiler plugin
-pos/i24936
-
 # Class defined twice, reported by -Ycheck only with the compiler plugin
 pos/i20296.scala
-
-# Unsupported coercion from Unit to Bool, crash of the compiler plugin
-pos/i22527.scala

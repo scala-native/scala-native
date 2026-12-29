@@ -265,6 +265,15 @@ package object runtime {
   private[scalanative] def throwNoSuchMethod(sig: String): Nothing =
     throw new NoSuchMethodException(sig)
 
+  /** Called by the generated code when a method called through
+   *  scala.reflect.Selectable throws.
+   */
+  @noinline
+  private[scalanative] def throwInvocationTarget(
+      target: jl.Throwable
+  ): Nothing =
+    throw new jl.reflect.InvocationTargetException(target)
+
   @noinline
   @exported("scalanative_throwStackOverflowError")
   private[runtime] def throwPendingStackOverflowError(): Unit = {
