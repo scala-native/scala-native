@@ -33,6 +33,8 @@ public class JavalibScaladoc {
     try (Stream<Path> files = Files.walk(classes)) {
       files.map(Path::toString).filter(p -> p.endsWith(".tasty")).sorted().forEach(scaladocArgs::add);
     }
+    // sbt logs stderr as errors, including Scaladoc warnings and notices
+    System.setErr(System.out);
     dotty.tools.scaladoc.Main.main(scaladocArgs.toArray(new String[0]));
   }
 
