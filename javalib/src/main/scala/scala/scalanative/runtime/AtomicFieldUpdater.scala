@@ -5,8 +5,8 @@ import java.util.concurrent.atomic.{
 }
 
 import scala.scalanative.annotation.alwaysinline
-import scala.scalanative.libc.stdatomic.memory_order.memory_order_release
-import scala.scalanative.libc.stdatomic.{AtomicInt, AtomicLongLong, AtomicRef}
+import scala.scalanative.concurrent.atomic.MemoryOrder
+import scala.scalanative.concurrent.{AtomicInt, AtomicLong, AtomicRef}
 import scala.scalanative.runtime.NativeVarHandle.FieldBinding
 import scala.scalanative.unsafe.Ptr
 
@@ -45,15 +45,15 @@ object AtomicFieldUpdater {
       extends AtomicIntegerFieldUpdater[T] {
     @alwaysinline private def atomic(obj: T) = {
       if (obj == null) throw new ClassCastException()
-      new AtomicInt(fromRawPtr[Int](binding.pointer(obj)))
+      new AtomicInt(binding.pointer(obj))
     }
     def compareAndSet(obj: T, expect: Int, update: Int): Boolean =
-      atomic(obj).compareExchangeStrong(expect, update)
+      atomic(obj).compareAndSet(expect, update)
     def weakCompareAndSet(obj: T, expect: Int, update: Int): Boolean =
-      atomic(obj).compareExchangeWeak(expect, update)
+      atomic(obj).weakCompareAndSet(expect, update)
     def set(obj: T, value: Int): Unit = atomic(obj).store(value)
     def lazySet(obj: T, value: Int): Unit =
-      atomic(obj).store(value, memory_order_release)
+      atomic(obj).store(value, MemoryOrder.Release)
     def get(obj: T): Int = atomic(obj).load()
     override def getAndSet(obj: T, newValue: Int): Int =
       atomic(obj).exchange(newValue)
@@ -75,15 +75,15 @@ object AtomicFieldUpdater {
       extends AtomicLongFieldUpdater[T] {
     @alwaysinline private def atomic(obj: T) = {
       if (obj == null) throw new ClassCastException()
-      new AtomicLongLong(fromRawPtr[Long](binding.pointer(obj)))
+      new AtomicLong(binding.pointer(obj))
     }
     def compareAndSet(obj: T, expect: Long, update: Long): Boolean =
-      atomic(obj).compareExchangeStrong(expect, update)
+      atomic(obj).compareAndSet(expect, update)
     def weakCompareAndSet(obj: T, expect: Long, update: Long): Boolean =
-      atomic(obj).compareExchangeWeak(expect, update)
+      atomic(obj).weakCompareAndSet(expect, update)
     def set(obj: T, value: Long): Unit = atomic(obj).store(value)
     def lazySet(obj: T, value: Long): Unit =
-      atomic(obj).store(value, memory_order_release)
+      atomic(obj).store(value, MemoryOrder.Release)
     def get(obj: T): Long = atomic(obj).load()
     override def getAndSet(obj: T, newValue: Long): Long =
       atomic(obj).exchange(newValue)
@@ -105,15 +105,15 @@ object AtomicFieldUpdater {
       extends AtomicReferenceFieldUpdater[T, V] {
     @alwaysinline private def atomic(obj: T) = {
       if (obj == null) throw new ClassCastException()
-      new AtomicRef[V](fromRawPtr[V](binding.pointer(obj)))
+      new AtomicRef[V](binding.pointer(obj))
     }
     def compareAndSet(obj: T, expect: V, update: V): Boolean =
-      atomic(obj).compareExchangeStrong(expect, update)
+      atomic(obj).compareAndSet(expect, update)
     def weakCompareAndSet(obj: T, expect: V, update: V): Boolean =
-      atomic(obj).compareExchangeWeak(expect, update)
+      atomic(obj).weakCompareAndSet(expect, update)
     def set(obj: T, value: V): Unit = atomic(obj).store(value)
     def lazySet(obj: T, value: V): Unit =
-      atomic(obj).store(value, memory_order_release)
+      atomic(obj).store(value, MemoryOrder.Release)
     def get(obj: T): V = atomic(obj).load()
     override def getAndSet(obj: T, newValue: V): V =
       atomic(obj).exchange(newValue)

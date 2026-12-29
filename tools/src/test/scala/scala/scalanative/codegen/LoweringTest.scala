@@ -734,28 +734,25 @@ class LoweringTest extends CodeGenSpec {
           }
         )
       }
-      val externCalls = updaterImpls.flatMap(_.insts.collect {
-        case nir.Inst.Let(
-              _,
-              nir.Op.Call(_, nir.Val.Global(nir.Global.Member(_, sig), _), _),
-              _
-            ) if sig.isExtern =>
-          sig.unmangled match {
-            case nir.Sig.Extern(id) => id
-            case _                  => ""
-          }
+      val atomicUpdates = updaterImpls.flatMap(_.insts.collect {
+        case nir.Inst.Let(_, op: nir.Op.AtomicUpdate, _) => op.update
       })
+      Seq(
+        nir.AtomicUpdate.Exchange,
+        nir.AtomicUpdate.Add,
+        nir.AtomicUpdate.Sub
+      ).foreach { update =>
+        assertTrue(
+          s"expected a direct atomic $update in updaterImpls, got: $atomicUpdates",
+          atomicUpdates.contains(update)
+        )
+      }
       assertTrue(
-        s"expected direct atomic_exchange calls in updaterImpls, got: $externCalls",
-        externCalls.exists(_.startsWith("scalanative_atomic_exchange_"))
-      )
-      assertTrue(
-        s"expected direct atomic_fetch_add calls in updaterImpls, got: $externCalls",
-        externCalls.exists(_.startsWith("scalanative_atomic_fetch_add_"))
-      )
-      assertTrue(
-        s"expected direct atomic_fetch_sub calls in updaterImpls, got: $externCalls",
-        externCalls.exists(_.startsWith("scalanative_atomic_fetch_sub_"))
+        "expected a direct compare-and-swap in updaterImpls",
+        updaterImpls.exists(_.insts.exists {
+          case nir.Inst.Let(_, _: nir.Op.CmpXchg, _) => true
+          case _                                     => false
+        })
       )
     }
 }
