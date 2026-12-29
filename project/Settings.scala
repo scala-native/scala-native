@@ -270,7 +270,8 @@ object Settings {
    *  https://github.com/scala/scala3/issues/16709
    *
    *  Generated only for the published artifacts. The launcher does not work
-   *  with Scala 3.8+.
+   *  since Scala 3.8.2, which always reads the classes of the running JDK
+   *  first.
    */
   lazy val javalibScala3DocsSettings: Seq[Setting[_]] = Def.settings(
     Compile / doc / sources := {

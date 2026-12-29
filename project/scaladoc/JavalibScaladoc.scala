@@ -19,7 +19,7 @@ object JavalibScaladoc {
     val jdkJar = Paths.get(args(1))
     packJavaBase(jdkJar)
 
-    // Before Scala 3.8 the compiler reads the JDK from sun.boot.class.path when
+    // Before Scala 3.8.2 the compiler reads the JDK from sun.boot.class.path when
     // it runs on Java 8. The JVM ignores -Djava.specification.version.
     System.setProperty("java.specification.version", "1.8")
     System.setProperty("sun.boot.class.path", s"$classes$pathSeparator$jdkJar")
