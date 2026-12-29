@@ -4,7 +4,7 @@ package compat.os
 
 import scala.scalanative.codegen.llvm.AbstractCodeGen
 
-private[codegen] class WindowsCompat(codegen: AbstractCodeGen)
+private[codegen] class WindowsCxxCompat(codegen: AbstractCodeGen)
     extends OsCompat(codegen) {
 
   final val ehWrapperName = "??_R0?AVExceptionWrapper@scalanative@@@8"

@@ -295,7 +295,7 @@ private[scalanative] object Lower {
             val handler = fresh()
             val exc = nir.Val.Local(fresh(), nir.Rt.Throwable)
             handlers.label(handler, Seq(exc))
-            if (platform.useCxxExceptions) {
+            if (platform.handlersCallOnCatch) {
               handlers.call(ExceptionOnCatchSig, ExceptionOnCatch, Seq(exc), nir.Next.None)(pos, nir.ScopeId.TopLevel)
             }
             handlers.call(LeaveManagedAndThrowSig, LeaveManagedAndThrow, entryScope.toSeq :+ exc, nir.Next.None)(pos, nir.ScopeId.TopLevel)
@@ -305,7 +305,7 @@ private[scalanative] object Lower {
           case nir.Next.Unwind(exc, next) =>
             val handler = fresh()
             handlers.label(handler, Seq(exc))
-            if (platform.useCxxExceptions) {
+            if (platform.handlersCallOnCatch) {
               handlers.call(ExceptionOnCatchSig, ExceptionOnCatch, Seq(exc), nir.Next.None)(pos, nir.ScopeId.TopLevel)
             }
             handlers.jump(next)
