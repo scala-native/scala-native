@@ -38,7 +38,8 @@ import scala.scalanative.unsigned._
  *  closures, which would box their `Ptr` arguments.
  */
 object NetDatagram {
-  import IOPoller.{NoDeadline, Read, Write}
+  import IOPoller.Interest.{Read, Write}
+  import IOPoller.NoDeadline
 
   /** A new non-blocking, close-on-exec UDP socket of net-core `family`
    *  (`Net.INET` or `Net.INET6`; IPv6 sockets are dual stack).
@@ -100,7 +101,11 @@ object NetDatagram {
    *  `EAGAIN` waits in blocking mode, or returns [[WouldBlock]]. The caller
    *  holds a lease. `op` must use a `@blocking` call when `mayBlock`.
    */
-  @inline private def attempt(nfd: NetFd, events: Int, blocking: Boolean)(
+  @inline private def attempt(
+      nfd: NetFd,
+      events: IOPoller.Interest,
+      blocking: Boolean
+  )(
       op: (Int, Boolean) => Long
   ): Long = {
     var result = Long.MinValue
@@ -142,7 +147,7 @@ object NetDatagram {
    */
   private def retryAfter(
       nfd: NetFd,
-      events: Int,
+      events: IOPoller.Interest,
       blocking: Boolean,
       err: Int
   ): Boolean =

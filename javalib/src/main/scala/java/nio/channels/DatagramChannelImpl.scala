@@ -7,6 +7,7 @@ import java.util.Objects
 import java.util.concurrent.locks.ReentrantLock
 
 import scala.scalanative.meta.LinktimeInfo.{isLinux, isMac, isWindows}
+import scala.scalanative.nio.SelectorWait
 import scala.scalanative.nio.net.{Net, NetDatagram, NetFd, NetOptions}
 import scala.scalanative.runtime.io.{EventQueue, IOWait}
 import scala.scalanative.unsafe.Ptr
@@ -527,13 +528,14 @@ private[channels] final class DatagramChannelImpl private (
 
   private[channels] def selectorFd: Int = nfd.fd
 
-  private[channels] def eventInterest(ops: Int): Int =
-    (if ((ops & SelectionKey.OP_READ) != 0) EventQueue.Read else 0) |
-      (if ((ops & SelectionKey.OP_WRITE) != 0) EventQueue.Write else 0)
+  private[channels] def eventInterest(ops: Int): SelectorWait.Interest =
+    (if ((ops & SelectionKey.OP_READ) != 0) SelectorWait.Interest.Read else 0) |
+      (if ((ops & SelectionKey.OP_WRITE) != 0) SelectorWait.Interest.Write
+       else 0)
 
-  private[channels] def readyOps(flags: Int): Int = {
+  private[channels] def readyOps(flags: EventQueue.Readiness): Int = {
     import SelectionKey._
-    import EventQueue.{Error, HangUp, Readable, Writable}
+    import EventQueue.Readiness.{Error, HangUp, Readable, Writable}
     if ((flags & (Error | HangUp)) != 0) OP_READ | OP_WRITE
     else
       (if ((flags & Readable) != 0) OP_READ else 0) |
