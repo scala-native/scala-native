@@ -7,6 +7,7 @@ import java.nio.channels.spi.AsynchronousChannelProvider
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.{Future, TimeUnit}
 
+import scala.scalanative.nio.SelectorWait
 import scala.scalanative.nio.net.{Net, NetFd, NetOptions}
 import scala.scalanative.runtime.io.EventQueue
 
@@ -59,13 +60,13 @@ private[channels] final class AsynchronousSocketChannelImpl private (
   }
   private val reads = new Direction(
     "Reading",
-    EventQueue.Read,
+    SelectorWait.Interest.Read,
     Net.SHUT_RD,
     () => new ReadPendingException()
   )
   private val writes = new Direction(
     "Writing",
-    EventQueue.Write,
+    SelectorWait.Interest.Write,
     Net.SHUT_WR,
     () => new WritePendingException()
   )
@@ -134,7 +135,7 @@ private[channels] final class AsynchronousSocketChannelImpl private (
   private final class ConnectOp(target: SocketAddress)
       extends AsyncOp[Void](
         AsynchronousSocketChannelImpl.this,
-        EventQueue.Write
+        SelectorWait.Interest.Write
       ) {
     private var started = false
 

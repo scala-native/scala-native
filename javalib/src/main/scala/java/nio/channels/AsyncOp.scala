@@ -5,6 +5,7 @@ import java.util.concurrent.{
   CompletableFuture, Future, ScheduledFuture, TimeUnit
 }
 
+import scala.scalanative.nio.SelectorWait
 import scala.scalanative.runtime.io.ReadyCallback
 
 /* One asynchronous socket operation: the first non-blocking attempt runs on
@@ -31,7 +32,7 @@ import scala.scalanative.runtime.io.ReadyCallback
  */
 private[channels] abstract class AsyncOp[V <: AnyRef](
     channel: AsyncNetChannelSupport,
-    events: Int // EventQueue.Read or EventQueue.Write
+    events: SelectorWait.Interest
 ) extends ReadyCallback
     with Runnable {
   import AsyncOp._

@@ -6,6 +6,7 @@ import java.nio.channels.spi.AsynchronousChannelProvider
 import java.util.concurrent.Future
 import java.util.concurrent.atomic.AtomicBoolean
 
+import scala.scalanative.nio.SelectorWait
 import scala.scalanative.nio.net.{Net, NetFd, NetOptions}
 import scala.scalanative.runtime.io.EventQueue
 
@@ -64,7 +65,7 @@ private[channels] final class AsynchronousServerSocketChannelImpl private (
   private final class AcceptOp
       extends AsyncOp[AsynchronousSocketChannel](
         AsynchronousServerSocketChannelImpl.this,
-        EventQueue.Read
+        SelectorWait.Interest.Read
       ) {
     protected def claim(): Unit =
       if (!accepting.compareAndSet(false, true))
