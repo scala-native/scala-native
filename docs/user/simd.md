@@ -3,11 +3,14 @@
 Types in `scala.scalanative.simd` hold a few numbers in one register of the CPU,
 and their operations process all of them (the *lanes*) at once:
 
-| Lanes            | 128 bits                                       | 64 bits                            |
-|------------------|------------------------------------------------|------------------------------------|
-| signed integer   | `Int8x16`, `Int16x8`, `Int32x4`, `Int64x2`     | `Int8x8`, `Int16x4`, `Int32x2`     |
-| unsigned integer | `UInt8x16`, `UInt16x8`, `UInt32x4`, `UInt64x2` | `UInt8x8`, `UInt16x4`, `UInt32x2`  |
-| floating point   | `Float32x4`, `Float64x2`                       | `Float32x2`                        |
+| Lanes            | 64 bits                           | 128 bits                                       | 256 bits                                         | 512 bits                                          |
+|------------------|-----------------------------------|------------------------------------------------|--------------------------------------------------|---------------------------------------------------|
+| signed integer   | `Int8x8`, `Int16x4`, `Int32x2`    | `Int8x16`, `Int16x8`, `Int32x4`, `Int64x2`     | `Int8x32`, `Int16x16`, `Int32x8`, `Int64x4`      | `Int8x64`, `Int16x32`, `Int32x16`, `Int64x8`      |
+| unsigned integer | `UInt8x8`, `UInt16x4`, `UInt32x2` | `UInt8x16`, `UInt16x8`, `UInt32x4`, `UInt64x2` | `UInt8x32`, `UInt16x16`, `UInt32x8`, `UInt64x4`  | `UInt8x64`, `UInt16x32`, `UInt32x16`, `UInt64x8`  |
+| floating point   | `Float32x2`                       | `Float32x4`, `Float64x2`                       | `Float32x8`, `Float64x4`                         | `Float32x16`, `Float64x8`                         |
+
+All of them work on every target. A vector larger than registers of the CPU is
+split into as many as needed, see [Wide vectors](#wide-vectors).
 
 In Scala 3 these are names of a generic type, `Simd[N, T]`: `Int32x4` is the same
 as `Simd[4, Int]`. In Scala 2 they are separate classes. Code that uses only the
@@ -54,25 +57,76 @@ def sum(xs: Array[Int]): Int = {
   vector that has as many lanes of the same size. `any` and `all` check its lanes,
   `&`, `|`, `^` and `!` combine masks. `toBitMask` returns an `Int` with a bit for
   each lane, so `Integer.numberOfTrailingZeros` finds the first one that is set.
+  Only 64 lanes of `Mask8x64` need a `Long`.
 - `a == b` is a `Boolean`: whether all bits of both vectors are the same. Because
   of that `0.0` and `-0.0` are different and a NaN is equal to itself.
   `a.sameLanes(b)` compares values instead, as `(a === b).all` does.
 - `a.shuffle(b, 0, 4, 1, 5)` selects lanes of both vectors, 4 is the first lane of
   `b`. The arguments have to be constants. Vectors of bytes have also `swizzle`,
   which takes a vector of indices computed at run time and returns 0 for indices of
-  lanes that do not exist. It is one instruction on AArch64, elsewhere lanes are
-  selected one by one.
+  lanes that do not exist. Indices refer to the whole vector, also when it is
+  larger than 128 bits. On AArch64 there is one instruction for each 128 bits of
+  the result, elsewhere lanes are selected one by one.
 - `asInt8x16` and similar methods reinterpret the bits, `asUInt32x4` changes only
   the sign of lanes. `toFloat32x4` and similar ones convert numbers, also to lanes
   twice as wide or narrow: `Int16x4` has `toInt32x4`, and `Int32x4` has
   `toInt16x4`.
-- `low` and `high` are halves of a 128-bit vector, `concat` joins two of 64 bits.
+- `low` and `high` are halves of a vector, `concat` joins two vectors to one twice
+  as large.
 
 Vectors are values: they are boxed only when used as `Any` or as a type argument,
 which includes elements of collections and of an `Array[Int32x4]`. Keep numbers
 in an `Array[Int]` instead. A field can hold a vector, but not a `@volatile` one.
 `isInstanceOf[Int32x4]` and `case v: Int32x4` tell which vector a value of type
 `Any` is. Scala 3 warns that it cannot check the type, although it is checked.
+
+## Wide vectors
+
+Registers of 128 bits are in every x86-64 and AArch64 CPU. Larger ones exist only
+on x86-64: of 256 bits with AVX, with integer operations since AVX2, and of 512
+bits with AVX-512. A program is not compiled for them by default, so a vector of
+256 bits takes two registers there. It gives the same results, and can still be
+faster than 128 bits, because the CPU executes independent instructions at once.
+
+To use the wide registers put a loop in a method with
+[target features](cpu-features.md):
+
+``` scala
+import scala.scalanative.annotation.TargetFeature.X86
+import scala.scalanative.annotation.targetFeatures
+import scala.scalanative.meta.CpuFeatures
+
+@targetFeatures(X86.avx2)
+def sumWithAvx2(xs: Array[Int]): Int = {
+  var acc = Int32x8.zero
+  var i = 0
+  while (i <= xs.length - 8) {
+    acc = acc + Int32x8.load(xs, i)
+    i += 8
+  }
+  var result = acc.sum
+  while (i < xs.length) { result += xs(i); i += 1 }
+  result
+}
+
+def fastSum(xs: Array[Int]): Int =
+  if (CpuFeatures.has(X86.avx2)) sumWithAvx2(xs)
+  else sum(xs)
+```
+
+The alternative is to compile the whole program for newer CPUs, with
+`-march=x86-64-v3` in `NativeConfig.compileOptions` for AVX2.
+
+Methods compiled for AVX pass these vectors in different registers than other
+ones. Because of that, on x86-64:
+
+- a method with `@targetFeatures` cannot take or return vectors of 256 or 512
+  bits, or call methods that do. It is an error when linking. Pass pointers or
+  arrays, and mark small methods that it uses with `@alwaysinline`.
+- there is no such limit for the vectors that fit in registers of every CPU the
+  program is compiled for, of 256 bits with `-march=x86-64-v3`.
+
+AArch64 always passes them in the same way.
 
 ## Vectors of any size in Scala 3
 
@@ -97,7 +151,9 @@ inline def scale[N <: Simd.Lanes, T <: Simd.FloatingLane](
 scale(Float32x4.splat(2f), 3f)
 ```
 
-Only the shapes listed in the table above exist, others are compile errors.
+Only the shapes listed in the table above exist, others are compile errors. The
+type of `toBitMask` depends on `N`, it is `Mask.Bits[N]`: `Long` for 64 lanes and
+`Int` for fewer of them.
 
 ## Instructions of a specific CPU
 
@@ -160,7 +216,9 @@ such methods.
 
 ## Limitations
 
-- There are no vectors of 256 or 512 bits.
+- C functions cannot take or return vectors of 256 or 512 bits, because C passes
+  them in memory. It is an error when linking. They can on x86-64, if the program
+  is compiled for CPUs with registers of that size.
 - Constructors of a class cannot differ only by signedness of lanes of vectors, or
   by using a mask in place of a vector.
 - Vectors cannot be passed to variadic C functions, or used in signatures of
@@ -171,7 +229,8 @@ such methods.
 - Vectors work on targets without vector registers, but LLVM splits them to single
   values.
 - On targets other than x86-64 and AArch64 a method with `@targetFeatures` cannot
-  take or return vectors, or call methods that do, which is reported when linking.
-  Pass a pointer, or mark the called method with `@alwaysinline`. LLVM intrinsics
-  can be called. Builds with the optimizer disabled do not inline, so operations on
-  vectors are such calls too.
+  take or return any vectors, or call methods that do, as with
+  [wide vectors](#wide-vectors) on x86-64. LLVM intrinsics can be called. Builds
+  with the optimizer disabled do not inline, so operations on vectors are such
+  calls too: all of them in Scala 2, in Scala 3 `min`, `max`, `sqrt`, `fma`,
+  reductions, saturating operations and `swizzle`.

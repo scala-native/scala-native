@@ -59,8 +59,9 @@ may be killed by an illegal instruction. The method:
 - does not pass the features to methods and lambdas defined inside it, nor to
   the methods that it calls.
 - has to have a body: it can't be abstract or `extern`.
-- can take, return and pass [vectors](simd.md) by value only on x86-64 and
-  AArch64, elsewhere the way of passing them depends on the features.
+- can take, return and pass [vectors](simd.md) by value only on AArch64, and up
+  to 128 bits on x86-64. In other cases the way of passing them depends on the
+  features, see [Wide vectors](simd.md#wide-vectors).
 
 ## Checking the CPU
 
