@@ -273,7 +273,7 @@ private[zip] final class ZipEntryWriteChannel(
 ) extends SeekableByteChannel {
   private var open = true
   private var pos = if (append) content.size else 0L
-  // Made on the first use: most entries of some archives are empty
+  // Made on the first use, an archive can have many empty entries
   private var buffer: Array[Byte] = null
 
   private def checkOpen(): Unit = if (!open) throw new ClosedChannelException()

@@ -293,24 +293,41 @@ class SocketTest {
   }
 
   @Test def connectWithTimeout(): Unit = {
-    withBlockingListener { addr =>
+    def connect(addr: InetSocketAddress, timeout: Int): Unit = {
       val s = new Socket()
-      try {
-        assertThrows(
-          classOf[SocketTimeoutException],
-          s.connect(addr, 50)
-        )
-      } finally {
-        s.close()
-      }
+      try s.connect(addr, timeout)
+      finally s.close()
     }
+
+    /* Use a document-only Internet address and very short timeout. Nothing
+     * should answer, but some networks reject the connection immediately.
+     */
+    def connectToDocumentationAddress(): Unit =
+      try {
+        connect(new InetSocketAddress("203.0.113.1", 12341), 2)
+        fail("connect unexpectedly succeeded")
+      } catch {
+        case _: SocketTimeoutException => ()
+        case e: SocketException        =>
+          assumeNoException("203.0.113.1 was rejected", e)
+      }
+
+    withBlockingListener(
+      addr => assertThrows(classOf[SocketTimeoutException], connect(addr, 50)),
+      orElse = connectToDocumentationAddress()
+    )
   }
 
   /* Fill the accept queue of a listener which never accepts, so that the
-   * next connect attempt to it blocks. Skips the test if the platform does
-   * not block in that case (e.g. it refuses the connection instead).
+   * next connect attempt to it blocks. Runs `orElse`, which skips the test by
+   * default, if the platform does not block in that case (e.g. it refuses the
+   * connection instead).
    */
-  private def withBlockingListener(body: InetSocketAddress => Unit): Unit = {
+  private def withBlockingListener(
+      body: InetSocketAddress => Unit,
+      orElse: => Unit =
+        assumeTrue("Could not exhaust the listener backlog", false)
+  ): Unit = {
     val loopback = InetAddress.getLoopbackAddress
     val server = new ServerSocket(0, 1, loopback)
     val addr = new InetSocketAddress(loopback, server.getLocalPort)
@@ -326,8 +343,8 @@ class SocketTest {
           case _: java.io.IOException    => ()
         }
       }
-      assumeTrue("Could not exhaust the listener backlog", blocking)
-      body(addr)
+      if (blocking) body(addr)
+      else orElse
     } finally {
       fillers.foreach(_.close())
       server.close()

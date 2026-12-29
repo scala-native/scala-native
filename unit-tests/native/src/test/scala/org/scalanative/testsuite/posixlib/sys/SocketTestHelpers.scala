@@ -271,6 +271,13 @@ object SocketTestHelpers {
 
       val status = getaddrinfo(localhost, null, hints, resultPtr)
 
+      /* status 0 means 'found', but the family can still be disabled, so
+       *          check that a socket can be bound to the address.
+       * status EAI_FAMILY means 'not found'.
+       * status EAI_SOCKTYPE means not only 'not found' but not even
+       *          supported. i.e. Looking for IPv6 with IPv4 single stack.
+       */
+
       if (status == 0) {
         val ai = !resultPtr
         val sock =
@@ -288,9 +295,7 @@ object SocketTestHelpers {
         val msg = s"getaddrinfo failed: ${fromCString(gai_strerror(status))}"
         assertEquals(msg, 0, status)
         false
-      } else {
-        false
-      }
+      } else false
     }
   }
 
