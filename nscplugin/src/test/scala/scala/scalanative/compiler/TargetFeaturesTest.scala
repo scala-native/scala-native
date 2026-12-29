@@ -169,6 +169,25 @@ class TargetFeaturesTest {
     }
   }
 
+  @Test def operatorsOfOtherClassesInConditions(): Unit = compileAndLoad(
+    source(
+      """|class Gate(open: Boolean) {
+         |  def &&(other: Boolean): Boolean = open && other
+         |  def ||(other: Boolean): Boolean = open || other
+         |}
+         |object Test {
+         |  def and(gate: Gate): Int = if (gate && CpuFeatures.has(X86.aes)) 1 else 2
+         |  def or(gate: Gate): Int = if (gate || CpuFeatures.has(X86.aes)) 1 else 2
+         |}""".stripMargin
+    )
+  ) { defns =>
+    Seq("and" -> "$amp$amp", "or" -> "$bar$bar").foreach {
+      case (method, operator) =>
+        val insts = findMethod(defns, method).insts.map(_.show)
+        assertTrue(insts.mkString("\n"), insts.exists(_.contains(operator)))
+    }
+  }
+
   @Test def checksAreNotLinktimeConstants(): Unit =
     assertRejected("Cannot resolve given condition in linktime") {
       """|object Test {

@@ -303,15 +303,36 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
       }
     }
 
+    /** Operator of Boolean, not a method of another class with its name */
+    private class BooleanOperator(operator: Symbol) {
+      def unapply(tree: Tree): Option[(Tree, Tree)] = tree match {
+        case Apply(fun @ Select(left, _), List(right))
+            if fun.symbol == operator =>
+          Some((left, right))
+        case _ => None
+      }
+    }
+    private lazy val And = new BooleanOperator(Boolean_and)
+    private lazy val Or = new BooleanOperator(Boolean_or)
+    private object Not {
+      def unapply(tree: Tree): Option[Tree] = tree match {
+        case Apply(fun @ Select(cond, _), Nil) if fun.symbol == Boolean_not =>
+          Some(cond)
+        case _ => None
+      }
+    }
+
     /** Whether a condition is a check of a CPU feature, or has one among those
      *  joined with `&&`, `||` and `!`.
      */
     private def checksCpuFeature(condp: Tree): Boolean = condp match {
-      case CpuFeatureCheck(_)                                   => true
-      case Apply(Select(left, nme.ZAND | nme.ZOR), List(right)) =>
+      case CpuFeatureCheck(_) => true
+      case And(left, right)   =>
         checksCpuFeature(left) || checksCpuFeature(right)
-      case Apply(Select(cond, nme.UNARY_!), Nil) => checksCpuFeature(cond)
-      case _                                     => false
+      case Or(left, right) =>
+        checksCpuFeature(left) || checksCpuFeature(right)
+      case Not(cond) => checksCpuFeature(cond)
+      case _         => false
     }
 
     /** Branches after each part of a condition, so that a branch of the `if`
@@ -326,17 +347,17 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
       condp match {
         case CpuFeatureCheck(feature) =>
           genCpuFeatureBranch(feature, thenn, elsen)(pos)
-        case Apply(Select(left, nme.ZAND), List(right)) =>
+        case And(left, right) =>
           val rightn = fresh()
           genConditionCheckingCpu(left, rightn, elsen)
           buf.label(rightn)(pos)
           genConditionCheckingCpu(right, thenn, elsen)
-        case Apply(Select(left, nme.ZOR), List(right)) =>
+        case Or(left, right) =>
           val rightn = fresh()
           genConditionCheckingCpu(left, thenn, rightn)
           buf.label(rightn)(pos)
           genConditionCheckingCpu(right, thenn, elsen)
-        case Apply(Select(cond, nme.UNARY_!), Nil) =>
+        case Not(cond) =>
           genConditionCheckingCpu(cond, elsen, thenn)
         case _ => genBranch(condp, thenn, elsen)
       }
