@@ -214,20 +214,6 @@ object Settings {
       exportJars := true, // required so ScalaDoc linking works
       // Don't fail on Scaladoc warnings (e.g., unresolved links to Java classes)
       Compile / doc / scalacOptions --= Seq("-Werror"),
-      Compile / doc / scalacOptions --= scalaVersionsDependendent(
-        scalaVersion.value
-      )(Seq.empty[String]) {
-        case (3, 0 | 1) =>
-          val prev = (Compile / doc / scalacOptions).value
-          val version = scalaVersion.value
-          // Remove all plugins as they lead to throwing exceptions by the compiler
-          // Bug was fixes in 3.1.1
-          if (version.startsWith("3.1.") &&
-              version.stripPrefix("3.1.").takeWhile(_.isDigit).toInt < 1)
-            prev.filter(_.contains("-Xplugin"))
-          else Seq.empty
-        case (3, _) => Seq.empty
-      },
       // Add Java Scaladoc mapping
       apiMappings ++= Def.uncached {
         val optRTJar = {
@@ -544,13 +530,11 @@ object Settings {
       val sharedTestsDir = testsRootDir / "shared/src/test"
       val `sources 2.12+` = Seq(sharedTestsDir / "scala-2.12+")
       val `sources 2.13+` = `sources 2.12+` :+ sharedTestsDir / "scala-2.13+"
-      val `sources 3.2+` = `sources 2.13+` :+ sharedTestsDir / "scala-3.2"
       val extraSharedDirectories =
         scalaVersionsDependendent(scalaVersion.value)(Seq.empty[File]) {
           case (2, 12) => `sources 2.12+`
           case (2, 13) => `sources 2.13+`
-          case (3, 1)  => `sources 2.13+`
-          case (3, _)  => `sources 3.2+`
+          case (3, _)  => `sources 2.13+`
         }
       val sharedScalaSources =
         scalaVersionDirectories(sharedTestsDir, "scala", scalaVersion.value)
@@ -1015,8 +999,8 @@ object Settings {
       // Scala.js always uses the same version of sources as used in the runtime
       // In Scala Native to 0.4.x we don't make a full cross version of Scala standard library
       // This means we need to have only 1 version of scalalib to not break current build tools
-      // We cannot publish artifacts with 3.2.x, becouse it would not be usable from 3.1.x projects
-      // Becouse of that we compile Scala 3.2.x or newer sources with 3.1.3 compiler
+      // We cannot publish artifacts with 3.4.x or newer, because it would not be usable from 3.3.x projects
+      // Because of that we compile Scala 3.4.x or newer sources with the 3.3.x compiler
       // In theory we can enforce usage of latest version of Scala for compiling only scalalib module,
       // as we don't store .tasty or .class files. This solution however might be more complicated and usnafe
       fetchScalaSource := Def.uncached {
