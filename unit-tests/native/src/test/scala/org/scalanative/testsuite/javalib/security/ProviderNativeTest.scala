@@ -15,7 +15,12 @@ class ServiceLoadedProvider
 
 /** A provider which `ServiceLoader` finds, but which cannot be created. */
 class ThrowingProvider extends Provider("SN-Throwing", "1.0", "") {
+  ThrowingProvider.attempts += 1
   throw new IllegalStateException("cannot be created")
+}
+
+object ThrowingProvider {
+  var attempts = 0
 }
 
 /** The built-in digests are no provider and come before every provider. */
@@ -40,6 +45,7 @@ class ProviderNativeTest {
     val names = Security.getProviders().map(_.getName()).toSeq
     assertTrue(names.toString, names.contains("SN-ServiceLoaded"))
     // It comes after ThrowingProvider, which is skipped
+    assertEquals(1, ThrowingProvider.attempts)
     assertFalse(names.toString, names.contains("SN-Throwing"))
     val md = MessageDigest.getInstance("SN-LOADED-XOR")
     assertEquals("SN-ServiceLoaded", md.getProvider().getName())
