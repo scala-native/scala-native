@@ -54,6 +54,13 @@ class `SelectorMultiSelectSample_+` {
   @Test def op$u002B(): Unit = ()
 }
 
+class SelectorMultiSelectDotsSample {
+  @Test def alpha(): Unit = ()
+  // The qualified name of alpha matches this name if it is taken as a regex
+  @Test def scala_scalanative_junit_SelectorMultiSelectDotsSample_alpha()
+      : Unit = ()
+}
+
 object SelectorMultiSelectIgnoredSample {
   @BeforeClass def beforeClass(): Unit = {
     SelectorMultiSelectSample.lifecycle += "beforeClass"
@@ -361,6 +368,27 @@ class SelectorMultiSelectAssertions {
             )
         }
       }
+    }
+  }
+
+  @Test def reportedNamesAreNotTakenAsRegex(): Unit = {
+    // JUnit on JVM takes each name as a regex
+    if (!JUnitTestPlatformImpl.isJVM) {
+      val className = classOf[SelectorMultiSelectDotsSample].getName
+      def succeeded(names: String*): List[String] =
+        runSample(
+          List("-v", "-n"),
+          names.map(new TestSelector(_): Selector).toArray,
+          className
+        ).events.collect { case (Status.Success, n) => n }.sorted
+
+      val alpha = s"$className.alpha"
+      val other = s"$className.${className.replace('.', '_')}_alpha"
+      assertEquals(List(alpha), succeeded(alpha))
+      assertEquals(List(other), succeeded(other))
+      // Other names are still taken as a regex
+      assertEquals(List(alpha, other), succeeded(alpha, "scala_.*"))
+      assertEquals(List(alpha, other), succeeded(".*alpha"))
     }
   }
 

@@ -46,7 +46,8 @@ private[junit] final class JUnitTask(
           allTests.filter(t => runSettings.matchesGlob(fqcn, t.name))
         if (!runSettings.hasMethodFilter(fqcn, selectors)) globMatched
         else {
-          val matchesFilter = runSettings.methodFilter(fqcn, selectors)
+          val matchesFilter =
+            runSettings.methodFilter(fqcn, allTests.map(_.name), selectors)
           val (matched, rejected) =
             globMatched.partition(t => matchesFilter(t.name))
           rejected.foreach(t => reporter.reportIgnored(Some(t.name)))

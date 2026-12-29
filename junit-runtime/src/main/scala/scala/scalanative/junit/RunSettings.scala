@@ -64,11 +64,22 @@ private[junit] final class RunSettings(
 
   def methodFilter(
       className: String,
+      methodNames: List[String],
       selectors: Array[Selector]
   ): String => Boolean = {
     val hasSelectors = hasMethodSelectors(className, selectors)
     val selectorRegexes =
-      if (hasSelectors) compileSelectorRegexes(selectors) else Nil
+      if (!hasSelectors) Nil
+      else {
+        // The dots in a reported name, like pkg.Sample.alpha, are no wildcards
+        val reportedNames =
+          methodNames.flatMap(qualifiedNames(className, _)).toSet
+        compileSelectorRegexes(
+          selectors.toList
+            .collect { case sel: TestSelector => sel.testName() }
+            .filterNot(reportedNames)
+        )
+      }
     methodName =>
       matchesTestFilters(methodName) && (
         !hasSelectors ||
@@ -98,7 +109,7 @@ private[junit] final class RunSettings(
      */
     val suites = encodedAndDecoded(className)
     val methods = encodedAndDecoded(methodName)
-    val qualified = for (s <- suites; m <- methods) yield s"$s.$m"
+    val qualified = qualifiedNames(className, methodName)
     selectors.exists {
       case sel: TestSelector =>
         val target = sel.testName()
@@ -136,6 +147,15 @@ object RunSettings {
   private def encodedAndDecoded(name: String): List[String] =
     List(name, decode(name)).distinct
 
+  private def qualifiedNames(
+      className: String,
+      methodName: String
+  ): List[String] =
+    for {
+      suite <- encodedAndDecoded(className)
+      method <- encodedAndDecoded(methodName)
+    } yield s"$suite.$method"
+
   private def hasMethodSelectors(
       className: String,
       selectors: Array[Selector]
@@ -154,15 +174,11 @@ object RunSettings {
   /* JUnit on JVM takes the name in a TestSelector as a regex for the encoded
    * method name. Names like op+* are no valid regex and only match literally.
    */
-  private def compileSelectorRegexes(
-      selectors: Array[Selector]
-  ): List[Pattern] =
-    selectors.toList
-      .collect { case sel: TestSelector => sel.testName() }
-      .flatMap { name =>
-        try List(Pattern.compile(name))
-        catch { case _: PatternSyntaxException => Nil }
-      }
+  private def compileSelectorRegexes(names: List[String]): List[Pattern] =
+    names.flatMap { name =>
+      try List(Pattern.compile(name))
+      catch { case _: PatternSyntaxException => Nil }
+    }
 
   private def compileTestFilter(regex: String): Pattern =
     try Pattern.compile(regex)
