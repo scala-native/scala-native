@@ -100,6 +100,32 @@ class AllocationFastPathTest extends CodeGenSpec {
   private val functions =
     Seq("Main$D3obj", "Main$D4ints", "Main$D4refs", "Main$D4strs")
 
+  // The offset of `cls` from the base of the classes, at 4 bytes from the
+  // object that the fast path returns
+  private def assertStoresClass(body: String, cls: String): Unit = {
+    def value(pattern: String) =
+      s"(%\\S+) = $pattern".r
+        .findFirstMatchIn(body)
+        .getOrElse(throw new AssertionError(s"$pattern: $body"))
+        .group(1)
+    def quote(str: String) = java.util.regex.Pattern.quote(str)
+    val address = value(quote(s"ptrtoint ptr $cls to i64"))
+    val base = value(quote("ptrtoint ptr @\"__scalanative_class_base\" to i64"))
+    val offset = value(quote(s"sub i64 $address, $base") + "\\b")
+    val stored = value(quote(s"trunc i64 $offset to i32"))
+    val field = s"store i32 ${quote(stored)}, ptr (%[^,\\s]+)".r
+      .findFirstMatchIn(body)
+      .getOrElse(throw new AssertionError(s"$cls is not stored: $body"))
+      .group(1)
+    val obj = s"${quote(field)} = getelementptr i8, ptr (%[^,\\s]+), i64 4\\b".r
+      .findFirstMatchIn(body)
+      .getOrElse(throw new AssertionError(s"$cls is not in a header: $body"))
+      .group(1)
+    val fast = value(quote(s"bitcast ptr $obj to ptr"))
+    val result = value(s"phi ptr .*\\[${quote(fast)}, .*")
+    assertTrue(body, body.contains(s"ret ptr $result"))
+  }
+
   private def assertInline(module: String, mutatorThread: String): Unit = {
     for (name <- functions) {
       val body = function(module, name)
@@ -127,7 +153,7 @@ class AllocationFastPathTest extends CodeGenSpec {
             .findFirstMatchIn(body)
             .getOrElse(throw new AssertionError(body))
             .group(1)
-          assertTrue(s"$cls: $body", body.contains(s"ptrtoint ptr $cls to i64"))
+          assertStoresClass(body, cls)
           cls
         }
         .distinct
