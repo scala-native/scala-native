@@ -374,7 +374,7 @@ object Build {
     )
     .withNativeCompilerPlugin
     .withBuildInfo(Compile, Some("scala.scalanative.cli"))
-    .dependsOn(tools)
+    .dependsOn(tools, javalib)
 
   // Command line interface of the linker, used by scala-cli
   lazy val cliJVM =
