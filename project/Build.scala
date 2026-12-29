@@ -296,18 +296,25 @@ object Build {
     "3" -> Map("scalalib" -> "scala3lib")
   )
 
+  /** Settings of programs that run the tools on Native. */
+  private lazy val nativeToolsConfig = nativeConfig ~= {
+    // Multiple check warnings due to usage of self-types
+    _.withCheckFatalWarnings(false)
+      // LLDB formatter script, see `build.LLVM.embedLLDBScript`
+      .withEmbedResources(true)
+      // Jars on the classpath are read through the zip file system
+      .withServiceProviders(
+        Map(
+          "java.nio.file.spi.FileSystemProvider" -> Seq(
+            "scala.scalanative.nio.fs.zip.ZipFileSystemProvider"
+          )
+        )
+      )
+  }
+
   lazy val tools = MultiScalaProject("tools", platform = MultiScalaProject.Native, idNoSuffix = true)
     .settings(
-      // Multiple check warnings due to usage of self-types
-      nativeConfig ~= { _.withCheckFatalWarnings(false) },
-      // One of the biggest blockers is lack of ZipFileSystemProvider required to operate on JARs
-      Test / test := {
-        val log = streams.value.log
-        log.warn(
-          "Unable to test tools using Scala Native yet - missing javalib dependencies / compiler integration"
-        )
-        sbt.protocol.testing.TestResult.Empty
-      }
+      nativeToolsConfig
     )
     .withJUnitPlugin
     .withNativeCompilerPlugin
