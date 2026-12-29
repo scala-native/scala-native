@@ -51,7 +51,7 @@ object Build {
       testingCompiler,
       junitAsyncNative, junitAsyncJVM,
       junitTestOutputsJVM, junitTestOutputsNative,
-      tests, testsJVM, testsExt, testsExtJVM, sandbox,
+      tests, testsJVM, testsExt, testsExtJVM, sandbox, cli,
       scalaPartest, scalaPartestRuntime,
       scalaPartestTests, scalaPartestJunitTests,
       toolsBenchmarks
@@ -364,6 +364,20 @@ object Build {
         }
       )
       .dependsOn(nirJVM, utilJVM)
+
+  // Command line interface of the linker running on Native, tested only on the JVM. Links programs without a JVM:
+  // SCALANATIVE_MODE=release-fast sbt cli3/nativeLink
+  lazy val cli = MultiScalaProject("cli", platform = MultiScalaProject.Native, idNoSuffix = true)
+    .settings(
+      toolSettings,
+      noPublishSettings,
+      Compile / mainClass := Some("scala.scalanative.cli.ScalaNativeLd"),
+      Test / unmanagedSourceDirectories := Nil,
+      nativeToolsConfig
+    )
+    .withNativeCompilerPlugin
+    .withBuildInfo(Compile, Some("scala.scalanative.cli"))
+    .dependsOn(tools)
 
   // Command line interface of the linker, used by scala-cli
   lazy val cliJVM =

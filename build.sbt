@@ -12,6 +12,7 @@ lazy val utilJVM                  = Build.utilJVM
 lazy val tools                    = Build.tools
 lazy val toolsBenchmarks          = Build.toolsBenchmarks
 lazy val toolsJVM                 = Build.toolsJVM
+lazy val cli                      = Build.cli
 lazy val cliJVM                   = Build.cliJVM
 lazy val nativelib                = Build.nativelib
 lazy val clib                     = Build.clib
