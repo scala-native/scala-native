@@ -88,6 +88,7 @@ class AllocationFastPathTest extends CodeGenSpec {
     val lines = ir.linesIterator.dropWhile(l =>
       !(l.startsWith("define ") && l.contains(name))
     )
+    assertTrue(s"no definition of $name", lines.hasNext)
     lines.takeWhile(_ != "}").mkString("\n")
   }
 
@@ -115,9 +116,23 @@ class AllocationFastPathTest extends CodeGenSpec {
     val refs = function(module, "Main$D4refs")
     assertTrue(refs, refs.contains("@\"scalanative_GC_alloc_array\"("))
     assertFalse(refs, refs.contains("ObjectArray$"))
-    // Arrays with a class of their own store it in the header
     val strs = function(module, "Main$D4strs")
-    assertTrue(strs, strs.contains("@\"scalanative_GC_alloc_array\"("))
+    // The header stores the class passed to the GC, arrays of references other
+    // than Object have one of their own
+    assertEquals(
+      3,
+      Seq(ints, refs, strs)
+        .map { body =>
+          val cls = "@\"scalanative_GC_alloc_array\"\\(ptr ([^,]+),".r
+            .findFirstMatchIn(body)
+            .getOrElse(throw new AssertionError(body))
+            .group(1)
+          assertTrue(s"$cls: $body", body.contains(s"ptrtoint ptr $cls to i64"))
+          cls
+        }
+        .distinct
+        .size
+    )
     assertTrue(compileOptions.contains("-DSCALANATIVE_INLINE_ALLOC"))
     assertTrue(
       compileOptions.contains("-DSCALANATIVE_INLINE_ALLOC_ALLOCATOR_CURSOR=8")
@@ -151,27 +166,23 @@ class AllocationFastPathTest extends CodeGenSpec {
 
   private def assertCallsOnly(module: String): Unit = {
     assertEquals(Nil, compileOptions)
-    for (name <- functions) {
+    val calls = Seq(
+      "@\"scalanative_GC_alloc_small\"(",
+      "IntArray$D5alloc",
+      "ObjectArray$D5allociL",
+      "ObjectArray$D5allociR_"
+    )
+    for ((name, call) <- functions.zip(calls)) {
       val body = function(module, name)
       assertFalse(name, body.contains("@\"currentMutatorThread\""))
+      assertTrue(s"$name: $body", body.contains(call))
     }
-    assertTrue(
-      function(module, "Main$D3obj").contains(
-        "@\"scalanative_GC_alloc_small\"("
-      )
-    )
   }
-
-  private def callsOnly(
-      setup: NativeConfig => NativeConfig,
-      extra: String = ""
-  ): Unit = assertCallsOnly(ir(setup, extra))
 
   // Without multithreading the fast path needs no clang feature
   private def singleThreadedCallsOnly(
       setup: NativeConfig => NativeConfig
-  ): Unit =
-    callsOnly(c => setup(c.withMultithreading(false)))
+  ): Unit = assertCallsOnly(ir(c => setup(c.withMultithreading(false))))
 
   @Test def boehmCallsTheGC(): Unit = singleThreadedCallsOnly(
     _.withGC(GC.boehm)
@@ -190,9 +201,11 @@ class AllocationFastPathTest extends CodeGenSpec {
     singleThreadedCallsOnly(_.withCompileOptions(Seq("-D", "GC_ASSERTIONS")))
   }
 
-  @Test def continuationsCallTheGC(): Unit =
-    callsOnly(
-      identity,
-      "Thread.ofVirtual().start(() => println(obj(2))).join()"
-    )
+  @Test def continuationsCallTheGC(): Unit = {
+    val module =
+      ir(identity, "Thread.ofVirtual().start(() => println(obj(2))).join()")
+    // Without it the fast path is off anyway
+    assumeTrue("clang without llvm.threadlocal.address", threadLocalAddress)
+    assertCallsOnly(module)
+  }
 }

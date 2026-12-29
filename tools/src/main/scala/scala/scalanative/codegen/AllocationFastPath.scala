@@ -104,7 +104,7 @@ private[scalanative] object AllocationFastPath {
    *    - the block runs once: initialization of a module or a class, outside of loops
    */
   final class ColdBlocks(defn: nir.Defn.Define, graph: Graph)(implicit analysis: ReachabilityAnalysis.Result) {
-    def contains(block: Block): Boolean = neverReturns.contains(block) || (isInitializer && !isInLoop(block))
+    def contains(block: Block): Boolean = neverReturns.contains(block) || (isInitializer && !inLoops.contains(block))
 
     private def isUnwind(edge: nir.ControlFlow.Edge) = edge.next.isInstanceOf[nir.Next.Unwind]
 
@@ -137,16 +137,7 @@ private[scalanative] object AllocationFastPath {
       case _                                     => false
     }
 
-    private def isInLoop(block: Block): Boolean = {
-      val visited = mutable.HashSet.empty[Block]
-      var todo = block.succ.toList
-      while (todo.nonEmpty && !visited(block)) {
-        val next = todo.head
-        todo = todo.tail
-        if (visited.add(next)) next.succ.foreach(todo ::= _)
-      }
-      visited(block)
-    }
+    private lazy val inLoops = util.Cycles.members(graph.all.iterator)(_.outEdges.iterator.map(_.to))
   }
 
   /** Binds `n` to `bytes` of zeroed memory from the allocator of the current mutator thread, as Allocator_Alloc, `init`
