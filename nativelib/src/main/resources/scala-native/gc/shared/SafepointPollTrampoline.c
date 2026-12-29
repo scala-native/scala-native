@@ -70,6 +70,40 @@ void scalanative_StackOverflowGuards_throwAtPoll(void);
 
 #if defined(__x86_64__)
 
+#include <cpuid.h>
+
+/* Size of the area where the trampoline stores vector registers with XSAVE, 0
+ * when XMM0-15 are all of them. */
+#define SN_HIDDEN __attribute__((visibility("hidden")))
+SN_HIDDEN uint32_t scalanative_gc_safepoint_xsave_size = 0;
+
+/* State components, see SFPT_XSAVE_MASK in SafepointPollTrampoline-x86_64.S */
+enum { XSTATE_AVX = 2, XSTATE_OPMASK = 5, XSTATE_ZMM_HI256, XSTATE_HI16_ZMM };
+
+/* The size covers every component that the CPU has, not only the ones that the
+ * OS has enabled: macOS enables AVX-512 when a thread first uses it. */
+void scalanative_gc_safepoint_trampoline_init(void) {
+    const uint32_t legacyAreaAndHeader = 512 + 64;
+    const unsigned int components[] = {XSTATE_AVX, XSTATE_OPMASK,
+                                       XSTATE_ZMM_HI256, XSTATE_HI16_ZMM};
+    unsigned int eax, ebx, ecx, edx;
+    if (!__get_cpuid(1, &eax, &ebx, &ecx, &edx) || !(ecx & bit_OSXSAVE))
+        return;
+    uint32_t xcr0, xcr0High;
+    __asm__ volatile("xgetbv" : "=a"(xcr0), "=d"(xcr0High) : "c"(0));
+    if (!(xcr0 & (1u << XSTATE_AVX)))
+        return;
+    uint32_t end = legacyAreaAndHeader;
+    for (size_t i = 0; i < sizeof(components) / sizeof(*components); i++) {
+        if (!__get_cpuid_count(13, components[i], &eax, &ebx, &ecx, &edx))
+            continue;
+        // Size and offset, zeros if there is no such component
+        if (ebx + eax > end)
+            end = ebx + eax;
+    }
+    scalanative_gc_safepoint_xsave_size = end;
+}
+
 #if defined(__APPLE__)
 #define SN_UC_GET_PC(uc) ((uintptr_t)(uc)->uc_mcontext->__ss.__rip)
 #define SN_UC_SET_PC(uc, addr)                                                 \
@@ -121,6 +155,10 @@ void scalanative_StackOverflowGuards_throwAtPoll(void);
 
 #else
 #define SN_UC_UNSUPPORTED 1
+#endif
+
+#if !defined(__x86_64__)
+void scalanative_gc_safepoint_trampoline_init(void) {}
 #endif
 
 bool scalanative_gc_safepoint_is_stale_fault_signal(void *uap) {

@@ -20,6 +20,9 @@
 /* Entry from modified ucontext PC after a trap fault; implemented in .S */
 void scalanative_gc_safepoint_poll_trampoline(void);
 
+/* Called once, before the first trap */
+void scalanative_gc_safepoint_trampoline_init(void);
+
 /* uap: third argument to SA_SIGINFO handler (ucontext_t *). mutatorThread:
  * MutatorThread * (void * to keep this header independent of GC typedefs). */
 bool scalanative_gc_safepoint_prepare_redirect(void *uap, void *mutatorThread);
@@ -39,6 +42,8 @@ void scalanative_gc_safepoint_poll_run_yield(void);
 uintptr_t scalanative_gc_safepoint_load_resume_pc(void);
 
 #else
+
+static inline void scalanative_gc_safepoint_trampoline_init(void) {}
 
 static inline bool
 scalanative_gc_safepoint_prepare_redirect(void *uap, void *mutatorThread) {
