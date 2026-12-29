@@ -267,9 +267,6 @@ run/t8199.scala
 run/i2337.scala
 run/i2337b.scala
 
-# Linking fails with unknown scala.Function0.apply
-run/i10068d.scala
-
 # Compiler plugin crash, structural call with an Array argument
 pos/i25947.scala
 run/i11043.scala
