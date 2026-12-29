@@ -64,7 +64,7 @@ object Interruptible {
       val thread = Thread.currentThread()
       thread.interruptible = operation
       // Pairs with the fence in Thread.notifyInterruptible.
-      if (isMultithreadingEnabled) atomic_thread_fence(memory_order_seq_cst)
+      VarHandle.fullFence()
       try operation.interruptBy(thread)
       catch {
         case failure: Throwable =>
