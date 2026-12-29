@@ -62,11 +62,15 @@ static void GC_CALLBACK pushCustomRoots(void) {
 void scalanative_GC_pause_collections(void) { GC_disable(); }
 void scalanative_GC_resume_collections(void) { GC_enable(); }
 
+// The low end of the stack set by set_running_stack, NULL on the own one
+static SN_ThreadLocal void *runningLow = NULL;
+
 #if GC_VERSION_MAJOR > 8 || (GC_VERSION_MAJOR == 8 && GC_VERSION_MINOR >= 2)
-void *scalanative_GC_current_stack_bottom(void) {
+void scalanative_GC_running_stack(void **low, void **bottom) {
     struct GC_stack_base base;
     GC_get_my_stackbottom(&base);
-    return base.mem_base;
+    *low = runningLow;
+    *bottom = base.mem_base;
 }
 
 static void *GC_CALLBACK setStackBottom(void *bottom) {
@@ -76,16 +80,23 @@ static void *GC_CALLBACK setStackBottom(void *bottom) {
 }
 
 void scalanative_GC_set_running_stack(void *low, void *bottom) {
-    (void)low;
+    runningLow = low;
     GC_call_with_alloc_lock(setStackBottom, bottom);
 }
 #elif !defined(_WIN32)
 // Before 8.2 the stack bottom of a thread cannot be moved. A thread found on
 // its registered alternate stack is scanned from its stack pointer to the
 // end of that stack instead, which is what a running coroutine needs.
-void *scalanative_GC_current_stack_bottom(void) { return NULL; }
+static SN_ThreadLocal void *runningBottom = NULL;
+
+void scalanative_GC_running_stack(void **low, void **bottom) {
+    *low = runningLow;
+    *bottom = runningBottom;
+}
 
 void scalanative_GC_set_running_stack(void *low, void *bottom) {
+    runningLow = low;
+    runningBottom = bottom;
     if (low == NULL)
         GC_register_altstack(NULL, 0, NULL, 0);
     else
@@ -93,7 +104,10 @@ void scalanative_GC_set_running_stack(void *low, void *bottom) {
                              (GC_word)((char *)bottom - (char *)low));
 }
 #else
-void *scalanative_GC_current_stack_bottom(void) { return NULL; }
+void scalanative_GC_running_stack(void **low, void **bottom) {
+    *low = runningLow;
+    *bottom = NULL;
+}
 
 void scalanative_GC_set_running_stack(void *low, void *bottom) {
     (void)low;

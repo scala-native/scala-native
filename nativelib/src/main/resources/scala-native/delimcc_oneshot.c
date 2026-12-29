@@ -51,6 +51,7 @@
 #include "delimcc_oneshot.h"
 #include "nativeThreadTLS.h"
 #include "stackOverflowGuards.h"
+#include "delimcc_stack.h"
 #include "gc/shared/GCHooks.h"
 #include "gc/shared/GCTypes.h"
 #include "gc/shared/AsanFakeStack.h"
@@ -108,16 +109,6 @@ extern void scalanative_continuation_entry(void);
         fputc('\n', stderr);                                                   \
         abort();                                                               \
     } while (0)
-
-// The stack fields of ThreadInfo.
-typedef struct StackBounds {
-    void *top;    // lowest usable address
-    void *bottom; // highest address
-    void *guardPage;
-    void *guardLow;
-    size_t size;
-    size_t maxSize;
-} StackBounds;
 
 typedef enum {
     THREAD, // the stack of a thread, never finishes
@@ -197,9 +188,13 @@ struct Coroutine {
     Coroutine *from; // the coroutine that last switched to this one
     CoroutineState state;
     ThreadInfo *thread; // owner of a THREAD coroutine
-    void *threadBottom; // of a THREAD coroutine, as the collector knows it
     void *mapping;      // start of the stack mapping this struct lives in
     StackBounds bounds;
+    /* The stack it continues on when it gets control, as ThreadInfo and the
+     * collector know it. Not `bounds` when it switched away while a
+     * multi-shot resume ran on a stack of its own, see delimcc_multishot.c. */
+    StackBounds running;
+    void *runningLow, *runningBottom;
     AsanFiber asan;
     // ThreadInfo.pendingStackOverflowException while this stack does not run.
     bool pendingOverflow;
@@ -298,32 +293,6 @@ static Lock sharedPoolLock = LOCK_INITIALIZER;
 // `bottom`, which is not read while `waitingTop` is unset.
 static StackSlot *freeSlots;
 static Lock slotsLock = LOCK_INITIALIZER;
-
-// Scans the frames of the fake stack that [from, to) points to.
-NO_SANITIZE static void scanFakeFrames(GC_ScanRangeFn *scan, void *ctx,
-                                       void *from, void *to,
-                                       void *asanFakeStack) {
-    if (asanFakeStack == NULL)
-        return;
-    for (void **it = from; it < (void **)to; it++) {
-        void *begin, *end;
-        if (AsanFakeStack_frame(asanFakeStack, *it, &begin, &end))
-            scan(ctx, begin, end);
-    }
-}
-
-// Skips the guard page: a frame larger than the room below the guard can
-// leave the stack pointer under it.
-static void scanStack(GC_ScanRangeFn *scan, void *ctx, void *top, void *bottom,
-                      void *guardPage, void *asanFakeStack) {
-    ThreadInfo guard = {.stackGuardPage = guardPage};
-    StackScanRange ranges[2];
-    int count = threadStackScanableRanges(top, bottom, &guard, ranges);
-    for (int i = 0; i < count; i++) {
-        scan(ctx, ranges[i].from, ranges[i].to);
-        scanFakeFrames(scan, ctx, ranges[i].from, ranges[i].to, asanFakeStack);
-    }
-}
 
 // GC_RootProviderFn: the stacks that wait for a coroutine.
 static void scanWaitingStacks(void *data, GC_ScanRangeFn *scan, void *ctx) {
@@ -472,40 +441,21 @@ static bool releasePages(Coroutine *coroutine) { return resetStack(coroutine); }
 
 static void reusePages(Coroutine *coroutine) { (void)coroutine; }
 #else
-// Low to high: an inaccessible page, room to handle a stack overflow, the
-// guard page that detects one (stackOverflowGuards.c), then the stack and
-// the coroutine itself. The room stays inaccessible until an overflow, so a
-// stack is two mappings to the system: Linux limits their number. Returns
-// NULL when the system refuses the mapping.
+// A stack mapped with mapStack, with the coroutine itself at its high end.
+// Returns NULL when the system refuses the mapping.
 static Coroutine *mapCoroutine(void) {
-    size_t page = resolvePageSize();
-    size_t size = STACK_SIZE + page;
-    int flags = MAP_PRIVATE | MAP_ANON;
-#ifdef __OpenBSD__
-    flags |= MAP_STACK; // required for stack memory there
-#endif
-    // Not elsewhere: on FreeBSD MAP_STACK maps a region the kernel grows on
-    // demand, which does not keep the guard set below.
-    char *low = mmap(NULL, size, PROT_READ | PROT_WRITE, flags, -1, 0);
-    if (low == MAP_FAILED)
+    StackBounds bounds;
+    char *low = mapStack(STACK_SIZE + resolvePageSize(), &bounds);
+    if (low == NULL)
         return NULL;
-    char *top = low + page;
-    char *guardPage = top + scalanative_StackOverflowGuards_size();
-    if (mprotect(low, (size_t)(guardPage + page - low), PROT_NONE) != 0) {
-        munmap(low, size);
-        return NULL;
-    }
     Coroutine *coroutine =
-        (Coroutine *)(((uintptr_t)low + size - sizeof(Coroutine)) &
+        (Coroutine *)(((uintptr_t)bounds.bottom - sizeof(Coroutine)) &
                       ~(uintptr_t)15);
-    size_t usable = (size_t)((char *)coroutine - top);
+    bounds.bottom = coroutine;
+    bounds.size = bounds.maxSize =
+        (size_t)((char *)coroutine - (char *)bounds.top);
     coroutine->mapping = low;
-    coroutine->bounds = (StackBounds){.top = top,
-                                      .bottom = coroutine,
-                                      .guardPage = guardPage,
-                                      .guardLow = top,
-                                      .size = usable,
-                                      .maxSize = usable};
+    coroutine->bounds = bounds;
     AsanFiber_init(&coroutine->asan, coroutine->bounds.top,
                    coroutine->bounds.bottom);
     coroutine->slot = acquireSlot();
@@ -1096,24 +1046,11 @@ const ContinuationsDebugInfo scalanative_continuations_debug_info = {
 // =============================
 // Switching
 
-static void captureBounds(ThreadState *thread, Coroutine *coroutine) {
-    ThreadInfo *info = thread->info;
-    coroutine->bounds = (StackBounds){.top = info->stackTop,
-                                      .bottom = info->stackBottom,
-                                      .guardPage = info->stackGuardPage,
-                                      .guardLow = info->stackGuardLow,
-                                      .size = info->stackSize,
-                                      .maxSize = info->maxStackSize};
-}
-
-static void applyBounds(ThreadState *thread, Coroutine *coroutine) {
-    ThreadInfo *info = thread->info;
-    info->stackTop = coroutine->bounds.top;
-    info->stackBottom = coroutine->bounds.bottom;
-    info->stackGuardPage = coroutine->bounds.guardPage;
-    info->stackGuardLow = coroutine->bounds.guardLow;
-    info->stackSize = coroutine->bounds.size;
-    info->maxStackSize = coroutine->bounds.maxSize;
+// Where a new coroutine starts: its own stack.
+static void startOnOwnStack(Coroutine *coroutine) {
+    coroutine->running = coroutine->bounds;
+    coroutine->runningLow = coroutine->mapping;
+    coroutine->runningBottom = coroutine->bounds.bottom;
 }
 
 // The page a scan of the parked stack has to skip. The guard region of a
@@ -1125,10 +1062,9 @@ static void *closedGuardPage(Coroutine *coroutine) {
                                               : coroutine->bounds.guardPage;
 }
 
-// Where the scan of a parked stack starts. A stack can be left while it runs
-// a multi-shot continuation from its heap fragment: its stack pointer is
-// then outside of it and the stack is scanned as a whole; the fragment is
-// scanned with the continuation that owns it.
+// Where the scan of a parked stack starts. A frame larger than the guard can
+// leave the stack pointer of a thread below its bounds; the stack is then
+// scanned as a whole.
 static void *scanTop(Coroutine *coroutine) {
     void *sp = coroutine->sp;
     if (coroutine->state == THREAD) {
@@ -1158,13 +1094,17 @@ static void *scanTop(Coroutine *coroutine) {
 #endif
 }
 
-// Read by the collector only while this thread is stopped at a safepoint.
+// Read by the collector only while this thread is stopped at a safepoint. A
+// coroutine that left a stack of a multi-shot resume waits on that one; the
+// resume keeps the part of its own stack below a root.
 static void addRoots(Coroutine *coroutine) {
     StackSlot *slot = coroutine->slot;
-    slot->bottom = coroutine->bounds.bottom;
-    slot->guardPage = closedGuardPage(coroutine);
+    bool elsewhere = coroutine->running.bottom != coroutine->bounds.bottom;
+    slot->bottom = coroutine->running.bottom;
+    slot->guardPage = elsewhere ? NULL : closedGuardPage(coroutine);
     slot->asanFakeStack = coroutine->asan.fakeStack;
-    atomic_store_explicit(&slot->waitingTop, scanTop(coroutine),
+    atomic_store_explicit(&slot->waitingTop,
+                          elsewhere ? coroutine->sp : scanTop(coroutine),
                           memory_order_relaxed);
 }
 
@@ -1179,17 +1119,14 @@ static ThreadState *arrive(Coroutine *self) {
     AsanFiber_arrive(&self->asan, &self->from->asan);
     ThreadState *thread = currentThread();
     thread->current = self;
-    applyBounds(thread, self);
+    applyStackBounds(thread->info, &self->running);
     scalanative_StackOverflowGuards_setPending(thread->info,
                                                self->pendingOverflow);
     scalanative_StackOverflowGuards_setGuardOpen(thread->info, self->guardOpen);
 #ifdef _WIN32
     thread->info->lastResortGuard = self->lastResortGuard;
 #endif
-    if (self->state == THREAD)
-        scalanative_GC_set_running_stack(NULL, self->threadBottom);
-    else
-        scalanative_GC_set_running_stack(self->mapping, self->bounds.bottom);
+    scalanative_GC_set_running_stack(self->runningLow, self->runningBottom);
     removeRoots(self);
     CoroutineState state = self->from->state;
     if (state != FINISHED && state != LEFT)
@@ -1202,9 +1139,11 @@ static inline __attribute__((always_inline)) ThreadState *
 switchTo(ThreadState *thread, Coroutine *self, Coroutine *target) {
     if (target->state == THREAD && target->thread != thread->info)
         FATAL("switch to the stack of another thread");
+    self->running = stackBoundsOf(thread->info);
+    scalanative_GC_running_stack(&self->runningLow, &self->runningBottom);
     // The stack of a thread can grow; the others have fixed bounds.
     if (self->state == THREAD)
-        captureBounds(thread, self);
+        self->bounds = self->running;
     self->pendingOverflow = thread->info->pendingStackOverflowException;
     self->guardOpen = thread->info->stackGuardOpen;
     target->from = self;
@@ -1225,7 +1164,6 @@ static Coroutine *currentCoroutine(ThreadState *thread) {
             FATAL("out of memory");
         self->state = THREAD;
         self->thread = thread->info;
-        self->threadBottom = scalanative_GC_current_stack_bottom();
         self->slot = acquireSlot();
 #ifdef _WIN32
         NT_TIB *tib = (NT_TIB *)NtCurrentTeb();
@@ -1394,6 +1332,7 @@ void *scalanative_continuation_oneshot_boundary(ContinuationBody *body,
             return NULL;
     }
     coroutine->pendingOverflow = false;
+    startOnOwnStack(coroutine);
     pauseCollections();
     coroutine->state = CREATED;
     coroutine->body = body;

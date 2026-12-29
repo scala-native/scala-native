@@ -13,7 +13,9 @@
 #include <stdint.h>
 #include "gc/shared/ThreadUtil.h"
 #include "gc/shared/AsanFakeStack.h"
+#include "gc/shared/GCHooks.h"
 #include "nativeThreadTLS.h"
+#include "delimcc_stack.h"
 
 /* AddressSanitizer addresses the locals of instrumented frames through
  * pointers kept in them, on its fake stack or on the real one. These are stale
@@ -264,6 +266,54 @@ handler_head_longjmp(int arg, ContinuationBoundaryLabel expected) {
     return _lh_longjmp(cur->buf, arg);
 }
 
+/* A resume, in its frame. Its stack fields are set when the fragment runs on
+ * a stack mapped for it; the stack of the resume is then saved here. */
+typedef struct ResumeStack {
+    void *mapping; // NULL while the fragment runs on the resumer's stack
+    size_t mappingSize;
+    StackBounds bounds;  // of the mapping
+    void *fragmentEnd;   // where the bottom boundary of the fragment returns
+    StackBounds resumer; // ThreadInfo's, while the fragment runs
+    void *resumerLow, *resumerBottom; // as the collector knows them
+    bool pendingOverflow, guardOpen;  // the resumer's ThreadInfo flags
+    bool paused; // collections are paused to switch back to the resumer
+    struct WaitingStack *waiting;
+    Handler *handler;         // of the resume
+    jmp_buf *escapeEnv;       // where exceptions escape to, see eh.c
+    struct ResumeStack *next; // of the enclosing resume that has a mapping
+} ResumeStack;
+
+// The innermost resume of this thread whose fragment runs on a mapping.
+static SN_ThreadLocal ResumeStack *resume_stacks = NULL;
+// Set by the resumer, taken before the fragment is installed.
+static SN_ThreadLocal ResumeStack *resume_stack_claim = NULL;
+// Collections stay paused until the fragment runs on its mapping.
+static SN_ThreadLocal bool resume_stack_switching = false;
+
+// Before code on the mapping of `rs` jumps back to the stack of the resume.
+static void resume_stack_leave(ResumeStack *rs) {
+    if (rs != NULL && rs->mapping != NULL && !rs->paused) {
+        scalanative_GC_pause_collections();
+        rs->paused = true;
+    }
+}
+
+// Before a boundary returns: the bottom one of a fragment that runs on a
+// mapping returns to the stack of the resume.
+__noinline static void resume_stack_boundary_returns(void *btm) {
+    ResumeStack *rs = resume_stacks;
+    if (rs != NULL && rs->fragmentEnd == btm)
+        resume_stack_leave(rs);
+}
+
+// Once the fragment runs: on its mapping, if it has one.
+__noinline static void resume_stack_entered(void) {
+    if (resume_stack_switching) {
+        resume_stack_switching = false;
+        scalanative_GC_resume_collections();
+    }
+}
+
 // =============================
 // Continuation exception escape state (shared by eh.c / eh.cpp)
 
@@ -277,6 +327,15 @@ void scalanative_continuation_exception_handler_set(
 struct ContinuationExceptionHandler
 scalanative_continuation_exception_handler() {
     return continuation_exception_handler;
+}
+
+// Before eh.c and eh.cpp jump to the handler, which is cleared.
+void scalanative_continuation_exception_handler_clear(void) {
+    ResumeStack *rs = resume_stacks;
+    if (rs != NULL && rs->escapeEnv == continuation_exception_handler.env)
+        resume_stack_leave(rs);
+    continuation_exception_handler =
+        (struct ContinuationExceptionHandler){NULL, NULL};
 }
 
 extern void *scalanative_continuation_exception_to_failure(Exception exception);
@@ -293,6 +352,9 @@ int scalanative_continuation_exception_escape(Exception exception) {
         if (result_slot == NULL)
             return 0;
         *result_slot = failure;
+        ResumeStack *rs = resume_stacks;
+        if (rs != NULL && rs->handler == head)
+            resume_stack_leave(rs);
     } else {
         head->result = failure;
         // Jumping to a boundary handler bypasses the normal pop path, so we
@@ -354,6 +416,7 @@ __continuation_boundary_impl(void **btm, ContinuationBody *body, void *arg) {
         h.result = body(l, (void *)body_arg);
         handler_pop(label);
     }
+    resume_stack_boundary_returns(h.stack_btm);
     return (void *)h.result;
 }
 
@@ -376,20 +439,6 @@ struct Continuation {
 
     volatile void **return_slot;
     lh_jmp_buf buf;
-
-    /* Heap blocks for the stack fragment, used when the carrier stack has no
-     * room for it. Layout: [block, +HEAP_FRAGMENT_SLACK, +size]; the copied
-     * fragment is at block+slack so the resumed code can grow the stack into
-     * the slack. Allocated via continuation_alloc_fn(alloc_arg), whose owner
-     * keeps them until the continuation is collected. A block is taken off
-     * this list, linked through its first word, while an invocation runs on
-     * it, so nested resumes get blocks of their own. */
-    void *idle_fragments;
-    atomic_flag fragments_lock;
-
-    /* alloc_arg passed at suspend; used at resume to allocate
-     * heap fragments via continuation_alloc_fn (non-moving GC). */
-    void *alloc_arg;
 
     char stack[];
 };
@@ -453,41 +502,25 @@ static inline void *clamp_ptr_to_fragment(void *p, void *frag_lo,
 
 // False when the boundary of `label` was entered on another stack than the
 // running one, so the frames up to it are not contiguous: a one-shot boundary
-// was entered in between, or the caller was resumed onto a heap fragment and
-// the boundary belongs to its resumer.
+// was entered in between, or the caller runs on a stack mapped for a resume
+// and the boundary belongs to its resumer.
 bool scalanative_continuation_multishot_on_current_stack(
     ContinuationBoundaryLabel label) {
-    // A resume handler has no stack_btm; the boundaries above it belong to
-    // the continuation being resumed, the ones below to whoever resumed it.
-    bool belowResume = false;
     Handler *it = handlers_load();
-    while (it != NULL && it->id != label) {
-        belowResume |= it->stack_btm == NULL;
+    while (it != NULL && it->id != label)
         it = it->next;
-    }
     // A missing label is reported by suspend.
     if (it == NULL || it->stack_btm == NULL)
         return true;
     uintptr_t top = (uintptr_t)currentThreadInfo.stackTop;
     uintptr_t bottom = (uintptr_t)currentThreadInfo.stackBottom;
     uintptr_t boundary = (uintptr_t)it->stack_btm;
-    uintptr_t sp = (uintptr_t)_lh_get_sp();
-    if (top == 0 || bottom == 0)
-        return true;
-    // Resumed onto a heap fragment, which the bounds do not describe: only
-    // its own boundaries are contiguous with the running frames.
-    if (sp < top || sp > bottom)
-        return !belowResume;
-    return top <= boundary && boundary <= bottom;
+    return top == 0 || bottom == 0 || (top <= boundary && boundary <= bottom);
 }
 
-#ifdef _WIN32
-extern size_t scalanative_StackOverflowGuards_size(void);
-#endif
-
 // False when resuming here would copy the continuation into the guard region.
-// Elsewhere such a resume runs on a heap fragment, but Windows does not unwind
-// exceptions through frames outside of the stack in the TEB.
+// Elsewhere such a resume runs on a stack mapped for it, but Windows does not
+// unwind exceptions through frames outside of the stack in the TEB.
 bool scalanative_continuation_multishot_fits(Continuation *continuation) {
 #ifdef _WIN32
     ThreadInfo *info = scalanative_currentThreadInfo();
@@ -504,7 +537,7 @@ bool scalanative_continuation_multishot_fits(Continuation *continuation) {
 
 // Whether a boundary or a resume of this thread is in progress on the stack
 // [low, high]. A handler is a local of the frame that pushed it, so a resume
-// onto a heap fragment is found through the frame that called it.
+// onto a mapped stack is found through the frame that called it.
 static bool handler_in(void *low, void *high) {
     uintptr_t lo = (uintptr_t)low, hi = (uintptr_t)high;
     for (Handler *it = handlers_load(); it != NULL; it = it->next) {
@@ -562,9 +595,6 @@ continuation_capture(ContinuationBoundaryLabel b, void *stack_top,
     continuation->stack_top = stack_top;
     continuation->handlers = head;
     continuation->size = stack_size;
-    continuation->idle_fragments = NULL;
-    atomic_flag_clear(&continuation->fragments_lock);
-    continuation->alloc_arg = alloc_arg;
     // C code in between may have redzones there
     Asan_unpoison(stack_top, (size_t)stack_size);
     memcpy(continuation->stack, continuation->stack_top, continuation->size);
@@ -627,6 +657,7 @@ void *scalanative_continuation_multishot_suspend(ContinuationBoundaryLabel b,
     if (_lh_setjmp(continuation->buf) == 0)
         continuation_run_suspended(b, f, arg, continuation);
     // We're back, ret_val should be populated.
+    resume_stack_entered();
     return ret_val;
 }
 
@@ -762,10 +793,6 @@ bool scalanative_continuation_multishot_frames_linked(
 }
 #endif
 
-/* Extra bytes below the copied fragment when using heap fallback, so the
- * resumed code can push new frames without SIGBUS. */
-#define HEAP_FRAGMENT_SLACK ((size_t)(64 * 1024))
-
 // Room for __continuation_resume_impl below the fragment it copies.
 #define RESUME_STACK_RESERVE ((size_t)(16 * 1024))
 
@@ -773,47 +800,7 @@ bool scalanative_continuation_multishot_frames_linked(
 // __continuation_resume_impl then lies where the fragment would be copied.
 static SN_ThreadLocal bool resume_fragment_unreserved = false;
 
-// The heap block an invocation runs on, released by its resumer once the
-// invocation has left it.
-typedef struct {
-    void *block;
-    size_t size;
-} FragmentClaim;
-
-static void fragments_lock(Continuation *continuation) {
-    while (atomic_flag_test_and_set_explicit(&continuation->fragments_lock,
-                                             memory_order_acquire))
-        ;
-}
-
-static void fragments_unlock(Continuation *continuation) {
-    atomic_flag_clear_explicit(&continuation->fragments_lock,
-                               memory_order_release);
-}
-
-static void *fragment_take(Continuation *continuation) {
-    fragments_lock(continuation);
-    void **block = continuation->idle_fragments;
-    if (block != NULL) {
-        continuation->idle_fragments = *block;
-        *block = NULL;
-    }
-    fragments_unlock(continuation);
-    return block;
-}
-
-static void fragment_give_back(Continuation *continuation, void *block) {
-    fragments_lock(continuation);
-    *(void **)block = continuation->idle_fragments;
-    continuation->idle_fragments = block;
-    fragments_unlock(continuation);
-}
-
-// Set by the resumer, taken before the fragment is installed.
-static SN_ThreadLocal volatile FragmentClaim *resume_fragment_claim = NULL;
-
-// Whether a fragment of `size` bytes fits on the stack below the caller. Not
-// when the caller itself runs on a heap fragment, outside of the bounds.
+// Whether a fragment of `size` bytes fits on the stack below the caller.
 NO_SANITIZE __attribute__((noinline)) static bool
 fragment_fits_on_stack(ptrdiff_t size) {
     ThreadInfo *ti = scalanative_currentThreadInfo();
@@ -822,6 +809,166 @@ fragment_fits_on_stack(ptrdiff_t size) {
     uintptr_t lo = (uintptr_t)ti->stackTop, hi = (uintptr_t)ti->stackBottom;
     uintptr_t sp = (uintptr_t)_lh_get_sp();
     return lo <= sp && sp < hi && sp - lo > (size_t)size + RESUME_STACK_RESERVE;
+}
+
+/* A fragment that does not fit on the running stack runs on a stack mapped
+ * for its resume: the thread runs there as on the stack of a one-shot
+ * continuation (delimcc_oneshot.c), with ThreadInfo and the collector told,
+ * and the part of the stack below the resume is a root meanwhile. Windows
+ * does not unwind exceptions through frames outside of the stack in the TEB,
+ * so a resume without room fails there before it starts, see
+ * scalanative_continuation_multishot_fits. */
+#ifndef _WIN32
+
+// Room for what the resumed code calls, as on a one-shot continuation stack
+#if UINTPTR_MAX > 0xffffffffu
+#define RESUME_STACK_ROOM ((size_t)1024 * 1024)
+#else
+#define RESUME_STACK_ROOM ((size_t)256 * 1024)
+#endif
+
+/* The part of a stack below a resume that runs elsewhere. Slots are never
+ * freed: a collection reads them, while no mutator changes them. */
+typedef struct WaitingStack {
+    _Atomic(void *) top; // NULL while the slot is free
+    void *bottom;
+    void *guardPage; // inaccessible, may lie inside [top, bottom)
+    void *asanFakeStack;
+    struct WaitingStack *nextFree;
+} WaitingStack;
+
+#define WAITING_STACKS_PER_BLOCK 64
+
+typedef struct WaitingStackBlock {
+    struct WaitingStackBlock *next;
+    WaitingStack stacks[WAITING_STACKS_PER_BLOCK];
+} WaitingStackBlock;
+
+static _Atomic(WaitingStackBlock *) waiting_stack_blocks = NULL;
+static WaitingStack *free_waiting_stacks = NULL;
+static atomic_flag waiting_stacks_lock = ATOMIC_FLAG_INIT;
+
+// GC_RootProviderFn
+static void scan_waiting_stacks(void *data, GC_ScanRangeFn *scan, void *ctx) {
+    (void)data;
+    for (WaitingStackBlock *block = atomic_load(&waiting_stack_blocks);
+         block != NULL; block = block->next) {
+        for (int i = 0; i < WAITING_STACKS_PER_BLOCK; i++) {
+            WaitingStack *it = &block->stacks[i];
+            void *top = atomic_load_explicit(&it->top, memory_order_relaxed);
+            if (top != NULL)
+                scanStack(scan, ctx, top, it->bottom, it->guardPage,
+                          it->asanFakeStack);
+        }
+    }
+}
+
+static WaitingStack *waiting_stack_acquire(void) {
+    while (atomic_flag_test_and_set_explicit(&waiting_stacks_lock,
+                                             memory_order_acquire))
+        ;
+    WaitingStack *it = free_waiting_stacks;
+    if (it == NULL) {
+        WaitingStackBlock *blocks = atomic_load(&waiting_stack_blocks);
+        if (blocks == NULL &&
+            !scalanative_GC_add_root_provider(scan_waiting_stacks, NULL))
+            DELIMCC_ERROR_ABORT("cannot register the stacks with the GC\n");
+        WaitingStackBlock *block = calloc(1, sizeof(WaitingStackBlock));
+        if (block == NULL)
+            DELIMCC_ERROR_ABORT("out of memory\n");
+        for (int i = WAITING_STACKS_PER_BLOCK - 1; i > 0; i--) {
+            block->stacks[i].nextFree = free_waiting_stacks;
+            free_waiting_stacks = &block->stacks[i];
+        }
+        block->next = blocks;
+        atomic_store(&waiting_stack_blocks, block);
+        it = &block->stacks[0];
+    } else {
+        free_waiting_stacks = it->nextFree;
+    }
+    atomic_flag_clear_explicit(&waiting_stacks_lock, memory_order_release);
+    return it;
+}
+
+static void waiting_stack_release(WaitingStack *it) {
+    atomic_store_explicit(&it->top, NULL, memory_order_relaxed);
+    while (atomic_flag_test_and_set_explicit(&waiting_stacks_lock,
+                                             memory_order_acquire))
+        ;
+    it->nextFree = free_waiting_stacks;
+    free_waiting_stacks = it;
+    atomic_flag_clear_explicit(&waiting_stacks_lock, memory_order_release);
+}
+
+#endif // !_WIN32
+
+#ifndef _WIN32
+// Maps a stack for a fragment of `size` bytes; aborts when the system refuses.
+static void resume_stack_map(ResumeStack *rs, size_t size) {
+    size_t page = resolvePageSize();
+    size_t stack = (size + RESUME_STACK_ROOM + page - 1) & ~(page - 1);
+    size_t mappingSize =
+        page + scalanative_StackOverflowGuards_size() + page + stack;
+    rs->mapping = mapStack(mappingSize, &rs->bounds);
+    if (rs->mapping == NULL)
+        DELIMCC_ERROR_ABORT("cannot map a stack of %zu bytes to resume a "
+                            "continuation of %zu bytes\n",
+                            mappingSize, size);
+    rs->mappingSize = mappingSize;
+}
+
+// Switches the thread to the mapping, from the resumer's stack at `sp`.
+// Collections stay paused until resume_stack_entered.
+static void resume_stack_enter(ResumeStack *rs, void *sp) {
+    ThreadInfo *info = scalanative_currentThreadInfo();
+    scalanative_GC_pause_collections();
+    rs->resumer = stackBoundsOf(info);
+    scalanative_GC_running_stack(&rs->resumerLow, &rs->resumerBottom);
+    rs->pendingOverflow = info->pendingStackOverflowException;
+    rs->guardOpen = info->stackGuardOpen;
+    WaitingStack *waiting = waiting_stack_acquire();
+    waiting->bottom = rs->resumer.bottom;
+    // Readable once open; the guard region of a continuation stack opens as
+    // a whole
+    waiting->guardPage = rs->guardOpen || rs->resumer.guardLow != NULL
+                             ? NULL
+                             : rs->resumer.guardPage;
+    waiting->asanFakeStack = AsanFakeStack_current();
+    atomic_store_explicit(&waiting->top, sp, memory_order_relaxed);
+    rs->waiting = waiting;
+    applyStackBounds(info, &rs->bounds);
+    scalanative_StackOverflowGuards_setPending(info, false);
+    scalanative_StackOverflowGuards_setGuardOpen(info, false);
+    scalanative_GC_set_running_stack(rs->mapping, rs->bounds.bottom);
+    rs->next = resume_stacks;
+    resume_stacks = rs;
+    resume_stack_switching = true;
+}
+#endif
+
+// Back on the stack of the resume: restores what resume_stack_enter changed
+// and unmaps the stack of the fragment.
+static void resume_stack_release(ResumeStack *rs) {
+#ifndef _WIN32
+    if (rs->mapping == NULL)
+        return;
+    resume_stack_leave(rs);
+    ThreadInfo *info = scalanative_currentThreadInfo();
+    applyStackBounds(info, &rs->resumer);
+    scalanative_StackOverflowGuards_setPending(info, rs->pendingOverflow);
+    scalanative_StackOverflowGuards_setGuardOpen(info, rs->guardOpen);
+    scalanative_GC_set_running_stack(rs->resumerLow, rs->resumerBottom);
+    waiting_stack_release(rs->waiting);
+    resume_stacks = rs->next;
+    rs->paused = false;
+    scalanative_GC_resume_collections();
+    // Instrumented frames that unwound may have left redzones there
+    Asan_unpoison(rs->mapping, rs->mappingSize);
+    munmap(rs->mapping, rs->mappingSize);
+    rs->mapping = NULL;
+#else
+    (void)rs;
+#endif
 }
 
 // Resumes the continuation to [tail - size, tail), returning to `ret_addr`.
@@ -835,44 +982,41 @@ void __continuation_resume_impl(void *tail, Continuation *continuation,
     void *target;             // our target stack
     void **new_return_slot;   // new return slot
     lh_jmp_buf return_buf;
-    int use_heap = 0;
+    bool mapped; // runs on a stack mapped for it
 
     target = (void *)((uintptr_t)tail - (uintptr_t)continuation->size);
     diff = continuation_address_diff(target, continuation->stack_top);
 
-    /* Use a heap-allocated fragment (reused from
-     * continuation->idle_fragments or newly allocated via
-     * continuation_alloc_fn) if the stack has no room: the resumer has then
-     * not reserved any, so this frame overlaps the target. Its owner keeps
-     * every block it allocated, so released blocks are reused, but a block
-     * still in use by an outer invocation is not shared. */
-    {
-        volatile FragmentClaim *claim = resume_fragment_claim;
-        resume_fragment_claim = NULL;
-        use_heap = resume_fragment_unreserved ||
-                   (uintptr_t)_lh_get_sp() > (uintptr_t)target;
-        resume_fragment_unreserved = false;
-        if (use_heap) {
-            size_t need = (size_t)continuation->size + HEAP_FRAGMENT_SLACK;
-            void *block = fragment_take(continuation);
-            if (block == NULL) {
-                block = continuation_alloc_fn((unsigned long)need,
-                                              continuation->alloc_arg);
-                if (block == NULL) {
-                    DELIMCC_ERROR_ABORT(
-                        "__continuation_resume_impl: continuation_alloc_fn("
-                        "%lu) failed for heap fallback; carrier stack "
-                        "overflow\n",
-                        (unsigned long)need);
-                }
-            }
-            if (claim != NULL) {
-                claim->block = block;
-                claim->size = need;
-            }
-            target = (char *)block + HEAP_FRAGMENT_SLACK;
-            diff = continuation_address_diff(target, continuation->stack_top);
-        }
+    /* Without room on the stack the resumer reserved none, so this frame
+     * overlaps the target: the fragment runs on a stack mapped for it. */
+    ResumeStack *rs = resume_stack_claim;
+    resume_stack_claim = NULL;
+    mapped = resume_fragment_unreserved ||
+             (uintptr_t)_lh_get_sp() > (uintptr_t)target;
+    resume_fragment_unreserved = false;
+    if (mapped) {
+#ifdef _WIN32
+        (void)rs;
+        DELIMCC_ERROR_ABORT("__continuation_resume_impl: no room on the stack "
+                            "for a continuation of %td bytes\n",
+                            continuation->size);
+#else
+        if (rs == NULL)
+            DELIMCC_ERROR_ABORT("__continuation_resume_impl: no room on the "
+                                "stack and no resume to map one for\n");
+        resume_stack_map(rs, (size_t)continuation->size);
+        // At the high end, as the stack of the resumer would have it: the
+        // frames that return from it are pushed above
+        uintptr_t size = (uintptr_t)continuation->size;
+        uintptr_t end = (uintptr_t)rs->bounds.bottom - 64;
+        uintptr_t at = ((end - size) & ~(uintptr_t)15) +
+                       ((uintptr_t)continuation->stack_top & 15);
+        if (at + size > end)
+            at -= 16;
+        target = (void *)at;
+        rs->fragmentEnd = (char *)target + size;
+        diff = continuation_address_diff(target, continuation->stack_top);
+#endif
     }
 
     // set up stuff
@@ -890,13 +1034,12 @@ void __continuation_resume_impl(void *tail, Continuation *continuation,
         target, tail, continuation, continuation->stack);
 #define fixed_addr(X)                                                          \
     continuation_rebase_ptr((const void *)(X), continuation->stack_top, target)
-/* When resuming to a heap fragment, rebased pointers can land outside the
+/* When resuming to a mapped stack, rebased pointers can land outside the
  * fragment (e.g. continuation_contains_stack_address uses above_slack);
  * clamp so we never store a pointer past the end of the fragment. */
 #define fixed_addr_clamped(X)                                                  \
-    (use_heap                                                                  \
-         ? clamp_ptr_to_fragment(fixed_addr(X), target, continuation->size)    \
-         : (fixed_addr(X)))
+    (mapped ? clamp_ptr_to_fragment(fixed_addr(X), target, continuation->size) \
+            : (fixed_addr(X)))
 #define fix_addr(X) X = fixed_addr_clamped(X)
 /**
  * Fix stack-derived registers in the saved jmp buffer.
@@ -1061,6 +1204,9 @@ void __continuation_resume_impl(void *tail, Continuation *continuation,
 #ifdef _WIN32
     rebase_saved_registers(return_buf, continuation->stack_top,
                            continuation->size, target, ret_addr);
+#else
+    if (mapped)
+        resume_stack_enter(rs, _lh_get_sp());
 #endif
     _lh_longjmp(return_buf, 1);
 #undef fixed_addr
@@ -1069,19 +1215,6 @@ void __continuation_resume_impl(void *tail, Continuation *continuation,
 #undef jmpbuf_fix_slot_if_stack_addr
 #undef jmpbuf_fix_general_registers
 #undef jmpbuf_fix
-}
-
-// Clears the heap block an invocation has left, so that the stale frames keep
-// nothing reachable, and gives it back for the next resume.
-static void release_fragment(Continuation *continuation,
-                             volatile FragmentClaim *claim) {
-    if (claim->block == NULL)
-        return;
-    // Instrumented frames that unwound may have left redzones there
-    Asan_unpoison(claim->block, claim->size);
-    memset(claim->block, 0, claim->size);
-    fragment_give_back(continuation, claim->block);
-    claim->block = NULL;
 }
 
 void *scalanative_continuation_multishot_resume(Continuation *continuation,
@@ -1102,12 +1235,9 @@ void *scalanative_continuation_multishot_resume(Continuation *continuation,
      * _URC_END_OF_STACK, eh.c/eh.cpp longjmps here. Handlers can nest across
      * nested resume calls, so we must restore the previous handler (instead of
      * blindly clearing TLS) on both normal and exceptional paths.
-     *
-     * An invocation that suspends past this resume never comes back here:
-     * its heap block, if any, is not reused.
      */
     volatile Exception caught = NULL;
-    volatile FragmentClaim claim = {.block = NULL};
+    volatile ResumeStack rs = {.mapping = NULL};
     jmp_buf exception_env;
     volatile Handler *saved_handlers = handlers_load();
     volatile ContinuationBoundaryLabel label = 0;
@@ -1119,7 +1249,7 @@ void *scalanative_continuation_multishot_resume(Continuation *continuation,
             handlers_store((Handler *)saved_handlers);
             resume_handler_pushed = 0;
         }
-        release_fragment(continuation, &claim);
+        resume_stack_release((ResumeStack *)&rs);
         scalanative_continuation_exception_handler_set(
             previous_exception_handler);
         return scalanative_continuation_exception_to_failure(caught);
@@ -1140,18 +1270,20 @@ void *scalanative_continuation_multishot_resume(Continuation *continuation,
     resume_handler_pushed = 1;
     if (_lh_setjmp(h.buf) == 0) {
         // Without room for the fragment the stack pointer must not move past
-        // the end of the stack; the fragment goes to the heap.
+        // the end of the stack; the fragment goes to a mapped one.
         resume_fragment_unreserved =
             !fragment_fits_on_stack(continuation->size);
         ptrdiff_t reserved =
             resume_fragment_unreserved ? 0 : continuation->size;
-        resume_fragment_claim = &claim;
+        rs.handler = &h;
+        rs.escapeEnv = &exception_env;
+        resume_stack_claim = (ResumeStack *)&rs;
         result = _lh_resume_entry(reserved, continuation, (void *)resume_out);
         handler_head_longjmp(1, label);
     }
     handlers_store((Handler *)saved_handlers);
     resume_handler_pushed = 0;
-    release_fragment(continuation, &claim);
+    resume_stack_release((ResumeStack *)&rs);
     scalanative_continuation_exception_handler_set(
         previous_exception_handler); /* normal return path */
 

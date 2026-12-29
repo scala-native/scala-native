@@ -308,10 +308,9 @@ object Continuations {
       var native: NativeContinuation = null
       private val memory = mutable.ArrayBuffer.empty[BlobArray]
 
-      // Resumes on other threads may allocate at the same time
       def alloc(size: CUnsignedLong): Ptr[?] =
         val blob = BlobArray.alloc(size.toInt)
-        memory.synchronized(memory += blob)
+        memory += blob
         blob.atUnsafe(0)
 
       def apply(value: R): T =
