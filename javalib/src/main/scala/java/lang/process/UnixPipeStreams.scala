@@ -154,14 +154,15 @@ private[process] final class UnixPipeOutputStream(fd: Int)
     if (closed) throw streamClosed()
     if (len > 0) {
       lock.lock()
-      try
-        Net.writeFd(
-          nfd,
-          buf.asInstanceOf[ByteArray].at(off),
-          len,
-          blocking = true
-        )
-      catch {
+      try {
+        // A failure after some bytes went out returns their count; the next
+        // call throws it, so a short write never passes as a full one.
+        var done = 0
+        while (done < len) {
+          val ptr = buf.asInstanceOf[ByteArray].at(off + done)
+          done += Net.writeFd(nfd, ptr, len - done, blocking = true)
+        }
+      } catch {
         case _: ClosedChannelException => throw streamClosed()
       } finally lock.unlock()
     }

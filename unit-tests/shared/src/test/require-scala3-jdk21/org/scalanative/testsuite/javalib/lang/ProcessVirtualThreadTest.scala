@@ -101,6 +101,21 @@ class ProcessVirtualThreadTest {
     }
   }
 
+  @Test def virtualWriteThatLosesItsReaderPartWayThrows(): Unit = {
+    if (isWindows) assumeTrue("needs head on PATH", ProcessUtils.onPath("head"))
+    // The child takes one byte and exits after the pipe filled up.
+    val p = start("sh", "-c", "sleep 0.3; head -c 1 >/dev/null")
+    val writer = new VBlocked({
+      val out = p.getOutputStream()
+      out.write(new Array[Byte](4 * 1024 * 1024))
+      out.flush()
+    })
+    writer.await() match {
+      case Left(_: IOException) => ()
+      case other                => fail(s"writer: $other")
+    }
+  }
+
   @Test def interruptDoesNotAbortVirtualRead(): Unit = {
     val p = start("cat")
     val in = p.getInputStream()

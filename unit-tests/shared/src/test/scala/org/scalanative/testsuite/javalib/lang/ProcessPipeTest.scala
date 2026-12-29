@@ -134,6 +134,17 @@ class ProcessPipeTest {
     assertIOException(writer.await())
   }
 
+  @Test def writeThatLosesItsReaderPartWayThrows(): Unit = {
+    // The child takes one byte and exits; the rest of the write cannot go out.
+    val p = start(sh("head -c 1 >/dev/null"))
+    val writer = new Blocked("writer")({
+      val out = p.getOutputStream()
+      out.write(new Array[Byte](4 * 1024 * 1024))
+      out.flush()
+    })
+    assertIOException(writer.await())
+  }
+
   @Test def writeAfterTheChildClosedStdinThrows(): Unit = {
     /* Without a SIGPIPE policy the write raises SIGPIPE and kills this test
      * program; it must fail with an IOException instead.
