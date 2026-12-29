@@ -5,7 +5,7 @@ import java.nio.file.{Path, Paths}
 
 import scala.collection.mutable
 
-import scala.scalanative.build.BuildTarget
+import scala.scalanative.build.{BuildTarget, TargetFunctionAttributes}
 import scala.scalanative.codegen.llvm.compat.os.OsCompat
 import scala.scalanative.codegen.{
   AllocationFastPath, ClassReference, GlobalSections, Lower,
@@ -389,7 +389,7 @@ private[codegen] abstract class AbstractCodeGen(
           case _                     => ()
         }
     }
-    if (!isDecl) fn ++= definitionAttrs
+    if (!isDecl) fn ++= definitionAttrs(attrs.targetFeatures)
     if (sanitized && !noAddressSanitize)
       add(ir.AttributeKind.SanitizeAddress)
     moduleBuilder.attributes.list(
@@ -401,13 +401,30 @@ private[codegen] abstract class AbstractCodeGen(
   /** Attributes of every function definition: frame pointers (see
    *  Metadata.keepFramePointers) and target attributes.
    */
-  private lazy val definitionAttrs: Seq[ir.Attribute] = {
+  private lazy val commonDefinitionAttrs: Seq[ir.Attribute] = {
     val framePointer =
       if (meta.keepFramePointers) Seq("frame-pointer" -> "non-leaf") else Nil
     (framePointer ++ meta.targetFunctionAttributes).map {
       case (k, v) => ir.Attribute.Str(k, v)
     }
   }
+
+  /** Attributes of a definition with target features of its own, already
+   *  resolved to names of LLVM, see build.TargetFeatures.
+   */
+  private def definitionAttrs(features: Seq[String]): Seq[ir.Attribute] =
+    if (features.isEmpty) commonDefinitionAttrs
+    else {
+      // The attribute replaces the default
+      val all = meta.buildConfig.defaultTargetFeatures ++ features.map("+" + _)
+      commonDefinitionAttrs.filter {
+        case ir.Attribute.Str(TargetFunctionAttributes.Features, _) => false
+        case _                                                      => true
+      } :+ ir.Attribute.Str(
+        TargetFunctionAttributes.Features,
+        all.mkString(",")
+      )
+    }
 
   /** `nonnull` and `dereferenceable` of a reference result. */
   private def returnAttrs(retty: nir.Type): ir.AttributeSetId = retty match {

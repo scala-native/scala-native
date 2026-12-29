@@ -34,7 +34,7 @@ private[scalanative] class Metadata(
 
   /** See `build.TargetFunctionAttributes` */
   final val targetFunctionAttributes: Seq[(String, String)] =
-    build.TargetFunctionAttributes(buildConfig, analysis)
+    build.TargetFunctionAttributes(buildConfig)
 
   /** Whole-program facts that code generation reads besides the definitions
    *  emitted to a file. Files generated with other facts are not reused, see

@@ -223,6 +223,20 @@ sealed trait Config {
       .contains(compilerConfig.configuredOrDetectedTriple.arch)
   }
 
+  /** Target attributes that clang gives to functions, empty when it fails. */
+  private[scalanative] lazy val targetFunctionAttributes
+      : Seq[(String, String)] = TargetFunctionAttributes.probe(this)
+
+  /** The `target-features` attribute that functions have by default. */
+  private[scalanative] lazy val defaultTargetFeatures: Option[String] =
+    targetFunctionAttributes.collectFirst {
+      case (TargetFunctionAttributes.Features, features) => features
+    }
+
+  /** LLVM names of the CPU features that all generated code can use. */
+  private[scalanative] lazy val guaranteedTargetFeatures: Set[String] =
+    defaultTargetFeatures.fold(Set.empty[String])(TargetFeatures.enabled)
+
   /** Generated code and the runtime keep frame pointers, and stack traces walk
    *  them. Compact unwind info on Apple arm64 needs them too. Outside Apple the
    *  walk trusts frame records only in our own image, which a static library

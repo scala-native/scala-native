@@ -29,7 +29,8 @@ import scala.collection.mutable
  */
 private[interflow] final class Frame(
     private var hasHandlers: Boolean,
-    private var hasStackallocs: Boolean
+    private var hasStackallocs: Boolean,
+    targetFeatures: Seq[String]
 ) {
   private var hoisting = false
   private val entryAllocations = mutable.ListBuffer.empty[nir.Inst.Let]
@@ -43,6 +44,12 @@ private[interflow] final class Frame(
     (!allocatesNextToHandlers(callee) || Frame.allocatesTransiently(callee)) &&
       !handlesNextToAllocations
   }
+
+  /** Whether the code of a callee can run in this method, which is compiled
+   *  only for the CPU features that it declares.
+   */
+  def hasFeaturesOf(callee: nir.Defn.Define): Boolean =
+    callee.attrs.targetFeatures.forall(targetFeatures.contains)
 
   private def allocatesNextToHandlers(callee: nir.Defn.Define): Boolean =
     callee.hasStackalloc && (hasHandlers || callee.hasUnwind)
@@ -98,7 +105,11 @@ private[interflow] final class Frame(
 
 private[interflow] object Frame {
   def of(defn: nir.Defn.Define): Frame =
-    new Frame(defn.hasUnwind, defn.hasStackalloc)
+    new Frame(
+      defn.hasUnwind,
+      defn.hasStackalloc,
+      defn.attrs.targetFeatures
+    )
 
   /** Whether every stack allocation of a method is a single element whose
    *  address is used only in the block that allocates it, and does not leave

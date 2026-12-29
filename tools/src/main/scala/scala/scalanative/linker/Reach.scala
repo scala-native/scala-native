@@ -394,11 +394,23 @@ private[linker] class Reach(
       case defn: nir.Defn.Define =>
         (resolveLinktimeDefine(_))
           .andThen(resolveDefineIntrinsics)
+          .andThen(resolveTargetFeatures)
           .apply(defn)
 
       case _ => defn
     }
   }
+
+  /** From now on the attribute lists only the features that the method needs on
+   *  top of the target's, by the names that LLVM uses.
+   */
+  private def resolveTargetFeatures(defn: nir.Defn.Define): nir.Defn.Define =
+    if (defn.attrs.targetFeatures.isEmpty) defn
+    else {
+      val resolved =
+        build.TargetFeatures.resolve(defn.attrs.targetFeatures)(config)
+      defn.copy(attrs = defn.attrs.withTargetFeatures(resolved))(defn.pos)
+    }
 
   private def resolveDefineIntrinsics(
       defn: nir.Defn.Define
