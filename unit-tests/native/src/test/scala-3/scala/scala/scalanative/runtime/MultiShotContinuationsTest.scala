@@ -91,14 +91,15 @@ class MultiShotContinuationsTest extends ContinuationsApiTest:
   private final val smallStack = 256L * 1024
   // Default thread stacks are smaller than these frames
   private final val captureStack = 64L * 1024 * 1024
-  // Elsewhere a resume without room fails, see the test above
-  private def resumesOnMappedStacks: Boolean =
-    !isWindows && isMultiShotContinuationsSupported && isMultithreadingEnabled
 
   // Too large for the stack of the thread, both resumes run on stacks mapped
   // for them
   @Test def nestedResumesOnMappedStacksDoNotShareFrames(): Unit =
-    if resumesOnMappedStacks then
+    // Resolved at link time, so no multi-shot code is linked elsewhere. On
+    // Windows a resume without room fails, see the test above
+    if !isWindows && isMultiShotContinuationsSupported &&
+        isMultithreadingEnabled
+    then
       val depth = largeDepth
       val capture = captureStack
       assertEquals(-1, onThread(capture)(boundary[Int](resumeNested(depth))))
@@ -126,7 +127,9 @@ class MultiShotContinuationsTest extends ContinuationsApiTest:
 
   // The frames up to a boundary of the resumer are not all on one stack
   @Test def resumeOnMappedStackCannotSuspendToItsResumer(): Unit =
-    if resumesOnMappedStacks then
+    if !isWindows && isMultiShotContinuationsSupported &&
+        isMultithreadingEnabled
+    then
       assertEquals(
         -1,
         onThread(captureStack)(boundary[Int](suspendToResumer(largeDepth)))
@@ -160,7 +163,9 @@ class MultiShotContinuationsTest extends ContinuationsApiTest:
 
   // An overflow reaches the guard of the mapped stack
   @Test def stackOverflowOnMappedStack(): Unit =
-    if resumesOnMappedStacks then
+    if !isWindows && isMultiShotContinuationsSupported &&
+        isMultithreadingEnabled
+    then
       val run: Int => Int = value => if value == 1 then overflowStack() else 0
       assertEquals(
         -1,
@@ -173,7 +178,9 @@ class MultiShotContinuationsTest extends ContinuationsApiTest:
 
   // What only the frames on the mapped stack refer to survives collections
   @Test def collectsOnMappedStack(): Unit =
-    if resumesOnMappedStacks then
+    if !isWindows && isMultiShotContinuationsSupported &&
+        isMultithreadingEnabled
+    then
       val run: Int => Int = _ => keepAcrossCollections()
       assertEquals(
         -1,
