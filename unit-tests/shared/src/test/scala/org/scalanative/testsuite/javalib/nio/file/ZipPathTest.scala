@@ -7,11 +7,13 @@ import org.junit.Assert._
 import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
-import org.scalanative.testsuite.utils.Platform.executingInJVM
+import org.scalanative.testsuite.utils.Platform.{
+  executingInJVM, executingInJVMOnLowerThanJDK
+}
 
 import ZipTestArchive._
 
-/* Paths of a zip file system. The expected values are the ones JDK 21 shows
+/* Paths of a zip file system. The expected values are the ones JDK 27 shows
  * for the archive of `standardEntries`.
  */
 class ZipPathTest {
@@ -30,8 +32,12 @@ class ZipPathTest {
       exists: Boolean = true
   )
 
+  // Older JDKs return null
+  private val emptyPathFileName =
+    if (executingInJVMOnLowerThanJDK(27)) null else ""
+
   private val pathCases = Seq(
-    P("", "", null, null, 1, "", "/"),
+    P("", "", emptyPathFileName, null, 1, "", "/"),
     P("/", "/", null, null, 0, "/", "/"),
     P("a", "a", "a", null, 1, "a", "/a"),
     P("/a", "/a", "a", "/", 1, "/a", "/a"),
