@@ -147,6 +147,66 @@ class ProviderTest {
     finally Security.removeProvider("SN-Dynamic")
   }
 
+  @Test def clearedProvider(): Unit = {
+    val p = new TestProvider("SN-Cleared")
+    p.put("key", "value")
+    p.clear()
+    assertNull(p.getService("MessageDigest", "SN-XOR"))
+    assertNull(p.getService("MessageDigest", "XOR"))
+    assertTrue(p.getServices().isEmpty())
+    assertNull(p.get("key"))
+    assertEquals("SN-Cleared", p.getName())
+    assertEquals("SN-Cleared", p.get("Provider.id name"))
+    assertEquals(4, p.size())
+  }
+
+  @Test def versions(): Unit =
+    Seq(
+      "1.2" -> 1.2,
+      "1.2.3" -> 1.2,
+      "1.2-SNAPSHOT" -> 1.2,
+      "1+7" -> 1.0,
+      "1-2.3" -> 1.0,
+      "-1" -> -1.0,
+      "1..2" -> 1.0,
+      "1.x" -> 0.0,
+      "" -> 0.0,
+      (null, 0.0)
+    ).foreach {
+      case (str, expected) =>
+        val p = new Provider("SN-Version", str, "") {}
+        assertEquals(str, expected, p.getVersion(), 0.0)
+        assertEquals(str, p.getVersionStr())
+    }
+
+  /** A provider which cannot create its implementation is skipped, unless it is
+   *  asked for.
+   */
+  @Test def failingProvider(): Unit = {
+    val failing = new TestProvider("SN-Failing", "SN-FAILS")
+    failing.replaceXor()
+    val working = new TestProvider("SN-Working", "SN-FAILS")
+    try {
+      Security.addProvider(failing)
+      assertThrows(
+        classOf[NoSuchAlgorithmException],
+        MessageDigest.getInstance("SN-FAILS")
+      )
+      Security.addProvider(working)
+      assertSame(
+        working,
+        MessageDigest.getInstance("SN-FAILS").getProvider()
+      )
+      assertThrows(
+        classOf[NoSuchAlgorithmException],
+        MessageDigest.getInstance("SN-FAILS", "SN-Failing")
+      )
+    } finally {
+      Security.removeProvider("SN-Failing")
+      Security.removeProvider("SN-Working")
+    }
+  }
+
   @Test def positions(): Unit = {
     val first = new TestProvider("SN-Position1")
     val second = new TestProvider("SN-Position2")

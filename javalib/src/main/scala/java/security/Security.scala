@@ -22,10 +22,12 @@ object Security {
   private object Installed {
     val providers = new CopyOnWriteArrayList[Provider]()
 
-    private val loaded = ju.ServiceLoader.load(classOf[Provider]).iterator()
+    // Skips providers which cannot be created
+    private val loaded =
+      ju.ServiceLoader.load(classOf[Provider]).stream().iterator()
     while (loaded.hasNext())
-      try insert(providers, loaded.next(), 0)
-      catch { case _: ju.ServiceConfigurationError => () }
+      try insert(providers, loaded.next().get(), 0)
+      catch { case _: Exception | _: ju.ServiceConfigurationError => () }
   }
 
   private def insert(
@@ -60,8 +62,11 @@ object Security {
 
   def addProvider(provider: Provider): Int = insertProviderAt(provider, 0)
 
-  def removeProvider(name: String): Unit =
-    Installed.providers.removeIf(_.getName() == name)
+  def removeProvider(name: String): Unit = {
+    val providers = Installed.providers
+    // The lock of insert, which relies on the size of the list
+    providers.synchronized(providers.removeIf(_.getName() == name))
+  }
 
   def getProviders(): Array[Provider] =
     Installed.providers.toArray(new Array[Provider](0))
@@ -84,17 +89,25 @@ object Security {
     ju.Collections.unmodifiableSet(names)
   }
 
-  /** The service of the first installed provider which has the algorithm. */
+  /** The result of `create` for the first installed provider which has the
+   *  algorithm, and for which `create` does not throw
+   *  `NoSuchAlgorithmException`.
+   */
   @throws[NoSuchAlgorithmException]
-  private[security] def getService(
-      tpe: String,
-      algorithm: String
-  ): Provider.Service = {
+  private[security] def fromProviders[T](tpe: String, algorithm: String)(
+      create: Provider.Service => T
+  ): T = {
+    var failure: NoSuchAlgorithmException = null
     val it = Installed.providers.iterator()
     while (it.hasNext()) {
       val service = it.next().getService(tpe, algorithm)
-      if (service != null) return service
+      if (service != null)
+        try return create(service)
+        catch {
+          case e: NoSuchAlgorithmException => if (failure == null) failure = e
+        }
     }
+    if (failure != null) throw failure
     throw new NoSuchAlgorithmException(
       algorithm + " " + tpe + " not available"
     )

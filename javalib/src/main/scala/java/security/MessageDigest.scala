@@ -79,14 +79,14 @@ object MessageDigest {
   /** A digest of the algorithm, by its standard name, an alias or an OID, in
    *  any case. The built-in digests come first: MD5, SHA-1, SHA-224, SHA-256,
    *  SHA-384, SHA-512, SHA-512/224 and SHA-512/256. Other algorithms come from
-   *  the first installed provider which has them.
+   *  the first installed provider which can create them.
    */
   @throws[NoSuchAlgorithmException]
   def getInstance(algorithm: String): MessageDigest = {
     Objects.requireNonNull(algorithm, "null algorithm name")
     val builtin = Digests.create(algorithm)
     if (builtin == null)
-      create(Security.getService("MessageDigest", algorithm), algorithm)
+      Security.fromProviders("MessageDigest", algorithm)(create(_, algorithm))
     else {
       builtin.mdAlgorithm = algorithm
       builtin

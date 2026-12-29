@@ -1,6 +1,6 @@
 package org.scalanative.testsuite.javalib.security
 
-import java.io.{ByteArrayInputStream, ByteArrayOutputStream}
+import java.io._
 import java.nio.ByteBuffer
 import java.security._
 import java.util.Arrays
@@ -102,6 +102,16 @@ class MessageDigestTest {
       assertEquals(0, directBuffer.remaining())
       assertArrayEquals(s"$alg direct", expected, direct.digest())
     }
+
+  @Test def largeBuffersWithoutArray(): Unit = {
+    val input = msg(20001)
+    val md = MessageDigest.getInstance("SHA-256")
+    val expected = md.digest(input)
+    val readOnly = ByteBuffer.wrap(input).asReadOnlyBuffer()
+    md.update(readOnly)
+    assertEquals(0, readOnly.remaining())
+    assertArrayEquals(expected, md.digest())
+  }
 
   @Test def digestLengths(): Unit = {
     val lengths = Seq(
@@ -266,6 +276,27 @@ class MessageDigestTest {
     out.write(input, 0, 10)
     assertEquals(1010, sink.size())
     assertArrayEquals(expected, out.getMessageDigest().digest())
+  }
+
+  /** Bytes which were not written do not count. */
+  @Test def digestOfFailedWrites(): Unit = {
+    var fails = true
+    val sink = new OutputStream {
+      override def write(b: Int): Unit = if (fails) throw new IOException()
+      override def write(b: Array[Byte], off: Int, len: Int): Unit =
+        if (fails) throw new IOException()
+    }
+    val input = msg(100)
+    val out = new DigestOutputStream(sink, MessageDigest.getInstance("SHA-256"))
+    assertThrows(classOf[IOException], out.write(input(0) & 0xff))
+    assertThrows(classOf[IOException], out.write(input, 1, 99))
+    fails = false
+    out.write(input(0) & 0xff)
+    out.write(input, 1, 99)
+    assertArrayEquals(
+      MessageDigest.getInstance("SHA-256").digest(input),
+      out.getMessageDigest().digest()
+    )
   }
 }
 

@@ -29,9 +29,12 @@ abstract class MessageDigestSpi {
         )
         input.position(limit)
       } else {
-        val tmp = new Array[Byte](input.remaining())
-        input.get(tmp)
-        engineUpdate(tmp, 0, tmp.length)
+        val tmp = new Array[Byte](Math.min(input.remaining(), 8192))
+        while (input.hasRemaining()) {
+          val n = Math.min(input.remaining(), tmp.length)
+          input.get(tmp, 0, n)
+          engineUpdate(tmp, 0, n)
+        }
       }
     }
   }

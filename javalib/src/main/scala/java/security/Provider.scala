@@ -23,11 +23,15 @@ abstract class Provider private (
   private val services = new ju.LinkedHashMap[String, Service]()
   private val aliased = new ju.HashMap[String, Service]()
 
+  putIdentity()
+
   // These also make providers differ in equals, which compares the entries
-  put("Provider.id name", String.valueOf(name))
-  put("Provider.id version", String.valueOf(versionStr))
-  put("Provider.id info", String.valueOf(info))
-  put("Provider.id className", getClass().getName())
+  private def putIdentity(): Unit = {
+    put("Provider.id name", String.valueOf(name))
+    put("Provider.id version", String.valueOf(versionStr))
+    put("Provider.id info", String.valueOf(info))
+    put("Provider.id className", getClass().getName())
+  }
 
   @deprecated("Use Provider(String, String, String)", "9")
   protected def this(name: String, version: Double, info: String) =
@@ -52,6 +56,16 @@ abstract class Provider private (
   def isConfigured(): Boolean = true
 
   override def toString(): String = name + " version " + versionStr
+
+  /** Removes all services and entries, except those which identify it. */
+  override def clear(): Unit = {
+    services.synchronized {
+      services.clear()
+      aliased.clear()
+    }
+    super.clear()
+    putIdentity()
+  }
 
   /** The service of `type` and `algorithm`, or one of its aliases, in any case,
    *  or null.
@@ -98,16 +112,21 @@ object Provider {
   private def key(tpe: String, algorithm: String): String =
     (tpe + "." + algorithm).toUpperCase()
 
-  /** The major and minor version, like 1.2 of "1.2.3", or 0. */
-  private def parseVersion(version: String): Double = {
-    val minor = version.indexOf('.')
-    val end = if (minor < 0) -1 else version.indexOf('.', minor + 1)
-    try
-      java.lang.Double.parseDouble(
-        if (end < 0) version else version.substring(0, end)
-      )
-    catch { case _: NumberFormatException => 0.0 }
-  }
+  /** The major and minor version, like 1.2 of "1.2.3" or "1.2-RC1", or 0. */
+  private def parseVersion(version: String): Double =
+    if (version == null) 0.0
+    else {
+      var dots = 0
+      var end = 0
+      while (end < version.length() && {
+            val c = version.charAt(end)
+            if (c == '.') dots += 1
+            // The first character may be a sign
+            dots < 2 && (end == 0 || (c != '-' && c != '+'))
+          }) end += 1
+      try java.lang.Double.parseDouble(version.substring(0, end))
+      catch { case _: NumberFormatException => 0.0 }
+    }
 
   /** An algorithm of a provider. Override `newInstance` to create its
    *  implementation. The default one instantiates the class `className`, which

@@ -16,13 +16,13 @@ class DigestOutputStream(
   def setMessageDigest(digest: MessageDigest): Unit = this.digest = digest
 
   override def write(b: Int): Unit = {
-    if (isOn) digest.update(b.toByte)
     out.write(b)
+    if (isOn) digest.update(b.toByte)
   }
 
   override def write(b: Array[Byte], off: Int, len: Int): Unit = {
-    if (isOn) digest.update(b, off, len)
     out.write(b, off, len)
+    if (isOn) digest.update(b, off, len)
   }
 
   def on(on: Boolean): Unit = isOn = on

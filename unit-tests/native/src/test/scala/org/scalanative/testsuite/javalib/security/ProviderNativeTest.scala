@@ -13,6 +13,11 @@ import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 class ServiceLoadedProvider
     extends ProviderTest.TestProvider("SN-ServiceLoaded", "SN-LOADED-XOR")
 
+/** A provider which `ServiceLoader` finds, but which cannot be created. */
+class ThrowingProvider extends Provider("SN-Throwing", "1.0", "") {
+  throw new IllegalStateException("cannot be created")
+}
+
 /** The built-in digests are no provider and come before every provider. */
 class ProviderNativeTest {
 
@@ -34,6 +39,8 @@ class ProviderNativeTest {
   @Test def serviceLoadedProvider(): Unit = {
     val names = Security.getProviders().map(_.getName()).toSeq
     assertTrue(names.toString, names.contains("SN-ServiceLoaded"))
+    // It comes after ThrowingProvider, which is skipped
+    assertFalse(names.toString, names.contains("SN-Throwing"))
     val md = MessageDigest.getInstance("SN-LOADED-XOR")
     assertEquals("SN-ServiceLoaded", md.getProvider().getName())
     assertEquals(
