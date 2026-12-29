@@ -702,18 +702,15 @@ abstract class EventQueueSuite {
       for (round <- 1 to 200) {
         await()
         val stop = new AtomicBoolean()
-        workerDone = false
         val other = worker(awaitOnceTaken(stop))
+        workerDone = false
         try {
           SetEvent(ev)
           awaitOnceTaken()
           other.get(Bound, TimeUnit.MILLISECONDS)
         } finally {
           stop.set(true)
-          other
-            .handle[Unit]((_, _) => ())
-            .get(Bound, TimeUnit.MILLISECONDS)
-          workerDone = true
+          workerDone = eventually(Bound)(other.isDone())
         }
         WaitableHandle.release(h)
         assertNotWaitable()
