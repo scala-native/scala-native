@@ -13,7 +13,13 @@ class AllocationFastPathTest extends CodeGenSpec {
 
   private def source(extra: String = "") = Map(
     "Main.scala" ->
-      s"""|final class P(val x: Int, val y: Int)
+      s"""|import scala.scalanative.unsafe._
+          |// Stands for Continuations, which are linked with this define
+          |@extern @define("__SCALANATIVE_DELIMCC_MULTISHOT")
+          |object MultiShot {
+          |  def handlersReset(): Unit = extern
+          |}
+          |final class P(val x: Int, val y: Int)
           |object OnceInit {
           |  @noinline def use(p: P): P = p
           |  var once = use(new P(1, 2))
@@ -228,8 +234,7 @@ class AllocationFastPathTest extends CodeGenSpec {
   }
 
   @Test def continuationsCallTheGC(): Unit = {
-    val module =
-      ir(identity, "Thread.ofVirtual().start(() => println(obj(2))).join()")
+    val module = ir(identity, "MultiShot.handlersReset()")
     // Without it the fast path is off anyway
     assumeTrue("clang without llvm.threadlocal.address", threadLocalAddress)
     assertCallsOnly(module)
