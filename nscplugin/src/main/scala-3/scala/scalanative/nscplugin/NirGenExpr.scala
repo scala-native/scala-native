@@ -1373,6 +1373,7 @@ trait NirGenExpr(using Context) {
         case SAFEZONE_ALLOC               => genSafeZoneAlloc(app)
         case CQUOTE                       => genCQuoteOp(app)
         case CLASS_FIELD_RAWPTR           => genClassFieldRawPtr(app)
+        case FIELD_RAWPTR                 => genFieldRawPtr(app)
         case SIZE_OF                      => genSizeOf(app)
         case ALIGNMENT_OF                 => genAlignmentOf(app)
         case REFLECT_SELECTABLE_SELECTDYN =>
@@ -1390,6 +1391,7 @@ trait NirGenExpr(using Context) {
           else if (NirPrimitives.isRawSizeCastOp(code))
             genRawSizeCastOp(app, code)
           else if (NirPrimitives.isUnsignedOp(code)) genUnsignedOp(app, code)
+          else if (NirPrimitives.isAtomicOp(code)) genAtomicOp(app, code)
           else {
             report.error(
               s"Unknown primitive operation: ${sym.fullName}(${fun.symbol.showName})",
@@ -1453,6 +1455,8 @@ trait NirGenExpr(using Context) {
 
       val tpe = tpt.typeOpt
       val sym = tpe.typeSymbol
+      if defnNir.AtomicClasses.contains(sym) then
+        report.error(AtomicInterop.Boxed, app.srcPos)
       if sym.isStruct then genApplyNewStruct(tpe, args)
       else if tpe.typeParams.isEmpty then {
         val ctor = fun.symbol
@@ -2602,6 +2606,45 @@ trait NirGenExpr(using Context) {
       buf.store(ty, ptr, value, unwind, memoryOrder)
     }
 
+    private def genAtomicOp(app: Apply, code: Int): nir.Val = {
+      import NirPrimitives._
+      given nir.SourcePosition = app.span
+      val Apply(fun, argsp) = app
+      val args = argsp.map(genExpr)
+      val info = fun.symbol.info
+      def ty = genType(info.paramInfoss.head(1))
+      def update(update: nir.AtomicUpdate) =
+        buf.atomicUpdate(update, ty, args(0), args(1), args(2), unwind)
+      (code: @switch) match {
+        case ATOMIC_LOAD =>
+          buf.atomicLoad(
+            genType(info.finalResultType),
+            args(0),
+            args(1),
+            unwind
+          )
+        case ATOMIC_STORE =>
+          buf.atomicStore(ty, args(0), args(1), args(2), unwind)
+        case ATOMIC_EXCHANGE  => update(nir.AtomicUpdate.Exchange)
+        case ATOMIC_FETCH_ADD => update(nir.AtomicUpdate.Add)
+        case ATOMIC_FETCH_SUB => update(nir.AtomicUpdate.Sub)
+        case ATOMIC_FETCH_AND => update(nir.AtomicUpdate.And)
+        case ATOMIC_FETCH_OR  => update(nir.AtomicUpdate.Or)
+        case ATOMIC_FETCH_XOR => update(nir.AtomicUpdate.Xor)
+        case ATOMIC_COMPARE_AND_SET | ATOMIC_WEAK_COMPARE_AND_SET |
+            ATOMIC_COMPARE_AND_EXCHANGE =>
+          val Seq(ptr, expected, value, success, failure) = args
+          val weak = code == ATOMIC_WEAK_COMPARE_AND_SET
+          val (found, stored) = buf
+            .cmpXchg(ty, ptr, expected, value, weak, success, failure, unwind)
+          if (code == ATOMIC_COMPARE_AND_EXCHANGE) found else stored
+        case ATOMIC_THREAD_FENCE =>
+          buf.atomicFence(args(0), singleThread = false)
+        case ATOMIC_SIGNAL_FENCE =>
+          buf.atomicFence(args(0), singleThread = true)
+      }
+    }
+
     private def genRawPtrElemOp(app: Apply): nir.Val = {
       given nir.SourcePosition = app.span
       val Apply(_, Seq(ptrp, offsetp)) = app
@@ -2929,6 +2972,28 @@ trait NirGenExpr(using Context) {
           report.error("Failed to interpret CQuote", app.sourcePos)
           nir.Val.Null
       }
+    }
+
+    /** The address of the field read by the argument, see AtomicInterop. */
+    private def genFieldRawPtr(app: Apply): nir.Val = {
+      given nir.SourcePosition = app.span
+      def address(tree: Tree): nir.Val = tree match {
+        case Typed(expr, _)                                => address(expr)
+        case TypeApply(Select(expr, nme.asInstanceOf_), _) => address(expr)
+        case Apply(fun, Nil)                               => address(fun)
+        case tree: Ident     => address(desugarIdent(tree))
+        case Select(qual, _) =>
+          val sym = tree.symbol
+          val receiver =
+            if sym.isScalaStatic then
+              buf.module(genModuleName(sym.owner), unwind)
+            else genExpr(qual)
+          buf.field(receiver, genMutableFieldName(sym), unwind)
+        case _ =>
+          report.error("Not a field of a class", app.srcPos)
+          nir.Val.Null
+      }
+      address(app.args.head)
     }
 
     def genClassFieldRawPtr(app: Apply): nir.Val = {

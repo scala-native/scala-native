@@ -99,7 +99,51 @@ object NirPrimitives {
 
   final val USES_LINKTIME_INTRINSIC = 1 + SAFEZONE_ALLOC
 
-  final val LastNirPrimitiveCode = USES_LINKTIME_INTRINSIC
+  final val ATOMIC_LOAD = 1 + USES_LINKTIME_INTRINSIC
+  final val ATOMIC_STORE = 1 + ATOMIC_LOAD
+  final val ATOMIC_EXCHANGE = 1 + ATOMIC_STORE
+  final val ATOMIC_FETCH_ADD = 1 + ATOMIC_EXCHANGE
+  final val ATOMIC_FETCH_SUB = 1 + ATOMIC_FETCH_ADD
+  final val ATOMIC_FETCH_AND = 1 + ATOMIC_FETCH_SUB
+  final val ATOMIC_FETCH_OR = 1 + ATOMIC_FETCH_AND
+  final val ATOMIC_FETCH_XOR = 1 + ATOMIC_FETCH_OR
+  final val ATOMIC_COMPARE_AND_SET = 1 + ATOMIC_FETCH_XOR
+  final val ATOMIC_WEAK_COMPARE_AND_SET = 1 + ATOMIC_COMPARE_AND_SET
+  final val ATOMIC_COMPARE_AND_EXCHANGE = 1 + ATOMIC_WEAK_COMPARE_AND_SET
+  final val ATOMIC_THREAD_FENCE = 1 + ATOMIC_COMPARE_AND_EXCHANGE
+  final val ATOMIC_SIGNAL_FENCE = 1 + ATOMIC_THREAD_FENCE
+
+  final val FIELD_RAWPTR = 1 + ATOMIC_SIGNAL_FENCE
+
+  final val LastNirPrimitiveCode = FIELD_RAWPTR
+
+  /** The atomic intrinsics, by name. Loads are by type. */
+  val AtomicIntrinsics: Seq[(String, Int)] =
+    Seq(
+      "Boolean",
+      "Byte",
+      "Short",
+      "Char",
+      "Int",
+      "Long",
+      "RawPtr",
+      "RawSize",
+      "Object"
+    )
+      .map(t => s"atomicLoad$t" -> ATOMIC_LOAD) ++ Seq(
+      "atomicStore" -> ATOMIC_STORE,
+      "atomicExchange" -> ATOMIC_EXCHANGE,
+      "atomicFetchAdd" -> ATOMIC_FETCH_ADD,
+      "atomicFetchSub" -> ATOMIC_FETCH_SUB,
+      "atomicFetchAnd" -> ATOMIC_FETCH_AND,
+      "atomicFetchOr" -> ATOMIC_FETCH_OR,
+      "atomicFetchXor" -> ATOMIC_FETCH_XOR,
+      "atomicCompareAndSet" -> ATOMIC_COMPARE_AND_SET,
+      "atomicWeakCompareAndSet" -> ATOMIC_WEAK_COMPARE_AND_SET,
+      "atomicCompareAndExchange" -> ATOMIC_COMPARE_AND_EXCHANGE,
+      "atomicThreadFence" -> ATOMIC_THREAD_FENCE,
+      "atomicSignalFence" -> ATOMIC_SIGNAL_FENCE
+    )
 
   def isNirPrimitive(code: Int): Boolean =
     code >= FirstNirPrimitiveCode && code <= LastNirPrimitiveCode
@@ -118,6 +162,9 @@ object NirPrimitives {
 
   def isRawSizeCastOp(code: Int): Boolean =
     code >= CAST_RAWSIZE_TO_INT && code <= CAST_LONG_TO_RAWSIZE
+
+  def isAtomicOp(code: Int): Boolean =
+    code >= ATOMIC_LOAD && code <= ATOMIC_SIGNAL_FENCE
 
   def isUnsignedOp(code: Int): Boolean =
     code >= DIV_UINT && code <= ULONG_TO_DOUBLE
@@ -227,6 +274,9 @@ class NirPrimitives(using ctx: Context)
     )
     defnNir.RuntimeSafeZoneAllocator_allocate.foreach(addPrimitive(_, SAFEZONE_ALLOC))
     defnNir.LinktimeIntrinsics.foreach(addPrimitive(_, USES_LINKTIME_INTRINSIC))
+    addPrimitives(defnNir.IntrinsicsInternal_fieldRawPtr, FIELD_RAWPTR)
+    for ((name, code) <- AtomicIntrinsics)
+      addPrimitives(defnNir.Intrinsics_alternatives(name), code)
     primitives
   }
 }
