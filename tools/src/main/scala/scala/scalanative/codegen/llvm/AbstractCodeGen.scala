@@ -1514,7 +1514,9 @@ private[codegen] abstract class AbstractCodeGen(
    * Clobbering lr also keeps the prologue before the poll, as Apple targets
    * need: the compact unwind info of a function describes its frame after the
    * prologue, while shrink-wrapping would leave a poll on a path before it.
-   * On x86_64 they get the same from rbp.
+   * On x86_64 they get the same from r15, a callee-saved register LLVM never
+   * reserves. Not from rbp: as the frame pointer, LLVM saves it around the
+   * poll instead, which leaves the landing pad 16 bytes off its frame.
    */
   private def pollAsm(canThrow: Boolean): ir.Value = {
     val aarch64 = meta.buildConfig.targetsAarch64
@@ -1522,7 +1524,7 @@ private[codegen] abstract class AbstractCodeGen(
       if (aarch64) ("ldr x16, [$0]", "x16")
       else ("movq $0, %r11\n\tmovq (%r11), %r11", "r11")
     val framed =
-      if (canThrow && !aarch64 && meta.buildConfig.targetsApple) Seq("rbp")
+      if (canThrow && !aarch64 && meta.buildConfig.targetsApple) Seq("r15")
       else Nil
     val thrown =
       if (!canThrow) Nil

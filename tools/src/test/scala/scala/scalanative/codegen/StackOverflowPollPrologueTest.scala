@@ -8,7 +8,8 @@ import scala.scalanative.build.Mode
 /** A stack overflow poll, which may throw, clobbers what the unwinder sets on
  *  the way to a landing pad: on aarch64 that includes lr, which also keeps the
  *  prologue before the poll, as the compact unwind info of Apple targets needs.
- *  On x86_64 Apple targets the frame pointer does the same.
+ *  On x86_64 Apple targets r15 does the same: not the frame pointer, which LLVM
+ *  would save around the poll, off the frame its landing pad expects.
  */
 class StackOverflowPollPrologueTest extends CodeGenSpec {
 
@@ -54,9 +55,9 @@ class StackOverflowPollPrologueTest extends CodeGenSpec {
     check("aarch64-unknown-linux-gnu", Seq("lr", "x17"), Nil)
   }
 
-  @Test def appleX86PollClobbersTheFramePointer(): Unit =
-    check("x86_64-apple-macosx10.15.0", Seq("rbp", "rcx"), Nil)
+  @Test def appleX86PollClobbersACalleeSavedRegister(): Unit =
+    check("x86_64-apple-macosx10.15.0", Seq("r15", "rcx"), Seq("rbp"))
 
   @Test def linuxX86PollKeepsShrinkWrapping(): Unit =
-    check("x86_64-unknown-linux-gnu", Seq("rcx"), Seq("rbp"))
+    check("x86_64-unknown-linux-gnu", Seq("rcx"), Seq("rbp", "r15"))
 }
