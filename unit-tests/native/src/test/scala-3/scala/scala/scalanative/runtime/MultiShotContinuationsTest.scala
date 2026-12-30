@@ -1,12 +1,16 @@
 package scala.scalanative.runtime
 
 import org.junit.Assert._
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 
-import scala.scalanative.annotation.nooptimize
+import scala.scalanative.annotation.TargetFeature.X86
+import scala.scalanative.annotation.{nooptimize, targetFeatures}
+import scala.scalanative.meta.CpuFeatures
 import scala.scalanative.meta.LinktimeInfo.{
   isMultiShotContinuationsSupported, isMultithreadingEnabled, isWindows
 }
+import scala.scalanative.simd.{Int32x16, Int32x8}
 import scala.scalanative.unsafe.*
 
 import Continuations.multi._
@@ -61,6 +65,51 @@ class MultiShotContinuationsTest extends ContinuationsApiTest:
       thread.join()
       assertEquals(depth + 1, result)
       assertEquals(depth + 2, Continuations.single.boundary[Int](resume(2)))
+
+  /** Resumes with the stack pointer at different distances from the place where
+   *  the continuation was captured.
+   */
+  private def checkVectorsInFrames(
+      suspended: (scala.Array[Int], (Int => Int) => Unit) => BoundaryLabel[
+        Int
+      ] ?=> Int
+  ): Unit =
+    @noinline @nooptimize
+    def resumeAt(depth: Int, resume: Int => Int, arg: Int): Int =
+      if depth == 0 then resume(arg)
+      else resumeAt(depth - 1, resume, arg + 1) - 1
+
+    val values = scala.Array.tabulate(16)(_ * 3)
+    var resume: Int => Int = null
+    assertEquals(-1, boundary[Int](suspended(values, resume = _)))
+    val expected = 2 * values.sum
+    for depth <- 0 until 8 do
+      assertEquals(expected + 5, resumeAt(depth, resume, 5))
+    if isMultithreadingEnabled then
+      // The large frames may not fit, they are then resumed in the heap
+      for stackSize <- Seq(64L, 512L) do
+        assertEquals(
+          expected + 7,
+          onThread(stackSize * 1024)(resumeAt(3, resume, 7))
+        )
+
+  // Functions that spill vectors align their frames to at most 64 bytes
+  @Test def keepsAlignmentOfFrames(): Unit =
+    if isMultiShotContinuationsSupported then
+      checkVectorsInFrames(MultiShotContinuationsTest.suspendAligned)
+
+  // Spilled vectors are read with instructions that need aligned addresses
+  @Test def keepsAlignmentOfFramesWithAvx2(): Unit =
+    if isMultiShotContinuationsSupported then
+      if CpuFeatures.has(X86.avx2) then
+        checkVectorsInFrames(MultiShotContinuationsTest.suspendWithAvx2)
+      else assumeTrue("needs an x86 CPU with AVX2", false)
+
+  @Test def keepsAlignmentOfFramesWithAvx512(): Unit =
+    if isMultiShotContinuationsSupported then
+      if CpuFeatures.has(X86.avx512f) then
+        checkVectorsInFrames(MultiShotContinuationsTest.suspendWithAvx512)
+      else assumeTrue("needs an x86 CPU with AVX-512", false)
 
   // At least 1.6 MB of frames, more than the default stack of a thread.
   // Only Windows checks the room left before copying the frames.
@@ -151,6 +200,32 @@ end MultiShotContinuationsTest
 object MultiShotContinuationsTest:
   var finallies = 0
 
+  @noinline def suspendAligned(
+      values: scala.Array[Int],
+      store: (Int => Int) => Unit
+  )(using BoundaryLabel[Int]): Int =
+    val offset = StackAddress.offsetIn64Bytes()
+    val arg = suspend[Int, Int] { k => store(k); -1 }
+    assertEquals(offset, StackAddress.offsetIn64Bytes())
+    2 * values.sum + arg
+
+  @targetFeatures(X86.avx2)
+  def suspendWithAvx2(values: scala.Array[Int], store: (Int => Int) => Unit)(
+      using BoundaryLabel[Int]
+  ): Int =
+    val a = Int32x8.load(values, 0)
+    val b = Int32x8.load(values, 8)
+    val arg = suspend[Int, Int] { k => store(k); -1 }
+    ((a + b) + (a + b)).sum + arg
+
+  @targetFeatures(X86.avx512f)
+  def suspendWithAvx512(values: scala.Array[Int], store: (Int => Int) => Unit)(
+      using BoundaryLabel[Int]
+  ): Int =
+    val a = Int32x16.load(values, 0)
+    val arg = suspend[Int, Int] { k => store(k); -1 }
+    (a + a).sum + arg
+
   @noinline def throwThrough(depth: Int): Unit =
     if depth == 0 then throw new IllegalStateException("escapes")
     else
@@ -161,6 +236,10 @@ object MultiShotContinuationsTest:
 
   val throwThroughFinallies: CFuncPtr0[Unit] =
     CFuncPtr0.fromScalaFunction(() => throwThrough(3))
+
+  @extern object StackAddress:
+    @name("scalanative_test_stack_offset_in_64_bytes")
+    def offsetIn64Bytes(): Int = extern
 
   @extern object NoUnwindInfo:
     @name("scalanative_test_call_without_unwind_info")
