@@ -385,7 +385,7 @@ private[scalanative] object NativeLib {
       IO.copyDirectory(source, target)
     }
     val files = IO.getAll(source, allFilesPattern(source))
-    val fileshash = IO.sha1files(files)
+    val fileshash = IO.sha1files(source, files)
     val fileshashPath = target.resolve("fileshash")
     def copied =
       Files.exists(target) &&
