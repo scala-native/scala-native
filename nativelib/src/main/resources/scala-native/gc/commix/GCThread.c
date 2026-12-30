@@ -154,11 +154,9 @@ void *GCThread_loop(void *arg) {
             break;
         case gc_sweep:
             GCThread_sweep(thread, heap, stats);
-            // The next collection does not have to wait for the write
-            thread->active = false;
-            Stats_WriteToFile(stats);
+            Stats_RequestWrite(stats);
             // The sweeps of the mutators
-            Stats_WriteToFile(Stats_OrNull(heap->stats));
+            Stats_RequestWrite(Stats_OrNull(heap->stats));
             break;
         }
         // hard fence before proceeding with the next phase
@@ -198,11 +196,9 @@ void *GCThread_loopMaster(void *arg) {
             break;
         case gc_sweep:
             GCThread_sweepMaster(thread, heap, stats);
-            // The next collection does not have to wait for the write
-            thread->active = false;
-            Stats_WriteToFile(stats);
+            Stats_RequestWrite(stats);
             // The sweeps of the mutators
-            Stats_WriteToFile(Stats_OrNull(heap->stats));
+            Stats_RequestWrite(Stats_OrNull(heap->stats));
             break;
         }
         // hard fence before proceeding with the next phase

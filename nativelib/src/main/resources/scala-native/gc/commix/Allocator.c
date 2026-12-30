@@ -429,7 +429,6 @@ INLINE
 word_t *Allocator_lazySweep(Allocator *allocator, Heap *heap, uint32_t size) {
     word_t *object = NULL;
     Stats_DefineOrNothing(stats, heap->stats);
-    Stats_WriteIfHalfFull(stats);
     Stats_RecordTime(stats, start_ns);
     while (object == NULL && heap->sweep.cursor < heap->sweep.limit) {
         Sweeper_LazySweep(heap);

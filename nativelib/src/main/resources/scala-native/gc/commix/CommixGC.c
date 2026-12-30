@@ -28,19 +28,24 @@
 
 void scalanative_afterexit() {
 #ifdef ENABLE_GC_STATS
-    Stats_OnExit(heap.stats);
-
     int gcThreadCount = heap.gcThreads.count;
     GCThread *gcThreads = (GCThread *)heap.gcThreads.all;
+    // All before waiting for the first, it can use up the time of the others
+    Stats_RequestWrite(heap.stats);
     for (int i = 0; i < gcThreadCount; i++) {
-        Stats_OnExit(gcThreads[i].stats);
+        Stats_RequestWrite(gcThreads[i].stats);
+    }
+    long long deadline_ms = Time_current_millis() + STATS_FILE_EXIT_TIMEOUT_MS;
+    Stats_AwaitWritten(heap.stats, deadline_ms);
+    for (int i = 0; i < gcThreadCount; i++) {
+        Stats_AwaitWritten(gcThreads[i].stats, deadline_ms);
     }
 #endif
 }
 
 #if defined(ENABLE_GC_STATS) && !defined(_WIN32)
-// The files belong to the parent, and its other threads can have been recording
-// or writing at the fork: the child would wait for them for good.
+// The files belong to the parent, and the threads writing them do not exist in
+// the child: its exit would wait for them in vain.
 static void disableStatsAfterFork(void) {
     heap.stats = NULL;
     GCThread *gcThreads = (GCThread *)heap.gcThreads.all;
@@ -70,8 +75,7 @@ NOINLINE void scalanative_GC_init() {
 #ifdef ENABLE_GC_STATS
     atexit(scalanative_afterexit);
 #ifndef _WIN32
-    if (heap.stats != NULL &&
-        pthread_atfork(NULL, NULL, disableStatsAfterFork) != 0)
+    if (pthread_atfork(NULL, NULL, disableStatsAfterFork) != 0)
         abort();
 #endif
 #endif

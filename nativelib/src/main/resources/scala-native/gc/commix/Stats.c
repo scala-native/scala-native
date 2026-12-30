@@ -42,7 +42,6 @@ void Stats_RecordEvent(Stats *stats, eventType eType, uint64_t start_ns,
                        uint64_t end_ns) {
     if (stats != NULL && start_ns != 0) {
         uint64_t index;
-        StatsFile_makeRoom(&stats->file);
         while (atomic_flag_test_and_set_explicit(&stats->recording,
                                                  memory_order_acquire))
             thread_yield();
@@ -57,19 +56,14 @@ void Stats_RecordEvent(Stats *stats, eventType eType, uint64_t start_ns,
 }
 
 INLINE
-void Stats_WriteToFile(Stats *stats) {
+void Stats_RequestWrite(Stats *stats) {
     if (stats != NULL)
-        StatsFile_write(&stats->file);
+        StatsFile_requestWrite(&stats->file);
 }
 
-void Stats_WriteIfHalfFull(Stats *stats) {
-    if (stats != NULL && StatsFile_isHalfFull(&stats->file))
-        StatsFile_write(&stats->file);
-}
-
-void Stats_OnExit(Stats *stats) {
+void Stats_AwaitWritten(Stats *stats, long long deadline_ms) {
     if (stats != NULL)
-        StatsFile_writeOnExit(&stats->file);
+        StatsFile_awaitWritten(&stats->file, deadline_ms);
 }
 #endif // ENABLE_GC_STATS
 

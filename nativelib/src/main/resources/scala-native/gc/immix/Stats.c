@@ -1,6 +1,7 @@
 #if defined(SCALANATIVE_GC_IMMIX)
 
 #include "Stats.h"
+#include "shared/Time.h"
 #include <inttypes.h>
 #include <stdio.h>
 
@@ -24,7 +25,6 @@ void Stats_RecordCollection(Stats *stats, uint64_t request_ns,
                             uint64_t start_ns, uint64_t nullify_start_ns,
                             uint64_t sweep_start_ns, uint64_t end_ns) {
     uint64_t index;
-    StatsFile_makeRoom(&stats->file);
     if (!StatsFile_nextRow(&stats->file, &index))
         return;
     stats->sync_time_ns[index] = start_ns - request_ns;
@@ -32,16 +32,13 @@ void Stats_RecordCollection(Stats *stats, uint64_t request_ns,
     stats->nullify_time_ns[index] = sweep_start_ns - nullify_start_ns;
     stats->sweep_time_ns[index] = end_ns - sweep_start_ns;
     StatsFile_recorded(&stats->file);
-}
-
-void Stats_WriteToFile(Stats *stats) {
-    if (stats != NULL)
-        StatsFile_write(&stats->file);
+    StatsFile_requestWrite(&stats->file);
 }
 
 void Stats_OnExit(Stats *stats) {
     if (stats != NULL)
-        StatsFile_writeOnExit(&stats->file);
+        StatsFile_awaitWritten(&stats->file, Time_current_millis() +
+                                                 STATS_FILE_EXIT_TIMEOUT_MS);
 }
 
 #endif

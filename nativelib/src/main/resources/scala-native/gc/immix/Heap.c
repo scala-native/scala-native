@@ -319,8 +319,6 @@ static bool Heap_collect(Heap *heap, Stack *stack, size_t allocationSize,
     MutatorThread_switchState(currentMutatorThread,
                               GC_MutatorThreadState_Managed);
 #endif
-    // Only now, a stalled write must not keep the other mutators stopped
-    Stats_WriteToFile(stats);
     WeakReferences_InvokeGCFinishedCallback();
     GC_LOG_INFO("GC collection finished in %" PRIu64 "ms",
                 (end_ns - start_ns) / 1000000);

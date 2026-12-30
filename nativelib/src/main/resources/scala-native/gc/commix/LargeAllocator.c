@@ -196,7 +196,6 @@ word_t *LargeAllocator_lazySweep(LargeAllocator *largeAllocator, Heap *heap,
                  (uint32_t)MathUtils_DivAndRoundUp(size, BLOCK_TOTAL_SIZE));
     // lazy sweep will happen
     Stats_DefineOrNothing(stats, heap->stats);
-    Stats_WriteIfHalfFull(stats);
     Stats_RecordTime(stats, start_ns);
     while (object == NULL && heap->sweep.cursor < heap->sweep.limit) {
         Sweeper_LazySweep(heap);

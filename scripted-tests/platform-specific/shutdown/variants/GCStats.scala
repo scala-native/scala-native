@@ -11,7 +11,7 @@ object Test {
     if (!LinktimeInfo.isWindows) args.head match {
       case "signal"  => signalled()
       case "fork"    => forked()
-      case "stalled" => stalled()
+      case "stalled" => stalled(args(1))
     }
 
   private def signalled(): Unit = {
@@ -36,7 +36,7 @@ object Test {
     println(if (failed) "failed" else "done")
   }
 
-  private def exits(pid: Int): Boolean = {
+  private def exits(pid: Int): Boolean = pid > 0 && {
     val status = stackalloc[CInt]()
     val deadline = System.nanoTime() + 10000000000L
     var result = 0
@@ -48,22 +48,17 @@ object Test {
     result == pid && !status == 0
   }
 
-  private def stalled(): Unit = {
-    // The first row written blocks now, empty lines are ignored
+  private def stalled(path: String): Unit = {
+    // The next row written blocks now, empty lines are ignored
     val pipe = Zone.acquire { implicit z =>
-      fcntl.open(
-        toCString(System.getenv("GC_STATS_FILE")),
-        fcntl.O_WRONLY | fcntl.O_NONBLOCK
-      )
+      fcntl.open(toCString(path), fcntl.O_WRONLY | fcntl.O_NONBLOCK)
     }
     val line = stackalloc[Byte]()
     !line = '\n'.toByte
     while (unistd.write(pipe, line, 1.toUSize) == 1) ()
 
-    new Thread(() => System.gc()).start()
-    Thread.sleep(200)
-    // More than Immix can keep
-    for (_ <- 1 to 200) System.gc()
+    // More than the collectors can keep
+    for (_ <- 1 to 1100) System.gc()
     println("done")
   }
 }

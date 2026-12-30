@@ -252,85 +252,130 @@ runTestGCStats := {
   else {
     implicit val conv: xsbti.FileConverter = Keys.fileConverter.value
     val cmd = nativeExecutable((Compile / nativeLink).value).toString
+    val isCommix = nativeConfig.value.gc == scala.scalanative.build.GC.commix
     val dir = Files.createTempDirectory("gc-stats")
 
-    def start(mode: String, stats: java.nio.file.Path): Process = {
-      val builder = new ProcessBuilder(cmd, mode)
-        .redirectError(ProcessBuilder.Redirect.INHERIT)
-      builder.environment().put("GC_STATS_FILE", stats.toString)
-      builder.environment().put("SCALANATIVE_GC_SYNC_TIMEOUT_MS", "2000")
-      builder.start()
+    type Path = java.nio.file.Path
+    def read(path: Path) = new String(Files.readAllBytes(path))
+
+    // One deadline for all that is expected of a program, nothing blocks here
+    class Program(name: String, args: Seq[String], stats: Path) {
+      private val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
+      private val out = Files.createTempFile(dir, "out", ".log")
+      val process: Process = {
+        val builder = new ProcessBuilder((cmd +: args): _*)
+          .redirectOutput(out.toFile())
+          .redirectError(ProcessBuilder.Redirect.INHERIT)
+        builder.environment().put("GC_STATS_FILE", stats.toString)
+        builder.environment().put("SCALANATIVE_GC_SYNC_TIMEOUT_MS", "2000")
+        builder.start()
+      }
+      def await(what: String)(condition: => Boolean): Unit =
+        while (!condition) {
+          assert(System.nanoTime() < deadline, s"$name: no $what in time")
+          Thread.sleep(10)
+        }
+      def awaitLines(lines: String*): Unit = await(lines.mkString(", ")) {
+        val exited = !process.isAlive()
+        val done = read(out) == lines.map(_ + "\n").mkString
+        assert(done || !exited, s"$name: exited, stdout: ${read(out)}")
+        done
+      }
+      def awaitExit(expected: Int): Unit = {
+        await("exit")(!process.isAlive())
+        assert(process.exitValue == expected, s"$name: ${process.exitValue}")
+      }
     }
-    def stdoutOf(proc: Process) = new java.io.BufferedReader(
-      new java.io.InputStreamReader(proc.getInputStream())
-    )
-    def awaitExit(mode: String, proc: Process, expected: Int): Unit = {
-      assert(proc.waitFor(30, TimeUnit.SECONDS), s"$mode: hung")
-      assert(proc.exitValue == expected, s"$mode: exit ${proc.exitValue}")
+    def withProgram(name: String, args: Seq[String], stats: Path)(
+        check: Program => Unit
+    ): Unit = {
+      val program = new Program(name, args, stats)
+      try check(program)
+      finally
+        if (program.process.isAlive())
+          program.process.destroyForcibly().waitFor(10, TimeUnit.SECONDS)
     }
-    def checkRows(mode: String, content: String): Unit = {
-      assert(content.endsWith("\n"), s"$mode: incomplete row")
+    def tool(command: String*): Unit = {
+      val process = new ProcessBuilder(command: _*).inheritIO().start()
+      try
+        assert(
+          process.waitFor(10, TimeUnit.SECONDS) && process.exitValue == 0,
+          command.mkString(" ")
+        )
+      finally process.destroyForcibly()
+    }
+    def checkRows(name: String, content: String): Unit = {
+      assert(content.endsWith("\n"), s"$name: incomplete row")
       val lines = content.split("\n").toList
-      assert(lines.size > 1, s"$mode: no rows")
+      assert(lines.size > 1, s"$name: no rows")
       val columns = lines.head.count(_ == ',')
-      assert(columns == 3, s"$mode: header ${lines.head}")
+      assert(columns == 3, s"$name: header ${lines.head}")
       lines.tail
         .find(!_.matches("([a-z_]+,-?[0-9]+|[0-9]+,[0-9]+),[0-9]+,[0-9]+"))
-        .foreach(line => throw new AssertionError(s"$mode: broken row $line"))
+        .foreach(line => throw new AssertionError(s"$name: broken row $line"))
     }
-    def read(path: java.nio.file.Path) = new String(Files.readAllBytes(path))
 
     // The stats of the first collection must not take the signal over
     for ((name, number) <- Seq("INT" -> 2, "TERM" -> 15)) {
       val stats = dir.resolve(name)
-      val proc = start("signal", stats)
-      try {
-        val out = stdoutOf(proc)
-        assert(out.readLine() == "ready", s"SIG$name: not ready")
-        // Already written while the program runs
-        checkRows("running", read(stats))
-        val kill =
-          new ProcessBuilder("kill", s"-$name", proc.pid().toString)
-        assert(kill.start().waitFor() == 0)
-        awaitExit(s"SIG$name", proc, 128 + number)
-        assert(out.readLine() == "hook", s"SIG$name: hook did not run")
+      withProgram(s"SIG$name", Seq("signal"), stats) { program =>
+        program.awaitLines("ready")
+        // Written while the program runs
+        program.await("rows")(read(stats).count(_ == '\n') > 1)
+        tool("kill", s"-$name", program.process.pid().toString)
+        program.awaitExit(128 + number)
+        program.awaitLines("ready", "hook")
         checkRows(s"SIG$name", read(stats))
-      } finally if (proc.isAlive()) proc.destroyForcibly().waitFor()
+      }
     }
 
-    // The children must not wait for a writer that only the parent has
-    locally {
-      val stats = dir.resolve("fork")
-      val proc = start("fork", stats)
-      try {
-        assert(stdoutOf(proc).readLine() == "done", "fork: a child failed")
-        awaitExit("fork", proc, 0)
-        checkRows("fork", read(stats))
-      } finally if (proc.isAlive()) proc.destroyForcibly().waitFor()
-    }
+    // The children must not wait for a writer that only the parent has. Only
+    // the files of the GC threads can be opened next to a directory.
+    val onlyThreads = Files.createDirectory(dir.resolve("only-threads"))
+    for ((stats, rows) <- Seq(
+          dir.resolve("fork") -> Some("fork"),
+          onlyThreads -> (if (isCommix) Some("only-threads.t0") else None)
+        ))
+      withProgram(s"fork, $stats", Seq("fork"), stats) { program =>
+        program.awaitLines("done")
+        program.awaitExit(0)
+        rows.foreach(name => checkRows(name, read(dir.resolve(name))))
+      }
 
-    // Nobody reads the pipe: its writer stalls, the other threads go on
-    locally {
-      val pipe = dir.resolve("pipe")
-      assert(new ProcessBuilder("mkfifo", pipe.toString).start().waitFor() == 0)
-      val proc = start("stalled", pipe)
-      try {
-        val in = Files.newInputStream(pipe)
-        try {
-          assert(stdoutOf(proc).readLine() == "done", "stalled: aborted")
-          val content = new java.io.ByteArrayOutputStream()
-          val buffer = new Array[Byte](8192)
-          Iterator
-            .continually(in.read(buffer))
-            .takeWhile(_ >= 0)
-            .foreach(content.write(buffer, 0, _))
-          awaitExit("stalled", proc, 0)
-          checkRows(
-            "stalled",
-            content.toString("UTF-8").replaceAll("\n+", "\n")
-          )
-        } finally in.close()
-      } finally if (proc.isAlive()) proc.destroyForcibly().waitFor()
+    // Neither collections nor the exit wait for a pipe nobody reads
+    for (suffix <- if (isCommix) Seq("", ".t0") else Seq("");
+        drained <- Seq(true, false)) {
+      val name = s"stalled$suffix, drained: $drained"
+      val stats = dir.resolve(s"stalled$suffix-$drained")
+      val pipe = dir.resolve(s"${stats.getFileName}$suffix")
+      val content = Files.createTempFile(dir, "content", ".csv")
+      tool("mkfifo", pipe.toString)
+      // Lets the program open the pipe, but reads it only after a line
+      val reader = new ProcessBuilder(
+        "sh",
+        "-c",
+        "exec 3<\"$0\"; read -r line && cat <&3",
+        pipe.toString
+      ).redirectOutput(content.toFile())
+        .redirectError(ProcessBuilder.Redirect.INHERIT)
+        .start()
+      try
+        withProgram(name, Seq("stalled", pipe.toString), stats) { program =>
+          program.awaitLines("done")
+          if (drained) {
+            reader.getOutputStream().write('\n')
+            reader.getOutputStream().flush()
+          }
+          program.awaitExit(0)
+          if (drained) {
+            program.await("end of the pipe")(!reader.isAlive())
+            checkRows(
+              name,
+              read(content).replaceAll("\n+", "\n").stripPrefix("\n")
+            )
+          }
+        }
+      finally reader.destroyForcibly()
     }
   }
 }

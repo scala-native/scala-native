@@ -20,8 +20,6 @@ bool Stats_Init(Stats *stats, const char *statsFile);
 void Stats_RecordCollection(Stats *stats, uint64_t request_ns,
                             uint64_t start_ns, uint64_t nullify_start_ns,
                             uint64_t sweep_start_ns, uint64_t end_ns);
-// A safepoint, see StatsFile_write
-void Stats_WriteToFile(Stats *stats);
 void Stats_OnExit(Stats *stats);
 
 #endif // IMMIX_STATS_H

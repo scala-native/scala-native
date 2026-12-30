@@ -302,8 +302,7 @@ bool Heap_Collect(Heap *heap, bool allowHeapGrowth, bool clearSoftReferences) {
     MutatorThread_switchState(currentMutatorThread,
                               GC_MutatorThreadState_Managed);
 #endif
-    // Only now, a stalled write must not keep the other mutators stopped
-    Stats_WriteToFile(stats);
+    Stats_RequestWrite(stats);
     WeakReferences_InvokeGCFinishedCallback();
     return true;
 }

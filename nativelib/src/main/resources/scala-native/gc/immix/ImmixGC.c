@@ -26,8 +26,8 @@
 void scalanative_afterexit() { Stats_OnExit(heap.stats); }
 
 #ifndef _WIN32
-// The file belongs to the parent, and another thread of it can have been
-// writing at the fork: the child would wait for that thread for good.
+// The file belongs to the parent, and the thread writing it does not exist in
+// the child: its exit would wait for that thread in vain.
 static void disableStatsAfterFork(void) { heap.stats = NULL; }
 #endif
 

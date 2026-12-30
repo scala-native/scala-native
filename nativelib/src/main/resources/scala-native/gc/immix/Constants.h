@@ -3,6 +3,6 @@
 
 #include "immix_commix/Constants.h"
 
-#define STATS_MEASUREMENTS 100
+#define STATS_MEASUREMENTS 1000
 
 #endif // IMMIX_CONSTANTS_H

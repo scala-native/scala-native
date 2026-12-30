@@ -223,9 +223,10 @@ File the statistics of each collection are written to. A relative path is
 resolved against the working directory of the running program. An empty
 environment variable disables the statistics set in the build.
 
-The statistics are written after each collection. The program does not wait for
-a file that takes no more data, such as a pipe nobody reads: some statistics are
-lost then, with a warning. A forked child process does not write any.
+A background thread writes the statistics after each collection. Collections do
+not wait for it: when the file takes no more data, such as a pipe nobody reads,
+some statistics are lost, with a warning. The exit of the program waits for it
+for one second at most. A forked child process does not write any statistics.
 
 Environment variable: `GC_STATS_FILE`
 
