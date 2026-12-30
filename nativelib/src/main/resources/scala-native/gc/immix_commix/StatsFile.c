@@ -12,7 +12,7 @@
 #include "shared/ScalaNativeGC.h"
 #include "shared/ThreadUtil.h"
 #include "shared/Time.h"
-#include <errno.h>
+#include "shared/WriteFully.h"
 #include <fcntl.h>
 #include <inttypes.h>
 #include <stdio.h>
@@ -52,33 +52,6 @@ static void sleepMillisecond(void) {
 #endif
 }
 
-// What cannot be written is lost, as there is nobody to report it to
-static void writeFully(int fd, const char *data, size_t length) {
-    while (length > 0) {
-#ifdef _WIN32
-        int count = _write(fd, data, (unsigned int)length);
-#else
-        ssize_t count = write(fd, data, length);
-        if (count < 0 && errno == EINTR)
-            continue;
-#endif
-        if (count <= 0)
-            return;
-        data += count;
-        length -= (size_t)count;
-    }
-}
-
-// Only this thread may log it, as the log can be the same stalled pipe. After a
-// write, that pipe is read again. The exit waits until `written` is updated.
-static void warnIfDropped(StatsFile *file) {
-    if (!file->warned && atomic_load(&file->dropped)) {
-        file->warned = true;
-        GC_LOG_WARN("GC stats are recorded faster than they can be written to "
-                    "the file, some are lost");
-    }
-}
-
 static void writeRows(StatsFile *file) {
     uint64_t next = atomic_load_explicit(&file->written, memory_order_relaxed);
     uint64_t end = atomic_load(&file->recorded);
@@ -93,9 +66,19 @@ static void writeRows(StatsFile *file) {
                                         buffer + length, STATS_FILE_MAX_ROW);
         }
         writeFully(file->fd, buffer, length);
-        warnIfDropped(file);
         atomic_store(&file->written, next);
     }
+}
+
+// Only the writing thread may log it, as the log can be a stalled pipe too
+static void warnIfDropped(StatsFile *file) {
+    if (!atomic_load(&file->dropped) || atomic_load(&file->warned))
+        return;
+    // Not to lose the rows recorded in the meantime if the log stalls
+    writeRows(file);
+    GC_LOG_WARN("GC stats are recorded faster than they can be written to the "
+                "file, some are lost");
+    atomic_store(&file->warned, true);
 }
 
 // Not a mutator nor a GC thread: nothing waits for it, but for a while at exit
@@ -108,6 +91,7 @@ static void *writerLoop(void *arg) {
         // Before reading the rows, those recorded later request another write
         atomic_store(&file->requested, false);
         writeRows(file);
+        warnIfDropped(file);
     }
     return NULL;
 }
@@ -162,7 +146,7 @@ bool StatsFile_open(StatsFile *file, const char *path, const char *header,
     atomic_init(&file->headerWritten, false);
     atomic_init(&file->requested, false);
     atomic_init(&file->dropped, false);
-    file->warned = false;
+    atomic_init(&file->warned, false);
     if (!openSemaphore(file) || !startWriter(file)) {
         GC_LOG_WARN("Failed to start writing GC stats file: %s", path);
         closeFile(file->fd);
@@ -180,7 +164,8 @@ static uint64_t pendingRows(StatsFile *file) {
 bool StatsFile_nextRow(StatsFile *file, uint64_t *index) {
     if (pendingRows(file) >= file->capacity) {
         // Logging could block as well, the writing thread warns
-        atomic_store(&file->dropped, true);
+        if (!atomic_exchange(&file->dropped, true))
+            semaphore_unlock(file->wakeUp);
         return false;
     }
     *index = atomic_load_explicit(&file->recorded, memory_order_relaxed) %
@@ -210,8 +195,10 @@ void StatsFile_awaitWritten(StatsFile *file, long long deadline_ms) {
             GC_MutatorThreadState_Unmanaged);
 #endif
     uint64_t recorded = atomic_load(&file->recorded);
+    bool dropped = atomic_load(&file->dropped);
     while ((!atomic_load(&file->headerWritten) ||
-            atomic_load(&file->written) < recorded) &&
+            atomic_load(&file->written) < recorded ||
+            (dropped && !atomic_load(&file->warned))) &&
            Time_current_millis() < deadline_ms)
         sleepMillisecond();
 }

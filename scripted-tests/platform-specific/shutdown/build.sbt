@@ -367,9 +367,9 @@ runTestGCStats := {
       ).redirectOutput(content.toFile())
         .redirectError(ProcessBuilder.Redirect.INHERIT)
         .start()
-      // The GC must not log to a stalled stderr either
+      // The GC logs to a stalled stderr: a pipe nobody reads, or the same one
       val stderr =
-        if (drained) ProcessBuilder.Redirect.INHERIT
+        if (drained) ProcessBuilder.Redirect.PIPE
         else ProcessBuilder.Redirect.appendTo(pipe.toFile())
       try
         withProgram(name, Seq("stalled", pipe.toString), stats, stderr) {

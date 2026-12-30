@@ -11,6 +11,7 @@
 
 #include "shared/Log.h"
 #include "shared/GCConfig.h"
+#include "shared/WriteFully.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
@@ -206,7 +207,11 @@ void GC_Log_Write(GC_LogLevel level, const char *prefix, const char *format,
     }
     buffer[offset] = '\0';
 
-    // Single atomic write
-    fputs(buffer, GC_logOutput);
-    fflush(GC_logOutput);
+    // Single atomic write. If nobody reads the output, fputs would block while
+    // holding the lock of the stream, which exit() waits for.
+#ifdef _WIN32
+    writeFully(_fileno(GC_logOutput), buffer, (size_t)offset);
+#else
+    writeFully(fileno(GC_logOutput), buffer, (size_t)offset);
+#endif
 }

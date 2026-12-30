@@ -28,12 +28,12 @@ typedef struct {
     atomic_uint_least64_t recorded;
     atomic_uint_least64_t written;
     atomic_bool headerWritten;
-    // Wakes up the writing thread, unlocked only if not `requested` yet
+    // Wakes up the writing thread, for rows only if not `requested` yet
     semaphore_t wakeUp;
     atomic_bool requested;
+    // If any rows were lost, and if the writing thread has logged it
     atomic_bool dropped;
-    // Of the dropped rows, only used by the writing thread
-    bool warned;
+    atomic_bool warned;
 } StatsFile;
 
 // False if the file cannot be written, it must not be used then. The header and
@@ -53,9 +53,10 @@ void StatsFile_requestWrite(StatsFile *file);
 // How long the exit of the process waits for all its files together
 #define STATS_FILE_EXIT_TIMEOUT_MS 1000
 
-/* Waits until the rows recorded so far are written, their write has to be
- * requested before. Gives up once Time_current_millis reaches the deadline. The
- * calling thread must not run managed code afterwards. */
+/* Waits until the rows recorded so far are written, and the loss of others is
+ * logged. The write has to be requested before. Gives up once
+ * Time_current_millis reaches the deadline. The calling thread must not run
+ * managed code afterwards. */
 void StatsFile_awaitWritten(StatsFile *file, long long deadline_ms);
 
 #endif // IMMIX_COMMIX_STATS_FILE_H
