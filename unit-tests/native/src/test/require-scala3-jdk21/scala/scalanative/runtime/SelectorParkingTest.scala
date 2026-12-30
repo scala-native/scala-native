@@ -3,8 +3,6 @@ package scala.scalanative.runtime
 import java.nio.channels.Selector
 import java.util.concurrent._
 
-import scala.jdk.CollectionConverters._
-
 import org.junit.Assert._
 import org.junit.Assume._
 import org.junit.{BeforeClass, Test}
@@ -12,7 +10,7 @@ import org.junit.{BeforeClass, Test}
 import scala.scalanative.junit.utils.AssumesHelper
 import scala.scalanative.runtime.io.IOTestUtils.raiseFdLimit
 
-/* K9: a virtual thread blocked in Selector.select unmounts (parks on the
+/* A virtual thread blocked in Selector.select unmounts (parks on the
  * selector's queue descriptor), so many of them do not grow the carrier pool.
  */
 object SelectorParkingTest {
@@ -25,12 +23,10 @@ object SelectorParkingTest {
   }
 
   final val Bound = 60000L // ms
-
-  def aliveThreads(): Int =
-    NativeThread.Registry.aliveThreadsIterator.asScala.size
 }
 
 class SelectorParkingTest {
+  import IOPollerTest.aliveThreads
   import SelectorParkingTest._
 
   @Test def manyVirtualSelectsDoNotPinCarriers(): Unit = {

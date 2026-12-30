@@ -9,7 +9,7 @@ import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 
-/* C2, C6, S2: non-blocking mode of SocketChannel and ServerSocketChannel. */
+/* Non-blocking mode of SocketChannel and ServerSocketChannel. */
 class NonBlockingChannelTest {
   import NetChannelTestUtils._
 
@@ -65,7 +65,7 @@ class NonBlockingChannelTest {
         var accepted: SocketChannel = null
         eventually("accept") { accepted = server.accept(); accepted != null }
         try {
-          // S2: the accepted channel is blocking whatever the server's mode.
+          // The accepted channel is blocking whatever the server's mode.
           assertTrue(accepted.isBlocking())
           assertTrue(accepted.isConnected())
         } finally accepted.close()
@@ -121,30 +121,21 @@ class NonBlockingChannelTest {
     } finally ch.close()
   }
 
-  @Test def nonBlockingConnectFailureClosesChannel(): Unit = {
-    // A port that was just free: nothing listens there.
-    val probe = newServer()
-    val addr = serverAddress(probe)
-    probe.close()
-    val ch = SocketChannel.open()
-    try {
-      ch.configureBlocking(false)
-      val failure =
-        try {
-          if (!ch.connect(addr)) {
-            val deadline = System.currentTimeMillis() + Bound
-            while (!ch.finishConnect()) {
-              if (System.currentTimeMillis() > deadline)
-                fail("finishConnect never failed")
-              Thread.sleep(5)
-            }
-          }
-          null
-        } catch { case e: java.io.IOException => e }
-      assertNotNull("connect to a closed port must fail", failure)
-      assertFalse("a failed connect closes the channel", ch.isOpen())
-    } finally ch.close()
-  }
+  @Test def nonBlockingConnectFailureClosesChannel(): Unit =
+    withRefusedAddress { addr =>
+      val ch = SocketChannel.open()
+      try {
+        ch.configureBlocking(false)
+        val refused =
+          try {
+            if (!ch.connect(addr)) eventually("connect")(ch.finishConnect())
+            false
+          } catch { case _: java.io.IOException => true }
+        if (refused)
+          assertFalse("a failed connect closes the channel", ch.isOpen())
+        refused
+      } finally ch.close()
+    }
 
   @Test def nonBlockingReadReturnsZeroWhenNoData(): Unit = withPair { (a, b) =>
     b.configureBlocking(false)

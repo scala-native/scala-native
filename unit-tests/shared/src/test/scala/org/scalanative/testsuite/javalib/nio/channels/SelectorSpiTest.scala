@@ -9,7 +9,7 @@ import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 
-/* K8: the spi abstract classes work for user subclasses. */
+/* The spi abstract classes work for user subclasses. */
 object SelectorSpiTest {
 
   final class TestKey(ch: SelectableChannel, sel: Selector)
@@ -196,9 +196,6 @@ class SelectorSpiTest {
     assertFalse(ch.isRegistered())
     assertNull(ch.keyFor(sel))
     assertFalse("deregistration invalidates the key", key.isValid())
-    // Whether a closed selector refuses registrations is up to its own
-    // register method (the default selector's is tested elsewhere).
-    assertNotNull(key)
   }
 
   @Test def interruptInBeginWakesUserSelector(): Unit = {
@@ -208,8 +205,7 @@ class SelectorSpiTest {
         val b = new Blocked("user-select")(sel.select())
         Thread.sleep(SettleMillis)
         b.thread.interrupt()
-        b.awaitDone()
-        if (b.failure != null) throw b.failure
+        b.assertSucceeded()
         assertTrue(sel.wakeups.get() >= 1)
         assertTrue("interrupt status kept", b.interruptedAtEnd)
       }

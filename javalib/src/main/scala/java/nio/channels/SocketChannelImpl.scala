@@ -96,11 +96,11 @@ private[channels] final class SocketChannelImpl private (
             remoteAddr = target
             state = State.Pending
           }
-          // Its selectors may now arm the descriptor (see eventInterest).
-          SelectorImpl.refreshInterest(this)
           if (!connected && blocking)
             connected = Net.finishConnect(nfd, blocking = true)
           if (connected) onConnected()
+          // Its selectors may now arm the descriptor (see eventInterest).
+          else SelectorImpl.refreshInterest(this)
           connected
         }
       }
@@ -287,7 +287,7 @@ private[channels] final class SocketChannelImpl private (
   protected def implConfigureBlocking(block: Boolean): Unit =
     if (!block) nfd.leaveBlockingModeIfOpen()
 
-  // Selection (K7)
+  // Selection
 
   private[channels] def selectorFd: Int = nfd.fd
 

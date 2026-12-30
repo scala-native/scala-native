@@ -16,5 +16,5 @@ abstract class AbstractSelectionKey protected () extends SelectionKey {
     }
 
   /** Invalidates the key without queuing it: its selector is closing. */
-  private[channels] final def invalidate(): Unit = valid.set(false)
+  private[spi] final def invalidate(): Unit = valid.set(false)
 }

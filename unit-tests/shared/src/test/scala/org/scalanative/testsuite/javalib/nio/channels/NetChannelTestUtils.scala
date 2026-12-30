@@ -68,6 +68,40 @@ object NetChannelTestUtils {
       finally { a.close(); b.close() }
     }
 
+  def withNonBlockingPair[T](body: (SocketChannel, SocketChannel) => T): T =
+    withPair { (a, b) =>
+      a.configureBlocking(false)
+      b.configureBlocking(false)
+      body(a, b)
+    }
+
+  def withSelector[T](body: Selector => T): T = {
+    val sel = Selector.open()
+    try body(sel)
+    finally sel.close()
+  }
+
+  /** select(Bound) until `key` is in the selected set with `ops`. */
+  def awaitReady(sel: Selector, key: SelectionKey, ops: Int): Unit = {
+    val deadline = System.currentTimeMillis() + Bound
+    while (!(sel.selectedKeys().contains(key) && (key
+          .readyOps() & ops) == ops)) {
+      if (System.currentTimeMillis() > deadline)
+        fail(s"key never became ready for $ops")
+      sel.select(Bound)
+    }
+  }
+
+  /** A select with nothing ready returns 0 once `millis` have passed (less a
+   *  quarter, for coarse timers).
+   */
+  def assertSelectWaits(sel: Selector, millis: Long): Unit = {
+    val start = System.nanoTime()
+    assertEquals(0, sel.select(millis))
+    val ms = (System.nanoTime() - start) / 1000000
+    assertTrue(s"select($millis) returned after $ms ms", ms >= millis * 3 / 4)
+  }
+
   /** Joins `t` for up to `millis`; true if it ended. */
   def joined(t: Thread, millis: Long): Boolean = {
     t.join(millis)

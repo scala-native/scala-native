@@ -10,22 +10,9 @@ import org.junit.Test
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 import org.scalanative.testsuite.utils.Platform
 
-/* K2, K5, K6: registration and SelectionKey. */
+/* Registration and SelectionKey. */
 class SelectionKeyTest {
   import NetChannelTestUtils._
-
-  def withSelector[T](body: Selector => T): T = {
-    val sel = Selector.open()
-    try body(sel)
-    finally sel.close()
-  }
-
-  def withNonBlockingPair[T](body: (SocketChannel, SocketChannel) => T): T =
-    withPair { (a, b) =>
-      a.configureBlocking(false)
-      b.configureBlocking(false)
-      body(a, b)
-    }
 
   @Test def validOps(): Unit = withPair { (a, _) =>
     assertEquals(OP_READ | OP_WRITE | OP_CONNECT, a.validOps())
@@ -300,10 +287,7 @@ class SelectionKeyTest {
     try {
       ch.configureBlocking(false)
       ch.register(sel, OP_READ | OP_WRITE | OP_CONNECT)
-      val start = System.nanoTime()
-      assertEquals(0, sel.select(100))
-      val tookMs = (System.nanoTime() - start) / 1000000
-      assertTrue(s"select(100) returned after $tookMs ms", tookMs >= 90)
+      assertSelectWaits(sel, 100)
       assertTrue(sel.selectedKeys().isEmpty())
     } finally ch.close()
   }
@@ -318,14 +302,7 @@ class SelectionKeyTest {
         sel.selectedKeys().clear()
         if (!ch.connect(serverAddress(server))) {
           // Selected without a wakeup: the registration predates connect.
-          val deadline = System.currentTimeMillis() + Bound
-          while (!sel.selectedKeys().contains(key)) {
-            assertTrue(
-              "connect never selected",
-              System.currentTimeMillis() < deadline
-            )
-            sel.select(Bound)
-          }
+          awaitReady(sel, key, OP_CONNECT)
           assertTrue(key.isConnectable())
           assertTrue(ch.finishConnect())
         }

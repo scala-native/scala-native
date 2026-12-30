@@ -6,38 +6,14 @@ import java.nio.channels._
 import java.util.concurrent.atomic.AtomicInteger
 
 import org.junit.Assert._
-import org.junit.Assume.assumeFalse
+import org.junit.Assume._
 import org.junit.Test
 
 import org.scalanative.testsuite.utils.Platform
 
-/* K1, K5, K7: selection results and readiness mapping. */
+/* Selection results and readiness mapping. */
 class SelectorReadinessTest {
   import NetChannelTestUtils._
-
-  def withSelector[T](body: Selector => T): T = {
-    val sel = Selector.open()
-    try body(sel)
-    finally sel.close()
-  }
-
-  def withNonBlockingPair[T](body: (SocketChannel, SocketChannel) => T): T =
-    withPair { (a, b) =>
-      a.configureBlocking(false)
-      b.configureBlocking(false)
-      body(a, b)
-    }
-
-  /** select(Bound) until `key` is in the selected set with `ops`. */
-  def awaitReady(sel: Selector, key: SelectionKey, ops: Int): Unit = {
-    val deadline = System.currentTimeMillis() + Bound
-    while (!(sel.selectedKeys().contains(key) && (key
-          .readyOps() & ops) == ops)) {
-      if (System.currentTimeMillis() > deadline)
-        fail(s"key never became ready for $ops")
-      sel.select(Bound)
-    }
-  }
 
   @Test def acceptReadiness(): Unit = withServer { server =>
     withSelector { sel =>
@@ -107,28 +83,26 @@ class SelectorReadinessTest {
     }
   }
 
-  @Test def connectFailureIsReportedAsConnectable(): Unit = {
-    val probe = newServer()
-    val addr = serverAddress(probe)
-    probe.close()
-    withSelector { sel =>
-      val ch = SocketChannel.open()
-      try {
-        ch.configureBlocking(false)
-        val connected =
-          try ch.connect(addr)
+  @Test def connectFailureIsReportedAsConnectable(): Unit =
+    withRefusedAddress { addr =>
+      withSelector { sel =>
+        val ch = SocketChannel.open()
+        // Whether `connect` was refused; a pending one is still false.
+        def refused(connect: => Unit): Boolean =
+          try { connect; false }
           catch { case _: java.io.IOException => true }
-        if (!connected) {
-          val key = ch.register(sel, OP_CONNECT)
-          awaitReady(sel, key, OP_CONNECT)
-          try {
-            ch.finishConnect()
-            fail("finishConnect must report the refused connection")
-          } catch { case _: java.io.IOException => () }
-        }
-      } finally ch.close()
+        try {
+          ch.configureBlocking(false)
+          refused(ch.connect(addr)) || ch.isConnectionPending() && {
+            val key = ch.register(sel, OP_CONNECT)
+            awaitReady(sel, key, OP_CONNECT)
+            refused {
+              assertTrue("connectable, but pending", ch.finishConnect())
+            }
+          }
+        } finally ch.close()
+      }
     }
-  }
 
   @Test def emptyInterestSetIsNeverSelected(): Unit = withNonBlockingPair {
     (a, _) =>
@@ -215,8 +189,7 @@ class SelectorReadinessTest {
           key.interestOps(OP_WRITE)
           key.interestOpsOr(OP_READ)
           sel.wakeup()
-          b.awaitDone()
-          if (b.failure != null) throw b.failure
+          b.assertSucceeded()
           // The new registration is seen by the next selection.
           assertTrue(sel.select(Bound) >= 0)
           assertTrue(sel.selectedKeys().contains(key))
@@ -234,8 +207,7 @@ class SelectorReadinessTest {
           key.cancel()
           a.close()
           sel.wakeup()
-          b.awaitDone()
-          if (b.failure != null) throw b.failure
+          b.assertSucceeded()
           sel.selectNow()
           assertFalse(sel.keys().contains(key))
         }
@@ -295,43 +267,43 @@ class SelectorReadinessTest {
     }
   }
 
-  /** A select with nothing ready waits out its timeout. The JDK returns 0 at
-   *  once here, so only Native checks it.
-   */
-  def assertSelectWaits(sel: Selector): Unit = {
+  /** The JDK returns 0 at once in these cases, so only Native checks them. */
+  private def assertNativeSelectWaits(sel: Selector): Unit = {
     assumeFalse("JDK returns early", Platform.executingInJVM)
-    val start = System.nanoTime()
-    assertEquals(0, sel.select(200))
-    val ms = (System.nanoTime() - start) / 1000000
-    assertTrue(s"select returned after $ms ms", ms >= 150)
+    assertSelectWaits(sel, 200)
   }
 
   @Test def connectInterestOfConnectedChannelDoesNotWakeSelect(): Unit =
     withNonBlockingPair { (a, b) =>
       withSelector { sel =>
         a.register(sel, OP_READ | OP_CONNECT)
-        assertSelectWaits(sel)
+        assertNativeSelectWaits(sel)
       }
     }
 
-  @Test def readInterestOfFailedPendingConnectDoesNotWakeSelect(): Unit = {
-    val probe = newServer()
-    val addr = serverAddress(probe)
-    probe.close()
-    withSelector { sel =>
-      val ch = SocketChannel.open()
-      try {
-        ch.configureBlocking(false)
-        val connected =
-          try ch.connect(addr)
-          catch { case _: java.io.IOException => true }
-        assumeFalse("connect was refused at once", connected)
-        ch.register(sel, OP_READ)
-        Thread.sleep(100) // lets the refusal arrive
-        assertSelectWaits(sel)
-      } finally ch.close()
+  @Test def readInterestOfFailedPendingConnectDoesNotWakeSelect(): Unit =
+    withRefusedAddress { addr =>
+      withSelector { sel =>
+        val ch = SocketChannel.open()
+        try {
+          ch.configureBlocking(false)
+          val connected =
+            try ch.connect(addr)
+            catch {
+              case e: java.io.IOException =>
+                assumeNoException("connect was refused at once", e)
+                false
+            }
+          if (connected) false
+          else {
+            ch.register(sel, OP_READ)
+            Thread.sleep(SettleMillis) // lets the refusal arrive
+            assertNativeSelectWaits(sel)
+            true
+          }
+        } finally ch.close()
+      }
     }
-  }
 
   @Test def connectInterestStopsWakingSelectOnceConnected(): Unit =
     withServer { server =>
@@ -345,7 +317,7 @@ class SelectorReadinessTest {
           assertTrue(ch.finishConnect())
           sel.selectedKeys().clear()
           val peer = server.accept()
-          try assertSelectWaits(sel)
+          try assertNativeSelectWaits(sel)
           finally if (peer != null) peer.close()
         } finally ch.close()
       }

@@ -7,7 +7,7 @@ import scala.annotation.tailrec
 import scala.scalanative.runtime.IOPoller
 import scala.scalanative.runtime.io.{EventQueue, IOWait}
 
-/** The blocking part of a selection over an [[EventQueue]] (K9).
+/** The blocking part of a selection over an [[EventQueue]].
  *
  *  A platform thread, or a pinned virtual thread, blocks in `EventQueue.poll`;
  *  `EventQueue.wakeup` releases it. An unpinned virtual thread polls with a
@@ -30,7 +30,7 @@ object SelectorWait {
 
   /** Waits for events until `timeoutNanos` (-1: no limit) passes, the queue is
    *  woken up, `stop` holds or the thread is interrupted; returns the events
-   *  written to `events`. The caller checks `stop` before calling.
+   *  written to `events`.
    */
   def await(
       queue: EventQueue,

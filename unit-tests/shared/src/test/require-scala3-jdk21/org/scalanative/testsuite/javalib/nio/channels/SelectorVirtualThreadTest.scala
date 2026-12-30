@@ -8,8 +8,8 @@ import org.junit.{BeforeClass, Test}
 
 import scala.scalanative.junit.utils.AssumesHelper
 
-/* K3, K4, K9 for virtual threads: a virtual thread blocked in select is
- * released by readiness, wakeup, interrupt and close.
+/* A virtual thread blocked in select is released by readiness, wakeup,
+ * interrupt and close.
  */
 object SelectorVirtualThreadTest {
   @BeforeClass def checkRuntime(): Unit = {
@@ -26,12 +26,6 @@ object SelectorVirtualThreadTest {
 class SelectorVirtualThreadTest {
   import NetChannelTestUtils._
   import SelectorVirtualThreadTest._
-
-  private def withSelector[T](body: Selector => T): T = {
-    val sel = Selector.open()
-    try body(sel)
-    finally sel.close()
-  }
 
   @Test def readinessReleasesVirtualSelect(): Unit = withPair { (a, b) =>
     withSelector { sel =>

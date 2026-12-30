@@ -9,26 +9,21 @@ import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 
-/* K1, K3, K4: Selector lifecycle, wakeup, close and interrupt. */
+/* Selector lifecycle, wakeup, close and interrupt. */
 class SelectorTest {
   import NetChannelTestUtils._
 
-  def withSelector[T](body: Selector => T): T = {
-    val sel = Selector.open()
-    try body(sel)
-    finally sel.close()
-  }
-
   /** Runs `op` on a new thread, gives it time to block, then `disturb`s it;
-   *  returns how long `op` took after the disturbance, in ms.
+   *  returns once `op` succeeded.
    */
-  private def blockedThenReleased(op: => Unit)(disturb: Thread => Unit) = {
+  private def blockedThenReleased(
+      op: => Unit
+  )(disturb: Thread => Unit): Blocked = {
     val b = new Blocked("select")(op)
     Thread.sleep(SettleMillis)
     assertFalse("select returned before it was disturbed", b.done)
     disturb(b.thread)
-    b.awaitDone()
-    if (b.failure != null) throw b.failure
+    b.assertSucceeded()
     b
   }
 
@@ -46,10 +41,7 @@ class SelectorTest {
     assertEquals(0, sel.selectNow())
     assertTrue(sel.keys().isEmpty())
     assertTrue(sel.selectedKeys().isEmpty())
-    val start = System.nanoTime()
-    assertEquals(0, sel.select(50))
-    val tookMs = (System.nanoTime() - start) / 1000000
-    assertTrue(s"select(50) returned after $tookMs ms", tookMs >= 40)
+    assertSelectWaits(sel, 50)
   }
 
   @Test def negativeTimeoutThrows(): Unit = withSelector { sel =>
@@ -85,17 +77,13 @@ class SelectorTest {
       assertEquals(0, sel.select())
       assertTrue((System.nanoTime() - start) / 1000000 < Bound / 2)
       // Consumed: the next timed select waits for its timeout.
-      val again = System.nanoTime()
-      assertEquals(0, sel.select(50))
-      assertTrue((System.nanoTime() - again) / 1000000 >= 40)
+      assertSelectWaits(sel, 50)
   }
 
   @Test def selectNowClearsAPendingWakeup(): Unit = withSelector { sel =>
     sel.wakeup()
     assertEquals(0, sel.selectNow())
-    val start = System.nanoTime()
-    assertEquals(0, sel.select(50))
-    assertTrue((System.nanoTime() - start) / 1000000 >= 40)
+    assertSelectWaits(sel, 50)
   }
 
   @Test def wakeupReleasesBlockedSelect(): Unit = withSelector { sel =>
@@ -178,25 +166,24 @@ class SelectorTest {
       a.configureBlocking(true) // no longer registered
     }
 
-  @Test def actionClosingSelectorThrowsAfterwards(): Unit = withPair { (a, b) =>
-    val sel = Selector.open()
-    a.configureBlocking(false)
-    a.register(sel, SelectionKey.OP_WRITE)
-    val calls = new AtomicInteger()
-    assertThrows(
-      classOf[ClosedSelectorException],
-      sel.select(
-        consumer { _ => calls.incrementAndGet(); sel.close() },
-        Bound
+  @Test def actionClosingSelectorThrowsAfterwards(): Unit =
+    withNonBlockingPair { (a, _) =>
+      val sel = Selector.open()
+      a.register(sel, SelectionKey.OP_WRITE)
+      val calls = new AtomicInteger()
+      assertThrows(
+        classOf[ClosedSelectorException],
+        sel.select(
+          consumer { _ => calls.incrementAndGet(); sel.close() },
+          Bound
+        )
       )
-    )
-    assertEquals(1, calls.get())
-    assertFalse(sel.isOpen())
-  }
+      assertEquals(1, calls.get())
+      assertFalse(sel.isOpen())
+    }
 
-  @Test def actionExceptionIsRelayed(): Unit = withPair { (a, b) =>
+  @Test def actionExceptionIsRelayed(): Unit = withNonBlockingPair { (a, _) =>
     withSelector { sel =>
-      a.configureBlocking(false)
       a.register(sel, SelectionKey.OP_WRITE)
       assertThrows(
         classOf[IllegalStateException],
@@ -205,19 +192,19 @@ class SelectorTest {
     }
   }
 
-  @Test def actionCannotStartANestedSelection(): Unit = withPair { (a, b) =>
-    withSelector { sel =>
-      a.configureBlocking(false)
-      a.register(sel, SelectionKey.OP_WRITE)
-      val calls = new AtomicInteger()
-      assertEquals(
-        1,
-        sel.selectNow(consumer { _ =>
-          calls.incrementAndGet()
-          assertThrows(classOf[IllegalStateException], sel.selectNow())
-        })
-      )
-      assertEquals(1, calls.get())
-    }
+  @Test def actionCannotStartANestedSelection(): Unit = withNonBlockingPair {
+    (a, _) =>
+      withSelector { sel =>
+        a.register(sel, SelectionKey.OP_WRITE)
+        val calls = new AtomicInteger()
+        assertEquals(
+          1,
+          sel.selectNow(consumer { _ =>
+            calls.incrementAndGet()
+            assertThrows(classOf[IllegalStateException], sel.selectNow())
+          })
+        )
+        assertEquals(1, calls.get())
+      }
   }
 }

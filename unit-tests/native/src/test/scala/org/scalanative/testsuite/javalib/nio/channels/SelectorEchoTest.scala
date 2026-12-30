@@ -4,7 +4,6 @@ import java.net.{ConnectException, InetAddress, InetSocketAddress}
 import java.nio.ByteBuffer
 import java.nio.channels.SelectionKey._
 import java.nio.channels._
-import java.util.concurrent.atomic.AtomicReference
 
 import org.junit.Assert._
 import org.junit.Assume._
@@ -13,19 +12,16 @@ import org.junit.Test
 import scala.scalanative.junit.utils.AssumesHelper.assumeMultithreadingIsEnabled
 import scala.scalanative.runtime.io.IOTestUtils.raiseFdLimit
 
-/* Acceptance test for K1-K7/K9: a non-blocking echo server on one Selector
- * serves 1 000 non-blocking clients driven by a second Selector.
+/* A non-blocking echo server on one Selector serves 1 000 non-blocking clients
+ * driven by a second Selector.
  */
 class SelectorEchoTest {
+  import NetChannelTestUtils.Blocked
+
   final val Bound = 60000L // ms
   final val Rounds = 3
   final val MessageSize = 256
   final val MaxConnectAttempts = 50
-
-  /** Per-connection state of the echo server. */
-  final class Echo {
-    val buf = ByteBuffer.allocate(4096)
-  }
 
   /** Per-client state: what it sent and what came back. */
   final class Client(val id: Int) {
@@ -61,24 +57,24 @@ class SelectorEchoTest {
           var ch = server.accept()
           while (ch != null) {
             ch.configureBlocking(false)
-            ch.register(sel, OP_READ, new Echo)
+            ch.register(sel, OP_READ, ByteBuffer.allocate(4096))
             ch = server.accept()
           }
         } else if (key.isValid()) {
           val ch = key.channel().asInstanceOf[SocketChannel]
-          val echo = key.attachment().asInstanceOf[Echo]
+          val buf = key.attachment().asInstanceOf[ByteBuffer]
           if (key.isReadable()) {
-            val n = ch.read(echo.buf)
+            val n = ch.read(buf)
             if (n < 0) { key.cancel(); ch.close() }
           }
           if (key.isValid()) {
-            if (echo.buf.position() > 0) {
-              echo.buf.flip()
-              ch.write(echo.buf)
-              echo.buf.compact()
+            if (buf.position() > 0) {
+              buf.flip()
+              ch.write(buf)
+              buf.compact()
             }
             // Wait for writability only while output is pending.
-            key.interestOps(if (echo.buf.position() > 0) OP_WRITE else OP_READ)
+            key.interestOps(if (buf.position() > 0) OP_WRITE else OP_READ)
           }
         }
       }
@@ -100,15 +96,8 @@ class SelectorEchoTest {
     val addr = server.getLocalAddress()
     val serverSel = Selector.open()
     @volatile var stopping = false
-    val serverFailure = new AtomicReference[Throwable]()
-    val serverThread = new Thread(
-      () =>
-        try serve(server, serverSel, () => stopping)
-        catch { case t: Throwable => serverFailure.set(t) },
-      "echo-server"
-    )
-    serverThread.setDaemon(true)
-    serverThread.start()
+    val serverThread =
+      new Blocked("echo-server")(serve(server, serverSel, () => stopping))
 
     val sel = Selector.open()
     val clients = new Array[SocketChannel](n)
@@ -147,7 +136,7 @@ class SelectorEchoTest {
       var finished = 0
       val deadline = System.currentTimeMillis() + Bound
       while (finished < n) {
-        if (serverFailure.get() != null) throw serverFailure.get()
+        if (serverThread.failure != null) throw serverThread.failure
         assertTrue(
           s"echo timed out: $finished of $n clients done",
           System.currentTimeMillis() < deadline
@@ -194,16 +183,16 @@ class SelectorEchoTest {
           }
         }
       }
-      assertEquals(n, finished)
     } finally {
       stopping = true
-      serverThread.join(Bound)
+      serverSel.wakeup()
+      serverThread.thread.join(Bound)
       clients.foreach(c => if (c != null) c.close())
       sel.close()
       serverSel.keys().forEach(k => k.channel().close())
       serverSel.close()
       server.close()
     }
-    if (serverFailure.get() != null) throw serverFailure.get()
+    if (serverThread.failure != null) throw serverThread.failure
   }
 }

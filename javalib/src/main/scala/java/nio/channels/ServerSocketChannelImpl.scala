@@ -79,7 +79,7 @@ private[channels] final class ServerSocketChannelImpl private (
 
   protected def implConfigureBlocking(block: Boolean): Unit = ()
 
-  // Selection (K7): a queued connection makes a listener readable.
+  // Selection: a queued connection makes a listener readable.
 
   private[channels] def selectorFd: Int = nfd.fd
 

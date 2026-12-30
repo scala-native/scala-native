@@ -12,8 +12,7 @@ abstract class AbstractSelectableChannel protected (
   // Guards `keys`. Never held while calling into a selector's deregistration,
   // which takes the selector's own locks first.
   private val keyLock = new ReentrantLock()
-  private var keys: Array[SelectionKey] = new Array[SelectionKey](2)
-  private var keyCount = 0
+  private val keys = new java.util.ArrayList[SelectionKey](2)
   @volatile private var blocking = true
 
   // Close takes keyLock: see QuietLock.
@@ -22,51 +21,35 @@ abstract class AbstractSelectableChannel protected (
 
   final def provider(): SelectorProvider = _provider
 
-  final def isRegistered(): Boolean = withKeys(keyCount > 0)
+  final def isRegistered(): Boolean = withKeys(!keys.isEmpty())
 
   final def keyFor(sel: Selector): SelectionKey = withKeys(findKey(sel))
 
   // Like the JDK: a key cancelled before the next selection does not count.
   private def hasValidKey(): Boolean = withKeys {
     var i = 0
-    while (i < keyCount && !keys(i).isValid()) i += 1
-    i < keyCount
+    while (i < keys.size() && !keys.get(i).isValid()) i += 1
+    i < keys.size()
   }
 
   private def findKey(sel: Selector): SelectionKey = {
     var i = 0
-    while (i < keyCount) {
-      val k = keys(i)
+    while (i < keys.size()) {
+      val k = keys.get(i)
       if (k.selector() eq sel) return k
       i += 1
     }
     null
   }
 
-  private def addKey(k: SelectionKey): Unit = {
-    if (keyCount == keys.length)
-      keys = java.util.Arrays.copyOf(keys, keys.length * 2)
-    keys(keyCount) = k
-    keyCount += 1
-  }
-
-  private[spi] final def removeKey(k: SelectionKey): Unit = withKeys {
-    var i = 0
-    while (i < keyCount) {
-      if (keys(i) eq k) {
-        keyCount -= 1
-        keys(i) = keys(keyCount)
-        keys(keyCount) = null
-        i = keyCount
-      } else i += 1
-    }
-  }
+  private[spi] final def removeKey(k: SelectionKey): Unit =
+    withKeys { keys.remove(k); () }
 
   /** The keys of this channel, including cancelled ones that are still
    *  registered.
    */
   private[channels] final def keysSnapshot(): Array[SelectionKey] = withKeys {
-    java.util.Arrays.copyOf(keys, keyCount)
+    keys.toArray(new Array[SelectionKey](0))
   }
 
   final def register(sel: Selector, ops: Int, att: Object): SelectionKey =
@@ -94,7 +77,7 @@ abstract class AbstractSelectableChannel protected (
         withKeys {
           if (!isOpen()) throw new ClosedChannelException()
           val k = as.registerChannel(this, ops, att)
-          addKey(k)
+          keys.add(k)
           k
         }
       }

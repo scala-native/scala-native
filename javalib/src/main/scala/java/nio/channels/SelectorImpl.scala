@@ -1,19 +1,17 @@
 package java.nio.channels
 
-import java.io.IOException
 import java.nio.channels.spi.{
-  AbstractSelectableChannel, AbstractSelectionKey, AbstractSelector,
-  SelectorProvider
+  AbstractSelectableChannel, AbstractSelector, SelectorProvider
 }
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.locks.ReentrantLock
+import java.util.concurrent.{ConcurrentHashMap, TimeUnit}
 import java.util.function.{BooleanSupplier, Consumer}
 
 import scala.scalanative.nio.SelectorWait
-import scala.scalanative.runtime.io.EventQueue
+import scala.scalanative.runtime.io.{EventQueue, FdTable}
 
-/** The default selector: one level-triggered [[EventQueue]] (K9).
+/** The default selector: one level-triggered [[EventQueue]].
  *
  *  Locks, outermost first:
  *    - the selector monitor, then the selected-key set's monitor: held for a
@@ -23,19 +21,13 @@ import scala.scalanative.runtime.io.EventQueue
  *    - `regLock`: registration state (`byFd`, the update queue, each key's
  *      queue state). Held only briefly and never while calling into a channel,
  *      so `register`, `interestOps` and channel close never wait for a
- *      selection in progress (K5).
+ *      selection in progress.
  *  A channel's key lock may be held when `register` takes `regLock`, so this
  *  class never takes a channel's key lock (through `deregister`) while holding
  *  `regLock`.
  *
- *  Interest changes are queued and applied to the queue at the start of the
- *  next selection, so a selection uses the interest sets current when it began.
- *  A key's descriptor is removed from the queue when its channel closes (before
- *  the descriptor is released, see [[channelClosing]]), or when a cancelled key
- *  is deregistered.
- *
- *  Waiting (K3, K9) is [[SelectorWait]]: virtual threads unmount while they
- *  wait. `wakeup()` signals the queue; an interrupt calls `wakeup()`.
+ *  Interest changes are queued and applied at the start of the next selection,
+ *  so a selection uses the interest sets current when it began.
  */
 private[channels] final class SelectorImpl(selProvider: SelectorProvider)
     extends AbstractSelector(selProvider) {
@@ -43,10 +35,9 @@ private[channels] final class SelectorImpl(selProvider: SelectorProvider)
 
   private val queue = EventQueue.open()
 
-  private val keySet = java.util.Collections.newSetFromMap(
-    new ConcurrentHashMap[SelectionKey, java.lang.Boolean]()
-  )
-  private val publicKeys = java.util.Collections.unmodifiableSet(keySet)
+  private val keySet = ConcurrentHashMap.newKeySet[SelectionKeyImpl]
+  private val publicKeys =
+    java.util.Collections.unmodifiableSet[SelectionKey](keySet)
   private val selected = new java.util.HashSet[SelectionKey]()
   private val publicSelected = new UngrowableSet(selected)
 
@@ -55,9 +46,9 @@ private[channels] final class SelectorImpl(selProvider: SelectorProvider)
   @inline private def registration[T](body: => T): T =
     QuietLock.locked(regLock)(body)
   // Guarded by regLock.
-  private var byFd = new Array[SelectionKeyImpl](64)
+  private val byFd = new FdTable[SelectionKeyImpl]
   private val updates = new java.util.ArrayDeque[SelectionKeyImpl]()
-  private var nextSeq = 0
+  private var nextToken = 0L
 
   private val wakeupPending = new AtomicBoolean(false)
   // A selection is in progress (set before it applies the queued updates).
@@ -99,18 +90,11 @@ private[channels] final class SelectorImpl(selProvider: SelectorProvider)
         // Checked under regLock: close() deregisters what it finds under it.
         ensureOpen()
         val fd = c.selectorFd
-        if (fd >= byFd.length) {
-          var n = byFd.length
-          while (n <= fd) n *= 2
-          byFd = java.util.Arrays.copyOf(byFd, n)
-        }
-        val key = new SelectionKeyImpl(c, this, fd, nextSeq)
-        nextSeq += 1
-        key.initInterest(ops)
+        val key = new SelectionKeyImpl(c, this, fd, nextToken, ops)
+        nextToken += 1
         key.attach(att) // before a selection can see the key
         byFd(fd) = key
-        key.updatePending = true
-        updates.add(key)
+        interestChanged(key)
         keySet.add(key)
         key
       }
@@ -120,7 +104,7 @@ private[channels] final class SelectorImpl(selProvider: SelectorProvider)
   /** Queues `key`'s new interest set for the next selection. */
   private[channels] def interestChanged(key: SelectionKeyImpl): Unit =
     registration {
-      if (!key.updatePending && !key.detached) {
+      if (!key.updatePending && attached(key)) {
         key.updatePending = true
         updates.add(key)
       }
@@ -144,40 +128,32 @@ private[channels] final class SelectorImpl(selProvider: SelectorProvider)
   private[channels] def channelClosing(key: SelectionKeyImpl): Unit =
     registration(detach(key))
 
+  /** Whether the descriptor is still `key`'s: its channel is open and the key
+   *  is not deregistered. Under regLock.
+   */
+  private def attached(key: SelectionKeyImpl): Boolean = byFd(key.fd) eq key
+
   /** Under regLock. */
   private def detach(key: SelectionKeyImpl): Unit =
-    if (!key.detached) {
-      key.detached = true
-      if (key.armed >= 0) {
-        key.armed = -1
-        if (!queue.isClosed)
-          try queue.unregister(key.fd.toLong)
-          catch { case _: IllegalStateException => () } // closed meanwhile
-      }
-      if (byFd(key.fd) eq key) byFd(key.fd) = null
+    if (attached(key)) {
+      byFd(key.fd) = null
+      if (key.armed >= 0 && !queue.isClosed)
+        try queue.unregister(key.fd.toLong)
+        catch { case _: IllegalStateException => () } // closed meanwhile
     }
 
   // Selection
 
   def selectNow(): Int = doSelect(null, 0L)
 
-  def select(timeout: Long): Int = {
-    if (timeout < 0) throw new IllegalArgumentException("Negative timeout")
-    doSelect(null, if (timeout == 0) -1L else millisToNanos(timeout))
-  }
+  def select(timeout: Long): Int = doSelect(null, timeoutNanos(timeout))
 
   def select(): Int = doSelect(null, -1L)
 
   override def select(action: Consumer[SelectionKey], timeout: Long): Int = {
-    if (timeout < 0) throw new IllegalArgumentException("Negative timeout")
-    doSelect(
-      java.util.Objects.requireNonNull(action),
-      if (timeout == 0) -1L else millisToNanos(timeout)
-    )
+    val nanos = timeoutNanos(timeout)
+    doSelect(java.util.Objects.requireNonNull(action), nanos)
   }
-
-  override def select(action: Consumer[SelectionKey]): Int =
-    select(action, 0L)
 
   override def selectNow(action: Consumer[SelectionKey]): Int =
     doSelect(java.util.Objects.requireNonNull(action), 0L)
@@ -219,16 +195,19 @@ private[channels] final class SelectorImpl(selProvider: SelectorProvider)
       var i = 0
       while (i < batch.length) {
         batch(i) match {
-          case k: SelectionKeyImpl =>
-            registration(detach(k))
-            keySet.remove(k)
-            selected.remove(k)
-            deregister(k) // takes the channel's key lock: not under regLock
-          case _ => ()
+          case k: SelectionKeyImpl => dispose(k)
+          case _                   => ()
         }
         i += 1
       }
     }
+  }
+
+  private def dispose(key: SelectionKeyImpl): Unit = {
+    registration(detach(key))
+    keySet.remove(key)
+    selected.remove(key)
+    deregister(key) // takes the channel's key lock: not under regLock
   }
 
   /** Applies the queued interest changes to the queue. */
@@ -236,28 +215,16 @@ private[channels] final class SelectorImpl(selProvider: SelectorProvider)
     var k = updates.poll()
     while (k != null) {
       k.updatePending = false
-      if (k.isValid() && !k.detached) {
+      if (k.isValid() && attached(k)) {
         val ops = k.currentInterest
         k.selectInterest = ops
         val wanted = k.chan.eventInterest(ops)
         try {
-          if (k.armed < 0) {
-            queue.register(
-              k.fd.toLong,
-              wanted,
-              EventQueue.Mode.LevelTriggered,
-              k.token
-            )
-            k.armed = wanted
-          } else if (wanted != k.armed) {
-            queue.modify(
-              k.fd.toLong,
-              wanted,
-              EventQueue.Mode.LevelTriggered,
-              k.token
-            )
-            k.armed = wanted
-          }
+          val fd = k.fd.toLong
+          val mode = EventQueue.Mode.LevelTriggered
+          if (k.armed < 0) queue.register(fd, wanted, mode, k.token)
+          else if (wanted != k.armed) queue.modify(fd, wanted, mode, k.token)
+          k.armed = wanted
         } catch {
           case t: Throwable =>
             // Kept for the next selection, which retries it.
@@ -274,19 +241,13 @@ private[channels] final class SelectorImpl(selProvider: SelectorProvider)
   }
 
   private def waitForEvents(timeoutNanos: Long): Int =
-    if (timeoutNanos == 0L) {
-      // selectNow clears a pending wakeup.
-      wakeupPending.set(false)
+    // Every selection consumes a pending wakeup, selectNow included.
+    if (wakeupPending.getAndSet(false) || timeoutNanos == 0L)
       queue.poll(events, 0L)
-    } else if (wakeupPending.getAndSet(false)) queue.poll(events, 0L)
     else {
       begin() // an interrupt calls wakeup()
-      try {
-        if (stopWaiting.getAsBoolean() ||
-            Thread.currentThread().isInterrupted())
-          queue.poll(events, 0L)
-        else SelectorWait.await(queue, events, timeoutNanos, stopWaiting)
-      } finally {
+      try SelectorWait.await(queue, events, timeoutNanos, stopWaiting)
+      finally {
         end()
         // This selection consumed any wakeup that arrived meanwhile.
         wakeupPending.set(false)
@@ -302,8 +263,7 @@ private[channels] final class SelectorImpl(selProvider: SelectorProvider)
     registration {
       var i = 0
       while (i < n) {
-        val fd = events.handle(i).toInt
-        val k = if (fd < byFd.length) byFd(fd) else null
+        val k = byFd(events.handle(i).toInt)
         if (k != null && k.token == events.token(i)) {
           if (k.lastSelection != stamp) {
             k.lastSelection = stamp
@@ -320,24 +280,22 @@ private[channels] final class SelectorImpl(selProvider: SelectorProvider)
       var i = 0
       while (i < readyKeys.size()) {
         val k = readyKeys.get(i)
-        val interest = k.selectInterest
-        val ops = k.chan.readyOps(k.pendingFlags) & interest
+        val ops = k.chan.readyOps(k.pendingFlags) & k.selectInterest
         if (ops != 0 && k.isValid()) {
           if (action != null) {
             k.ready = ops
             count += 1
             action.accept(k)
             ensureOpen() // the action may close this selector
-          } else if (selected.contains(k)) {
+          } else if (selected.add(k)) {
+            k.ready = ops
+            count += 1
+          } else {
             val old = k.ready
             if ((ops & ~old) != 0) {
               k.ready = old | ops
               count += 1
             }
-          } else {
-            selected.add(k)
-            k.ready = ops
-            count += 1
           }
         }
         i += 1
@@ -349,7 +307,9 @@ private[channels] final class SelectorImpl(selProvider: SelectorProvider)
   // Wakeup and close
 
   def wakeup(): Selector = {
-    if (isOpen() && !wakeupPending.getAndSet(true)) queue.wakeup()
+    // Without a selection in progress the flag is enough: a selection sets
+    // `selecting` before it reads the flag.
+    if (isOpen() && !wakeupPending.getAndSet(true) && selecting) queue.wakeup()
     this
   }
 
@@ -359,34 +319,20 @@ private[channels] final class SelectorImpl(selProvider: SelectorProvider)
     queue.wakeup()
     synchronized {
       publicSelected.synchronized {
+        // First, so the keys need not be removed from it one by one.
+        queue.close()
+        // Under regLock, so it includes a registration in progress.
         val all = registration {
-          val ks = keySet.toArray(new Array[SelectionKey](0))
-          var i = 0
-          while (i < ks.length) {
-            ks(i) match {
-              case k: SelectionKeyImpl => detach(k)
-              case _                   => ()
-            }
-            i += 1
-          }
           updates.clear()
-          ks
+          keySet.toArray(new Array[SelectionKeyImpl](0))
         }
         var i = 0
         while (i < all.length) {
-          all(i) match {
-            case k: AbstractSelectionKey =>
-              k.invalidate()
-              deregister(k)
-            case _ => ()
-          }
+          dispose(all(i))
           i += 1
         }
-        keySet.clear()
-        selected.clear()
         val cks = cancelledKeys()
         cks.synchronized(cks.clear())
-        queue.close()
       }
     }
   }
@@ -395,27 +341,23 @@ private[channels] final class SelectorImpl(selProvider: SelectorProvider)
 private[channels] object SelectorImpl {
 
   /** Called by a [[SelChImpl]] channel whose readiness mapping changed. */
-  def refreshInterest(ch: AbstractSelectableChannel): Unit = {
-    val ks = ch.keysSnapshot()
-    var i = 0
-    while (i < ks.length) {
-      ks(i) match {
-        case k: SelectionKeyImpl => k.sel.refreshInterest(k)
-        case _                   => ()
-      }
-      i += 1
-    }
-  }
+  def refreshInterest(ch: AbstractSelectableChannel): Unit =
+    foreachKey(ch)(k => k.sel.refreshInterest(k))
 
   /** Called by a closing [[SelChImpl]] channel before it releases its
    *  descriptor: removes the descriptor from every selector's queue.
    */
-  def channelClosing(ch: AbstractSelectableChannel): Unit = {
+  def channelClosing(ch: AbstractSelectableChannel): Unit =
+    foreachKey(ch)(k => k.sel.channelClosing(k))
+
+  private def foreachKey(
+      ch: AbstractSelectableChannel
+  )(f: SelectionKeyImpl => Unit): Unit = {
     val ks = ch.keysSnapshot()
     var i = 0
     while (i < ks.length) {
       ks(i) match {
-        case k: SelectionKeyImpl => k.sel.channelClosing(k)
+        case k: SelectionKeyImpl => f(k)
         case _                   => ()
       }
       i += 1
@@ -425,8 +367,11 @@ private[channels] object SelectorImpl {
   final val InitialEvents = 64
   final val MaxEvents = 4096
 
-  def millisToNanos(ms: Long): Long =
-    if (ms >= Long.MaxValue / 1000000L) Long.MaxValue / 2 else ms * 1000000L
+  /** The `doSelect` timeout for a `select` timeout, where 0 means no limit. */
+  private def timeoutNanos(millis: Long): Long =
+    if (millis < 0) throw new IllegalArgumentException("Negative timeout")
+    else if (millis == 0) -1L
+    else TimeUnit.MILLISECONDS.toNanos(millis)
 
   /** The selected-key set as users see it: removal only. */
   final class UngrowableSet(underlying: java.util.Set[SelectionKey])
