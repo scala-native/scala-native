@@ -104,7 +104,7 @@ static inline void Stats_CollectionStarted(Stats *stats) { (void)stats; }
 // make them look like functions by handling ; correctly
 #ifdef ENABLE_GC_STATS
 #define Stats_RecordTime(S, T)                                                 \
-    uint64_t T;                                                                \
+    uint64_t T = 0ULL;                                                         \
     do {                                                                       \
         if (S != NULL) {                                                       \
             T = Time_current_nanos();                                          \
@@ -116,7 +116,7 @@ static inline void Stats_CollectionStarted(Stats *stats) { (void)stats; }
 
 #ifdef ENABLE_GC_STATS_BATCHES
 #define Stats_RecordTimeBatch(S, T)                                            \
-    uint64_t T;                                                                \
+    uint64_t T = 0ULL;                                                         \
     do {                                                                       \
         if (S != NULL) {                                                       \
             T = Time_current_nanos();                                          \
@@ -130,7 +130,7 @@ static inline void Stats_CollectionStarted(Stats *stats) { (void)stats; }
 
 #ifdef GC_ENABLE_STATS_SYNC
 #define Stats_RecordTimeSync(S, T)                                             \
-    uint64_t T;                                                                \
+    uint64_t T = 0ULL;                                                         \
     do {                                                                       \
         if (S != NULL) {                                                       \
             T = Time_current_nanos();                                          \
