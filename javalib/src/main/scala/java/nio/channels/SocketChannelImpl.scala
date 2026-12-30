@@ -4,12 +4,10 @@ import java.io.IOException
 import java.net.{InetSocketAddress, Socket, SocketAddress, SocketOption}
 import java.nio.ByteBuffer
 import java.nio.channels.spi.SelectorProvider
-import java.util.Objects
 import java.util.concurrent.locks.ReentrantLock
 
 import scala.scalanative.nio.net.{Net, NetFd, NetOptions}
 import scala.scalanative.posix.sys.socket.{SHUT_RD, SHUT_WR}
-import scala.scalanative.runtime.io.IOWait
 
 /* A TCP socket channel over the net core (scala.scalanative.nio.net).
  *
@@ -30,13 +28,12 @@ private[channels] final class SocketChannelImpl private (
   private val writeLock = new ReentrantLock()
   private val stateLock = new ReentrantLock()
 
-  @volatile private var state =
-    if (acceptedFrom != null) Connected else Unconnected
+  @volatile private var state: State =
+    if (acceptedFrom != null) State.Connected else State.Unconnected
   @volatile private var localAddr: InetSocketAddress =
     if (acceptedFrom != null) Net.localAddress(nfd) else null
   @volatile private var remoteAddr: InetSocketAddress = acceptedFrom
   @volatile private var inputShut = false
-  @volatile private var outputShut = false
 
   protected def options: java.util.Set[SocketOption[_]] =
     NetOptions.streamOptions
@@ -48,13 +45,9 @@ private[channels] final class SocketChannelImpl private (
       locked(writeLock) {
         locked(stateLock) {
           ensureOpen()
-          if (state == Pending) throw new ConnectionPendingException()
+          if (state == State.Pending) throw new ConnectionPendingException()
           if (localAddr != null) throw new AlreadyBoundException()
-          if (state == Connected) throw new AlreadyConnectedException()
-          val isa =
-            if (local == null) Net.anyAddress(ipv6, 0)
-            else Net.checkAddress(local, ipv6)
-          Net.bind(nfd, ipv6, isa)
+          Net.bind(nfd, ipv6, Net.bindTarget(local, ipv6))
           localAddr = Net.localAddress(nfd)
         }
       }
@@ -74,9 +67,9 @@ private[channels] final class SocketChannelImpl private (
 
   // Connection
 
-  def isConnected(): Boolean = state == Connected && isOpen()
+  def isConnected(): Boolean = state == State.Connected && isOpen()
 
-  def isConnectionPending(): Boolean = state == Pending
+  def isConnectionPending(): Boolean = state == State.Pending
 
   def getRemoteAddress(): SocketAddress = {
     ensureOpen()
@@ -91,14 +84,14 @@ private[channels] final class SocketChannelImpl private (
         locked(writeLock) {
           locked(stateLock) {
             ensureOpen()
-            if (state == Connected) throw new AlreadyConnectedException()
-            if (state == Pending) throw new ConnectionPendingException()
+            if (state == State.Connected) throw new AlreadyConnectedException()
+            if (state == State.Pending) throw new ConnectionPendingException()
           }
           val blocking = isBlocking()
           var connected = Net.startConnect(nfd, ipv6, target)
           locked(stateLock) {
             remoteAddr = target
-            state = Pending
+            state = State.Pending
           }
           if (!connected && blocking)
             connected = Net.finishConnect(nfd, blocking = true)
@@ -111,15 +104,16 @@ private[channels] final class SocketChannelImpl private (
 
   def finishConnect(): Boolean = {
     ensureOpen()
-    if (state == Connected) true
+    if (state == State.Connected) true
     else
       closeOnFailure {
         blockingOp(readLock) {
           locked(writeLock) {
             ensureOpen()
-            if (state == Connected) true
+            if (state == State.Connected) true
             else {
-              if (state != Pending) throw new NoConnectionPendingException()
+              if (state != State.Pending)
+                throw new NoConnectionPendingException()
               val connected = Net.finishConnect(nfd, isBlocking())
               if (connected) onConnected()
               connected
@@ -131,7 +125,7 @@ private[channels] final class SocketChannelImpl private (
 
   private def onConnected(): Unit = locked(stateLock) {
     localAddr = Net.localAddress(nfd)
-    state = Connected
+    state = State.Connected
     useBlockingModeIfPlatform()
   }
 
@@ -140,8 +134,7 @@ private[channels] final class SocketChannelImpl private (
    * thread to wait on it switches it back for good.
    */
   private[channels] def useBlockingModeIfPlatform(): Unit =
-    if (isBlocking() && IOWait.threadMayBlock())
-      nfd.enterBlockingMode()
+    if (isBlocking()) nfd.enterBlockingMode()
 
   /* A connect that fails with an IOException closes the channel. An async
    * close or interrupt has closed it already.
@@ -156,7 +149,7 @@ private[channels] final class SocketChannelImpl private (
     }
 
   private def ensureConnected(): Unit =
-    if (state != Connected) throw new NotYetConnectedException()
+    if (state != State.Connected) throw new NotYetConnectedException()
 
   // Shutdown
 
@@ -165,7 +158,7 @@ private[channels] final class SocketChannelImpl private (
       ensureOpen()
       ensureConnected()
       if (!inputShut) {
-        Net.shutdown(nfd, Net.SHUT_RD)
+        Net.shutdown(nfd, SHUT_RD)
         inputShut = true
       }
     }
@@ -176,16 +169,7 @@ private[channels] final class SocketChannelImpl private (
     locked(stateLock) {
       ensureOpen()
       ensureConnected()
-      if (!outputShut) {
-        // Set first, so a write that the shutdown fails sees it.
-        outputShut = true
-        try Net.shutdown(nfd, Net.SHUT_WR)
-        catch {
-          case e: Throwable =>
-            outputShut = false
-            throw e
-        }
-      }
+      if (!nfd.isOutputShut) Net.shutdown(nfd, SHUT_WR)
     }
     this
   }
@@ -217,19 +201,13 @@ private[channels] final class SocketChannelImpl private (
   }
 
   def read(dsts: Array[ByteBuffer], offset: Int, length: Int): Long = {
-    checkBounds(dsts, offset, length)
-    var i = offset
-    while (i < offset + length) {
-      if (dsts(i).isReadOnly())
-        throw new IllegalArgumentException("Read-only buffer")
-      i += 1
-    }
+    BufferVector.checkDestinations(dsts, offset, length)
     ensureOpen()
     blockingOp(readLock) {
       ensureConnected() // after any connect in progress
       if (inputShut) -1L
       else {
-        val v = vectorOf(dsts, offset, length)
+        val v = BufferVector.of(dsts, offset, length)
         if (v.count == 0) 0L
         else {
           val n = Net.readv(nfd, v.addrs, v.lens, v.count, isBlocking())
@@ -246,7 +224,7 @@ private[channels] final class SocketChannelImpl private (
     ensureOpen()
     blockingOp(writeLock) {
       ensureConnected() // after any connect in progress
-      if (outputShut) throw new ClosedChannelException()
+      if (nfd.isOutputShut) throw new ClosedChannelException()
       val pos = src.position()
       val rem = src.remaining()
       if (rem == 0) 0
@@ -261,12 +239,12 @@ private[channels] final class SocketChannelImpl private (
   }
 
   def write(srcs: Array[ByteBuffer], offset: Int, length: Int): Long = {
-    checkBounds(srcs, offset, length)
+    BufferVector.checkBounds(srcs, offset, length)
     ensureOpen()
     blockingOp(writeLock) {
       ensureConnected() // after any connect in progress
-      if (outputShut) throw new ClosedChannelException()
-      val v = vectorOf(srcs, offset, length)
+      if (nfd.isOutputShut) throw new ClosedChannelException()
+      val v = BufferVector.of(srcs, offset, length)
       if (v.count == 0) 0L
       else {
         val n = shutDuringWrite {
@@ -279,11 +257,11 @@ private[channels] final class SocketChannelImpl private (
   }
 
   /** A write that `shutdownOutput` ended fails asynchronously, as specified. */
-  private def shutDuringWrite[T](body: => T): T =
+  @inline private def shutDuringWrite[T](body: => T): T =
     try body
     catch {
       case e: IOException
-          if outputShut && !e.isInstanceOf[ClosedChannelException] =>
+          if nfd.isOutputShut && !e.isInstanceOf[ClosedChannelException] =>
         val ace = new AsynchronousCloseException()
         ace.addSuppressed(e)
         throw ace
@@ -303,12 +281,12 @@ private[channels] final class SocketChannelImpl private (
     if (!isOpen()) sb.append("closed")
     else {
       state match {
-        case Connected =>
+        case State.Connected =>
           sb.append("connected")
           if (inputShut) sb.append(" ishut")
-          if (outputShut) sb.append(" oshut")
-        case Pending => sb.append("connection-pending")
-        case _       => sb.append("unconnected")
+          if (nfd.isOutputShut) sb.append(" oshut")
+        case State.Pending => sb.append("connection-pending")
+        case _             => sb.append("unconnected")
       }
       if (localAddr != null) sb.append(" local=").append(localAddr)
       if (remoteAddr != null) sb.append(" remote=").append(remoteAddr)
@@ -318,12 +296,12 @@ private[channels] final class SocketChannelImpl private (
 }
 
 private[channels] object SocketChannelImpl {
-  final val Unconnected = 0
-  final val Pending = 1
-  final val Connected = 2
-
-  // Buffers per scatter/gather call, like the usual IOV_MAX.
-  final val MaxBuffers = 1024
+  type State = Int
+  object State {
+    final val Unconnected = 0
+    final val Pending = 1
+    final val Connected = 2
+  }
 
   def open(provider: SelectorProvider, ipv6: Boolean): SocketChannelImpl =
     new SocketChannelImpl(
@@ -342,57 +320,5 @@ private[channels] object SocketChannelImpl {
     val ch = new SocketChannelImpl(provider, new NetFd(fd), ipv6, remote)
     ch.useBlockingModeIfPlatform()
     ch
-  }
-
-  def checkBounds(bufs: Array[ByteBuffer], offset: Int, length: Int): Unit =
-    Objects.checkFromIndexSize(offset, length, bufs.length)
-
-  /* The non-empty buffers of a scatter/gather call, as native addresses. A
-   * buffer's memory does not move: heap arrays are not moved by the GC.
-   */
-  final class Vector(
-      val bufs: Array[ByteBuffer],
-      val addrs: Array[Long],
-      val lens: Array[Int],
-      val starts: Array[Int],
-      val count: Int
-  ) {
-    def advance(n: Long): Unit = {
-      var left = n
-      var i = 0
-      while (left > 0 && i < count) {
-        val b = bufs(i)
-        val step = Math.min(left, lens(i).toLong).toInt
-        // From the entry's own start, so a buffer given twice stays in
-        // bounds; the last entry it reached sets its position.
-        b.position(starts(i) + step)
-        left -= step
-        i += 1
-      }
-    }
-  }
-
-  def vectorOf(all: Array[ByteBuffer], offset: Int, length: Int): Vector = {
-    val bufs = new Array[ByteBuffer](Math.min(length, MaxBuffers))
-    val addrs = new Array[Long](bufs.length)
-    val lens = new Array[Int](bufs.length)
-    val starts = new Array[Int](bufs.length)
-    var count = 0
-    var i = offset
-    while (i < offset + length && count < MaxBuffers) {
-      val b = all(i)
-      val rem = b.remaining()
-      if (rem > 0) {
-        bufs(count) = b
-        addrs(count) = scala.scalanative.runtime.Intrinsics.castRawPtrToLong(
-          scala.scalanative.runtime.toRawPtr(b.address + b.position())
-        )
-        lens(count) = rem
-        starts(count) = b.position()
-        count += 1
-      }
-      i += 1
-    }
-    new Vector(bufs, addrs, lens, starts, count)
   }
 }

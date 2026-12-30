@@ -10,7 +10,7 @@ import org.junit.{BeforeClass, Test}
 
 import scala.scalanative.junit.utils.AssumesHelper
 
-/* N2-N4/S3 for virtual threads: blocking channel operations unmount, and
+/* Virtual threads: blocking channel operations unmount, and
  * close and interrupt release a parked virtual thread.
  */
 object SocketChannelVirtualThreadTest {
@@ -18,32 +18,11 @@ object SocketChannelVirtualThreadTest {
     AssumesHelper.assumeSupportsVirtualThreads()
   }
 
-  final class VBlocked(name: String)(op: => Unit) {
-    @volatile var done = false
-    @volatile var failure: Throwable = _
-    @volatile var interruptedAtEnd = false
-    val thread: Thread = Thread.ofVirtual().name(name).start { () =>
-      try op
-      catch { case e: Throwable => failure = e }
-      finally {
-        interruptedAtEnd = Thread.currentThread().isInterrupted()
-        done = true
-      }
-    }
-
-    def assertFailedWith(cls: Class[_]): Unit = {
-      assertTrue(
-        s"$name did not return",
-        NetChannelTestUtils.joined(thread, NetChannelTestUtils.Bound)
-      )
-      assertNotNull(s"$name returned normally", failure)
-      if (!cls.isInstance(failure))
-        throw new AssertionError(
-          s"$name: expected ${cls.getName}, got $failure",
-          failure
-        )
-    }
-  }
+  private def vblocked(name: String)(op: => Unit) =
+    new NetChannelTestUtils.Blocked(
+      name,
+      (n, body) => Thread.ofVirtual().name(n).start(body)
+    )(op)
 }
 
 class SocketChannelVirtualThreadTest {
@@ -88,7 +67,7 @@ class SocketChannelVirtualThreadTest {
       try {
         val readers = pairs.map {
           case (_, b) =>
-            new VBlocked("vreader")(b.read(ByteBuffer.allocate(4)))
+            vblocked("vreader")(b.read(ByteBuffer.allocate(4)))
         }
         Thread.sleep(SettleMillis)
         val ran = new CountDownLatch(1)
@@ -98,10 +77,7 @@ class SocketChannelVirtualThreadTest {
           ran.await(Bound, TimeUnit.MILLISECONDS)
         )
         pairs.foreach { case (a, _) => a.write(bytes("x")) }
-        readers.foreach { r =>
-          assertTrue(joined(r.thread, Bound))
-          assertNull(r.failure)
-        }
+        readers.foreach(_.assertSucceeded())
       } finally pairs.foreach { case (a, b) => a.close(); b.close() }
     }
 
@@ -123,7 +99,7 @@ class SocketChannelVirtualThreadTest {
   }
 
   @Test def closeWakesVirtualReader(): Unit = withPair { (_, b) =>
-    val reader = new VBlocked("vreader")(b.read(ByteBuffer.allocate(4)))
+    val reader = vblocked("vreader")(b.read(ByteBuffer.allocate(4)))
     Thread.sleep(SettleMillis)
     assertFalse(reader.done)
     b.close()
@@ -131,14 +107,14 @@ class SocketChannelVirtualThreadTest {
   }
 
   @Test def closeWakesVirtualAcceptor(): Unit = withServer { server =>
-    val acceptor = new VBlocked("vacceptor")(server.accept())
+    val acceptor = vblocked("vacceptor")(server.accept())
     Thread.sleep(SettleMillis)
     server.close()
     acceptor.assertFailedWith(classOf[AsynchronousCloseException])
   }
 
   @Test def interruptWakesVirtualReader(): Unit = withPair { (_, b) =>
-    val reader = new VBlocked("vreader")(b.read(ByteBuffer.allocate(4)))
+    val reader = vblocked("vreader")(b.read(ByteBuffer.allocate(4)))
     Thread.sleep(SettleMillis)
     reader.thread.interrupt()
     reader.assertFailedWith(classOf[ClosedByInterruptException])
@@ -147,7 +123,7 @@ class SocketChannelVirtualThreadTest {
   }
 
   @Test def interruptWakesVirtualAcceptor(): Unit = withServer { server =>
-    val acceptor = new VBlocked("vacceptor")(server.accept())
+    val acceptor = vblocked("vacceptor")(server.accept())
     Thread.sleep(SettleMillis)
     acceptor.thread.interrupt()
     acceptor.assertFailedWith(classOf[ClosedByInterruptException])
@@ -155,7 +131,7 @@ class SocketChannelVirtualThreadTest {
   }
 
   @Test def pendingInterruptInVirtualThread(): Unit = withPair { (_, b) =>
-    val reader = new VBlocked("vreader")({
+    val reader = vblocked("vreader")({
       Thread.currentThread().interrupt()
       b.read(ByteBuffer.allocate(4))
     })
@@ -170,7 +146,7 @@ class SocketChannelVirtualThreadTest {
       while (i < 500) {
         val (a, b) = connectedPair(server)
         val started = new CountDownLatch(1)
-        val reader = new VBlocked(s"vreader-$i")({
+        val reader = vblocked(s"vreader-$i")({
           started.countDown()
           b.read(ByteBuffer.allocate(4))
         })
@@ -188,7 +164,7 @@ class SocketChannelVirtualThreadTest {
     while (i < 500) {
       val server = newServer()
       val started = new CountDownLatch(1)
-      val acceptor = new VBlocked(s"vacceptor-$i")({
+      val acceptor = vblocked(s"vacceptor-$i")({
         started.countDown()
         server.accept()
       })
@@ -229,7 +205,7 @@ class SocketChannelVirtualThreadTest {
       while (i < 500) {
         val (a, b) = connectedPair(server)
         val started = new CountDownLatch(1)
-        val reader = new VBlocked(s"vreader-$i")({
+        val reader = vblocked(s"vreader-$i")({
           started.countDown()
           b.read(ByteBuffer.allocate(4))
         })

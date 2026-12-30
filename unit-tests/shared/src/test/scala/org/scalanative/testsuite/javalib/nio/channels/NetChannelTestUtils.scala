@@ -3,12 +3,8 @@ package org.scalanative.testsuite.javalib.nio.channels
 import java.net.{InetAddress, InetSocketAddress}
 import java.nio.ByteBuffer
 import java.nio.channels._
-import java.util.concurrent.atomic.AtomicReference
 
 import org.junit.Assert._
-import org.junit.Assume._
-
-import org.scalanative.testsuite.utils.Platform
 
 import scala.scalanative.junit.utils.AssumesHelper._
 
@@ -19,12 +15,6 @@ object NetChannelTestUtils {
 
   /** How long a thread is given to block before it is disturbed. */
   final val SettleMillis = 100L
-
-  def assumeChannelsSupported(): Unit =
-    assumeFalse(
-      "network channels are not yet implemented on Windows",
-      Platform.executingInScalaNative && Platform.isWindows
-    )
 
   def loopback: InetAddress = InetAddress.getLoopbackAddress()
 
@@ -102,8 +92,11 @@ object NetChannelTestUtils {
     buf
   }
 
-  def daemon(name: String)(body: => Unit): Thread = {
-    val t = new Thread(() => body, name)
+  def daemon(name: String)(body: => Unit): Thread =
+    startDaemon(name, () => body)
+
+  private def startDaemon(name: String, body: Runnable): Thread = {
+    val t = new Thread(body, name)
     t.setDaemon(true)
     t.start()
     t
@@ -114,35 +107,40 @@ object NetChannelTestUtils {
    */
   def inThread(body: => Unit): Unit = {
     assumeMultithreadingIsEnabled()
-    val failure = new AtomicReference[Throwable]()
-    val t = daemon("net-test") {
-      try body
-      catch { case e: Throwable => failure.set(e) }
-    }
-    t.join(Bound)
-    assertFalse("test body timed out", t.isAlive())
-    if (failure.get() != null) throw failure.get()
+    new Blocked("net-test")(body).assertSucceeded()
   }
 
-  /** Starts `op` on a new thread and returns the thread and a slot for its
+  /** Runs `op` on a new thread, by default a platform one, and records its
    *  outcome: the exception it threw, or `null` after a normal return.
    */
-  final class Blocked(name: String)(op: => Unit) {
+  final class Blocked(
+      name: String,
+      start: (String, Runnable) => Thread = startDaemon(_, _)
+  )(op: => Unit) {
     @volatile var done = false
     @volatile var failure: Throwable = _
     @volatile var interruptedAtEnd = false
-    val thread: Thread = daemon(name) {
-      try op
-      catch { case e: Throwable => failure = e }
-      finally {
-        interruptedAtEnd = Thread.currentThread().isInterrupted()
-        done = true
+    val thread: Thread = start(
+      name,
+      () => {
+        try op
+        catch { case e: Throwable => failure = e }
+        finally {
+          interruptedAtEnd = Thread.currentThread().isInterrupted()
+          done = true
+        }
       }
-    }
+    )
 
     def awaitDone(): Unit = {
       thread.join(Bound)
       assertTrue(s"$name did not return", done)
+    }
+
+    /** Waits for `op` to return; rethrows its failure. */
+    def assertSucceeded(): Unit = {
+      awaitDone()
+      if (failure != null) throw failure
     }
 
     def assertFailedWith(cls: Class[_]): Unit = {

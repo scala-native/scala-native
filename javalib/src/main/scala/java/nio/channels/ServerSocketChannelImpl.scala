@@ -5,7 +5,6 @@ import java.nio.channels.spi.SelectorProvider
 import java.util.concurrent.locks.ReentrantLock
 
 import scala.scalanative.nio.net.{Net, NetFd, NetOptions}
-import scala.scalanative.posix.sys.socket
 
 /* A listening TCP socket over the net core. accept() runs in blockingOp
  * under acceptLock, like SocketChannelImpl's reads.
@@ -28,10 +27,7 @@ private[channels] final class ServerSocketChannelImpl private (
     locked(stateLock) {
       ensureOpen()
       if (localAddr != null) throw new AlreadyBoundException()
-      val isa =
-        if (local == null) Net.anyAddress(ipv6, 0)
-        else Net.checkAddress(local, ipv6)
-      Net.bind(nfd, ipv6, isa)
+      Net.bind(nfd, ipv6, Net.bindTarget(local, ipv6))
       Net.listen(
         nfd,
         if (backlog < 1) ServerSocketChannelImpl.DefaultBacklog else backlog

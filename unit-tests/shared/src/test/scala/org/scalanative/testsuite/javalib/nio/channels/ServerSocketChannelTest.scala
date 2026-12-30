@@ -13,11 +13,11 @@ import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 
 import scala.scalanative.junit.utils.AssumesHelper._
 
-/* ServerSocketChannel (S1-S4) as specified by the Java SE javadoc. */
+/* ServerSocketChannel as specified by the Java SE javadoc. */
 class ServerSocketChannelTest {
   import NetChannelTestUtils._
 
-  // S1
+  // open and bind
   @Test def openIsUnbound(): Unit = {
     val server = ServerSocketChannel.open()
     try {
@@ -104,7 +104,7 @@ class ServerSocketChannelTest {
     assertThrows(classOf[ClosedChannelException], server.getLocalAddress())
   }
 
-  // S2
+  // accept
   @Test def acceptBeforeBindThrows(): Unit = {
     val server = ServerSocketChannel.open()
     try assertThrows(classOf[NotYetBoundException], server.accept())
@@ -125,8 +125,7 @@ class ServerSocketChannelTest {
     assertFalse("accept returned without a client", acceptor.done)
     val client = SocketChannel.open(serverAddress(server))
     try {
-      acceptor.awaitDone()
-      assertNull(acceptor.failure)
+      acceptor.assertSucceeded()
       assertNotNull(accepted)
       accepted.write(bytes("hi"))
       assertEquals("hi", string(readFully(client, 2)))
@@ -183,7 +182,7 @@ class ServerSocketChannelTest {
     assertEquals(loopback, local.getAddress())
   }
 
-  // S3 lives in SocketChannelAsyncCloseTest; S4 (socket()) is a later task.
+  // Close and interrupt of accept: SocketChannelAsyncCloseTest.
 
   @Test def closeReleasesPort(): Unit = {
     val server = newServer()

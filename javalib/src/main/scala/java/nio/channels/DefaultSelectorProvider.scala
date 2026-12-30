@@ -4,18 +4,10 @@ import java.net.{ProtocolFamily, StandardProtocolFamily}
 import java.nio.channels.spi.SelectorProvider
 import java.util.Objects
 
-import scala.scalanative.meta.LinktimeInfo.isWindows
 import scala.scalanative.nio.net.Net
 
-/* The system-wide default provider. On Windows each method throws before
- * reaching POSIX-only code, as a link-time branch, so none of it is linked.
- */
+/* The system-wide default provider. */
 private[channels] object DefaultSelectorProvider extends SelectorProvider {
-
-  private def unsupportedOnWindows() =
-    new UnsupportedOperationException(
-      "Network channels are not yet supported on Windows"
-    )
 
   /** Whether a channel of `family` uses an IPv6 socket. */
   private def isIPv6(family: ProtocolFamily): Boolean = {

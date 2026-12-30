@@ -6,11 +6,13 @@ import java.nio.channels.{ServerSocketChannel, SocketChannel}
 import java.util.concurrent._
 import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
 
-import scala.jdk.CollectionConverters._
-
 import org.junit.Assert._
 import org.junit.Assume._
 import org.junit.{BeforeClass, Test}
+
+import org.scalanative.testsuite.javalib.nio.channels.NetChannelTestUtils.{
+  connectedPair, daemon, joined, newServer, serverAddress
+}
 
 import scala.scalanative.junit.utils.AssumesHelper
 import scala.scalanative.runtime.io.IOTestUtils.raiseFdLimit
@@ -25,17 +27,10 @@ object SocketChannelParkingTest {
   }
 
   final val Bound = 60000L // ms
-
-  def joined(t: Thread, millis: Long): Boolean = {
-    t.join(millis)
-    !t.isAlive()
-  }
-
-  def aliveThreads(): Int =
-    NativeThread.Registry.aliveThreadsIterator.asScala.size
 }
 
 class SocketChannelParkingTest {
+  import IOPollerTest.aliveThreads
   import SocketChannelParkingTest._
 
   @Test def fiveThousandVirtualReadersDoNotPinCarriers(): Unit = {
@@ -122,12 +117,9 @@ class SocketChannelParkingTest {
   }
 
   @Test def platformReaderAndVirtualReaderCoexist(): Unit = {
-    val server = ServerSocketChannel.open()
-    server.bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0))
-    val c1 = SocketChannel.open(server.getLocalAddress())
-    val s1 = server.accept()
-    val c2 = SocketChannel.open(server.getLocalAddress())
-    val s2 = server.accept()
+    val server = newServer()
+    val (c1, s1) = connectedPair(server)
+    val (c2, s2) = connectedPair(server)
     try {
       val results = new ConcurrentLinkedQueue[Integer]()
       val vt = Thread
@@ -135,17 +127,14 @@ class SocketChannelParkingTest {
         .start(() => {
           results.add(s1.read(ByteBuffer.allocate(1))); ()
         })
-      val pt = new Thread(() => {
+      val pt = daemon("platform-reader") {
         results.add(s2.read(ByteBuffer.allocate(1))); ()
-      })
-      pt.setDaemon(true)
-      pt.start()
+      }
       Thread.sleep(100)
       c1.write(ByteBuffer.wrap(scala.Array[Byte](1)))
       c2.write(ByteBuffer.wrap(scala.Array[Byte](2)))
       assertTrue(joined(vt, Bound))
-      pt.join(Bound)
-      assertFalse(pt.isAlive())
+      assertTrue(joined(pt, Bound))
       assertEquals(2, results.size())
     } finally { c1.close(); s1.close(); c2.close(); s2.close(); server.close() }
   }
@@ -154,9 +143,8 @@ class SocketChannelParkingTest {
    *  edges are kept, and accept waits only after EAGAIN.
    */
   @Test def blockingAcceptTakesEveryQueuedConnection(): Unit = {
-    val server = ServerSocketChannel.open()
-    server.bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0))
-    val addr = server.getLocalAddress()
+    val server = newServer()
+    val addr = serverAddress(server)
     val clients = (0 until 4).map(_ => SocketChannel.open())
     try {
       // The first accept parks (nothing queued yet), making the listener's

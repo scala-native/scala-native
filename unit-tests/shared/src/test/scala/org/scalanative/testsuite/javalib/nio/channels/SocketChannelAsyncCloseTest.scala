@@ -3,14 +3,16 @@ package org.scalanative.testsuite.javalib.nio.channels
 import java.net.InetSocketAddress
 import java.nio.ByteBuffer
 import java.nio.channels._
-import java.util.concurrent.{CountDownLatch, TimeUnit}
+import java.util.concurrent.CountDownLatch
 
 import org.junit.Assert._
 import org.junit.Test
 
+import org.scalanative.testsuite.utils.AssertThrows.assertThrows
+
 import scala.scalanative.junit.utils.AssumesHelper._
 
-/* N3/N4/S3: asynchronous close and interrupt of platform threads blocked in
+/* Asynchronous close and interrupt of platform threads blocked in
  * SocketChannel and ServerSocketChannel operations.
  */
 class SocketChannelAsyncCloseTest {
@@ -19,7 +21,13 @@ class SocketChannelAsyncCloseTest {
   private def blockedRead(ch: SocketChannel): Blocked =
     new Blocked("reader")(ch.read(ByteBuffer.allocate(16)))
 
-  // N3
+  private def blockedWrite(ch: SocketChannel): Blocked =
+    new Blocked("writer")({
+      val buf = ByteBuffer.allocate(1024 * 1024)
+      while (true) { buf.clear(); ch.write(buf) }
+    })
+
+  // Asynchronous close
   @Test def closeWakesBlockedRead(): Unit = withPair { (_, b) =>
     assumeMultithreadingIsEnabled()
     val reader = blockedRead(b)
@@ -32,10 +40,7 @@ class SocketChannelAsyncCloseTest {
 
   @Test def closeWakesBlockedWrite(): Unit = withPair { (a, _) =>
     assumeMultithreadingIsEnabled()
-    val writer = new Blocked("writer")({
-      val buf = ByteBuffer.allocate(1024 * 1024)
-      while (true) { buf.clear(); a.write(buf) }
-    })
+    val writer = blockedWrite(a)
     Thread.sleep(SettleMillis * 3)
     assertFalse(writer.done)
     a.close()
@@ -75,7 +80,7 @@ class SocketChannelAsyncCloseTest {
     assertEquals(-1, a.read(ByteBuffer.allocate(4)))
   }
 
-  // N4
+  // Interrupt
   @Test def interruptClosesChannelAndKeepsStatus(): Unit = withPair { (_, b) =>
     assumeMultithreadingIsEnabled()
     val reader = blockedRead(b)
@@ -96,37 +101,22 @@ class SocketChannelAsyncCloseTest {
     assertFalse(server.isOpen())
   }
 
+  /* `op` with an interrupt pending closes `ch` and keeps the status. */
+  private def checkPendingInterrupt(ch: Channel)(op: => Unit): Unit =
+    inThread {
+      Thread.currentThread().interrupt()
+      assertThrows(classOf[ClosedByInterruptException], op)
+      assertTrue(Thread.interrupted())
+      assertFalse(ch.isOpen())
+    }
+
   @Test def pendingInterruptClosesAtOnce(): Unit = withPair { (a, b) =>
-    inThread {
-      Thread.currentThread().interrupt()
-      try {
-        b.read(ByteBuffer.allocate(4))
-        fail("read must throw")
-      } catch { case _: ClosedByInterruptException => () }
-      assertTrue(Thread.interrupted())
-      assertFalse(b.isOpen())
-    }
-    // The pending interrupt applies to write and accept as well.
-    inThread {
-      Thread.currentThread().interrupt()
-      try {
-        a.write(bytes("x"))
-        fail("write must throw")
-      } catch { case _: ClosedByInterruptException => () }
-      assertTrue(Thread.interrupted())
-    }
+    checkPendingInterrupt(b)(b.read(ByteBuffer.allocate(4)))
+    checkPendingInterrupt(a)(a.write(bytes("x")))
   }
 
   @Test def pendingInterruptOnAccept(): Unit = withServer { server =>
-    inThread {
-      Thread.currentThread().interrupt()
-      try {
-        server.accept()
-        fail("accept must throw")
-      } catch { case _: ClosedByInterruptException => () }
-      assertTrue(Thread.interrupted())
-      assertFalse(server.isOpen())
-    }
+    checkPendingInterrupt(server)(server.accept())
   }
 
   @Test def otherThreadsGetAsynchronousClose(): Unit = withPair { (a, b) =>
@@ -134,10 +124,7 @@ class SocketChannelAsyncCloseTest {
     // A reader and a writer on the same channel; interrupting the reader
     // closes the channel, so the writer sees AsynchronousCloseException.
     val reader = blockedRead(b)
-    val writer = new Blocked("writer")({
-      val buf = ByteBuffer.allocate(1024 * 1024)
-      while (true) { buf.clear(); b.write(buf) }
-    })
+    val writer = blockedWrite(b)
     Thread.sleep(SettleMillis * 3)
     reader.thread.interrupt()
     reader.assertFailedWith(classOf[ClosedByInterruptException])
@@ -149,7 +136,7 @@ class SocketChannelAsyncCloseTest {
     a.close()
   }
 
-  // N1/N3: close racing with threads entering a blocking read or accept.
+  // Close racing with threads entering a blocking read or accept.
   @Test def closeRacingWithReadNeverHangs(): Unit = withServer { server =>
     assumeMultithreadingIsEnabled()
     val rounds = 300
@@ -214,9 +201,7 @@ class SocketChannelAsyncCloseTest {
       new Blocked("reader")(assertEquals("ping", string(readFully(b, 4))))
     Thread.sleep(SettleMillis)
     a.write(bytes("ping"))
-    reader.awaitDone()
-    assertNull(reader.failure)
-    assertTrue(TimeUnit.MILLISECONDS.toSeconds(Bound) > 0)
+    reader.assertSucceeded()
   }
 
   /* The interrupt lands while the reader and a writer of the same channel are

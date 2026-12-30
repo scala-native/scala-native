@@ -8,7 +8,7 @@ import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 
-/* N5: socket options through NetworkChannel. */
+/* Socket options through NetworkChannel. */
 class NetworkChannelOptionsTest {
   import NetChannelTestUtils._
 

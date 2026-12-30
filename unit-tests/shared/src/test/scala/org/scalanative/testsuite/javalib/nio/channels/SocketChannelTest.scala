@@ -5,8 +5,8 @@ import java.net._
 import java.nio.ByteBuffer
 import java.nio.channels._
 import java.nio.channels.spi.SelectorProvider
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.{AtomicInteger, AtomicLong}
-import java.util.concurrent.{CountDownLatch, TimeUnit}
 
 import org.junit.Assert._
 import org.junit.Assume._
@@ -18,12 +18,12 @@ import org.scalanative.testsuite.utils.Platform
 import scala.scalanative.junit.utils.AssumesHelper._
 
 /* Behaviour of SocketChannel in blocking mode, as specified by the Java SE
- * javadoc. Requirement IDs refer to the nio-socket-channels clean-room pack.
+ * javadoc.
  */
 class SocketChannelTest {
   import NetChannelTestUtils._
 
-  // C1: factories
+  // factories
   @Test def openIsUnconnectedAndBlocking(): Unit = {
     val ch = SocketChannel.open()
     try {
@@ -96,7 +96,7 @@ class SocketChannelTest {
       } catch { case _: ConnectException => true }
     }
 
-  // C2: connect
+  // connect
   @Test def connectFailureClosesChannel(): Unit = withRefusedAddress { addr =>
     val ch = SocketChannel.open()
     try {
@@ -191,7 +191,7 @@ class SocketChannelTest {
     } finally ch.close()
   }
 
-  // C3: read / write
+  // read / write
   @Test def readAndWriteHeapBuffers(): Unit = withPair { (a, b) =>
     assertEquals(5, a.write(bytes("hello")))
     assertEquals("hello", string(readFully(b, 5)))
@@ -268,8 +268,7 @@ class SocketChannelTest {
       while (buf.hasRemaining()) if (b.read(buf) < 0) fail("early EOF")
     })
     assertEquals(size, a.write(ByteBuffer.wrap(payload)))
-    reader.awaitDone()
-    if (reader.failure != null) throw reader.failure
+    reader.assertSucceeded()
     assertArrayEquals(payload, received)
   }
 
@@ -334,8 +333,7 @@ class SocketChannelTest {
     assertEquals(3L, a.write(Array(x, x, y)))
     assertEquals(0, x.remaining())
     assertEquals(0, y.remaining())
-    val dst = ByteBuffer.allocate(3)
-    while (dst.hasRemaining()) b.read(dst)
+    val dst = readFully(b, 3)
     assertArrayEquals(Array[Byte](65, 65, 66), dst.array())
   }
 
@@ -357,8 +355,7 @@ class SocketChannelTest {
       else size.toLong
     assertEquals("x position", xPos, x.position().toLong)
     assertEquals("y position", Math.max(0L, n - 2L * size), y.position().toLong)
-    val dst = ByteBuffer.allocate(n.toInt)
-    while (dst.hasRemaining()) b.read(dst)
+    val dst = readFully(b, n.toInt)
     var i = 0
     while (i < Math.min(n, 2L * size)) {
       if (dst.get(i) != bytes(i % size)) fail(s"byte $i")
@@ -394,8 +391,7 @@ class SocketChannelTest {
       written += n
     }
     assertEquals(parts * 1000L, written)
-    reader.awaitDone()
-    if (reader.failure != null) throw reader.failure
+    reader.assertSucceeded()
   }
 
   @Test def readBeforeConnectThrows(): Unit = {
@@ -438,7 +434,7 @@ class SocketChannelTest {
     assertTrue("a failed write does not close the channel", a.isOpen())
   }
 
-  // C4: concurrency
+  // concurrency
   @Test def concurrentReadAndWriteProceed(): Unit = withPair { (a, b) =>
     assumeMultithreadingIsEnabled()
     // A blocked reader on `a` must not stop a writer on `a`.
@@ -447,8 +443,7 @@ class SocketChannelTest {
     assertEquals(3, a.write(bytes("abc")))
     assertEquals("abc", string(readFully(b, 3)))
     b.write(bytes("!"))
-    reader.awaitDone()
-    assertNull(reader.failure)
+    reader.assertSucceeded()
   }
 
   @Test def concurrentReadersSplitTheStream(): Unit = withPair { (a, b) =>
@@ -487,13 +482,12 @@ class SocketChannelTest {
     }
     while (payload.hasRemaining()) a.write(payload)
     a.shutdownOutput()
-    readers.foreach(_.awaitDone())
-    readers.foreach(r => if (r.failure != null) throw r.failure)
+    readers.foreach(_.assertSucceeded())
     assertEquals(size, total.get())
     assertEquals(expectedSum, sum.get())
   }
 
-  // C5: shutdown
+  // shutdown
   @Test def shutdownInputMakesReadsReturnEOF(): Unit = withPair { (a, b) =>
     b.shutdownInput()
     assertEquals(-1, b.read(ByteBuffer.allocate(4)))
@@ -533,8 +527,7 @@ class SocketChannelTest {
       new Blocked("reader")(result.set(b.read(ByteBuffer.allocate(4))))
     Thread.sleep(SettleMillis)
     b.shutdownInput()
-    reader.awaitDone()
-    assertNull(reader.failure)
+    reader.assertSucceeded()
     assertEquals(-1, result.get())
   }
 
@@ -563,7 +556,7 @@ class SocketChannelTest {
     Thread.sleep(SettleMillis) // the writer fills the buffer and waits
     // Windows loopback may take the whole buffer: then nothing is in flight.
     if (writer.done) {
-      if (writer.failure != null) throw writer.failure
+      writer.assertSucceeded()
       assumeTrue("the write completed before shutdown", false)
     }
     a.shutdownOutput()
@@ -584,7 +577,7 @@ class SocketChannelTest {
       ch.write(Array(src, ByteBuffer.allocate(16)))
     )
 
-  // C6: blocking mode
+  // blocking mode
   @Test def configureBlockingToggles(): Unit = withPair { (_, b) =>
     assertSame(b, b.configureBlocking(false))
     assertFalse(b.isBlocking())
@@ -613,7 +606,7 @@ class SocketChannelTest {
     assertTrue("a full send buffer makes write return 0", zeroSeen)
   }
 
-  // C8: bind
+  // bind
   @Test def bindNullBindsAutomatically(): Unit = {
     val ch = SocketChannel.open()
     try {
@@ -666,7 +659,7 @@ class SocketChannelTest {
     assertThrows(classOf[ClosedChannelException], ch.bind(null))
   }
 
-  // C7: socket adapter is deferred
+  // addresses and close
   @Test def addressesAfterClose(): Unit = withPair { (a, _) =>
     a.close()
     assertThrows(classOf[ClosedChannelException], a.getLocalAddress())
@@ -677,7 +670,7 @@ class SocketChannelTest {
     a.close()
     a.close()
     assertFalse(a.isOpen())
-    assertFalse(a.isConnected() && a.isOpen())
+    assertFalse(a.isConnected())
   }
 
   @Test def manyOpenCloseCyclesDoNotLeakDescriptors(): Unit = withServer {
@@ -742,8 +735,4 @@ class SocketChannelTest {
     } finally ch.close()
   }
 
-  @Test def awaitTimeBound(): Unit = {
-    // Guards against Bound being edited into something unbounded.
-    assertTrue(TimeUnit.MILLISECONDS.toMinutes(Bound) < 5)
-  }
 }

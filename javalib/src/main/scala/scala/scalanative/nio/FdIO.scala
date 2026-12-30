@@ -12,8 +12,9 @@ import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 
 /** Single calls of `read(2)`, `readv(2)`, `write(2)` and `writev(2)` on a
- *  descriptor that is not a socket (a pipe, a FIFO), for the IO loops of
- *  [[scala.scalanative.nio.net.Net]], plus pipe creation.
+ *  descriptor, for the IO loops of [[scala.scalanative.nio.net.Net]], plus pipe
+ *  creation and descriptor flags. The writes are for descriptors that are not
+ *  sockets (a pipe, a FIFO).
  *
  *  `mayBlock` selects the `@blocking` externs: the fd is in blocking mode and
  *  the caller is a thread that may block (see `NetFd`). Otherwise the call must
@@ -41,14 +42,15 @@ object FdIO {
     // Apple has no pipe2: the flags follow, while another thread may fork.
     val rc =
       if (isApple) unistd.pipe(fds)
-      else Pipe2.pipe2(fds, flags)
+      else unistd.pipe2(fds, flags)
     if (rc != 0) throw ioException("pipe", errno)
     val r = fds(0)
     val w = fds(1)
     try {
       if (isApple) {
-        configureApple(r)
-        configureApple(w)
+        val configured = setCloseOnExec(r) && setCloseOnExec(w) &&
+          setNonBlocking(r, on = true) && setNonBlocking(w, on = true)
+        if (!configured) throw ioException("fcntl", errno)
       }
       if (!noSigpipe(w)) throw ioException("fcntl", errno)
     } catch {
@@ -60,13 +62,18 @@ object FdIO {
     (r, w)
   }
 
-  private def configureApple(fd: Int): Unit = {
-    if (fcntl.fcntl(fd, fcntl.F_SETFD, fcntl.FD_CLOEXEC) == -1)
-      throw ioException("fcntl", errno)
+  /** Sets `FD_CLOEXEC`, the only descriptor flag; false with `errno` set. */
+  def setCloseOnExec(fd: Int): Boolean =
+    fcntl.fcntl(fd, fcntl.F_SETFD, fcntl.FD_CLOEXEC) != -1
+
+  /** Sets or clears `O_NONBLOCK`; false with `errno` set. */
+  def setNonBlocking(fd: Int, on: Boolean): Boolean = {
     val flags = fcntl.fcntl(fd, fcntl.F_GETFL, 0)
-    if (flags == -1 ||
-        fcntl.fcntl(fd, fcntl.F_SETFL, flags | fcntl.O_NONBLOCK) == -1)
-      throw ioException("fcntl", errno)
+    flags != -1 && {
+      val next =
+        if (on) flags | fcntl.O_NONBLOCK else flags & ~fcntl.O_NONBLOCK
+      next == flags || fcntl.fcntl(fd, fcntl.F_SETFL, next) != -1
+    }
   }
 
   /** Prepares a written fd: on Apple, a failed write must not raise `SIGPIPE`
@@ -213,11 +220,5 @@ object FdIO {
     def readv(fd: CInt, iov: Ptr[iovec], iovcnt: CInt): CSSize = extern
     def writev(fd: CInt, iov: Ptr[iovec], iovcnt: CInt): CSSize = extern
     def sigwait(set: Ptr[signal.sigset_t], sig: Ptr[CInt]): CInt = extern
-  }
-
-  // Linux and the BSDs; never linked on Apple (link-time check above).
-  @extern
-  private object Pipe2 {
-    def pipe2(fds: Ptr[CInt], flags: CInt): CInt = extern
   }
 }

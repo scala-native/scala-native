@@ -10,7 +10,7 @@ import scala.scalanative.posix.sys.socketOps._
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 
-/** Socket options of stream sockets (N5): which ones a channel supports, value
+/** Socket options of stream sockets: which ones a channel supports, value
  *  checks, and their mapping to `setsockopt`/`getsockopt`.
  */
 object NetOptions {
@@ -60,11 +60,15 @@ object NetOptions {
         setLinger(fd, v)
         // Never reset: a concurrent setter may have enabled it again.
         if (v > 0) nfd.lingers = true
-      } else if (name == SSO.IP_TOS) setTos(fd, ipv6, v)
-      else {
-        val (level, opt) = levelAndName(name)
+      } else {
+        val (level, opt) = levelAndName(name, ipv6)
         if (!Net.setIntOption(fd, level, opt, v))
           throw Net.socketException(s"setsockopt($name)", Net.lastError())
+        // IPv4-mapped traffic uses IP_TOS, where the system allows setting it.
+        if (isLinux) {
+          if (ipv6 && name == SSO.IP_TOS)
+            Net.setIntOption(fd, in.IPPROTO_IP, in.IP_TOS, v)
+        }
       }
     }
   }
@@ -72,13 +76,8 @@ object NetOptions {
   def get(nfd: NetFd, ipv6: Boolean, name: SocketOption[_]): Any =
     nfd.use { fd =>
       if (name == SSO.SO_LINGER) Integer.valueOf(linger(fd))
-      else if (name == SSO.IP_TOS) {
-        val tos =
-          if (ipv6) Net.intOption(fd, in.IPPROTO_IPV6, IPv6.IPV6_TCLASS)
-          else Net.intOption(fd, in.IPPROTO_IP, in.IP_TOS)
-        Integer.valueOf(tos & 0xff)
-      } else {
-        val (level, opt) = levelAndName(name)
+      else {
+        val (level, opt) = levelAndName(name, ipv6)
         val v = Net.intOption(fd, level, opt)
         if (name.`type` == classOf[java.lang.Boolean])
           java.lang.Boolean.valueOf(v != 0)
@@ -86,7 +85,8 @@ object NetOptions {
           // Linux reports twice the size that was set.
           val size = if (isLinux) v / 2 else v
           Integer.valueOf(size)
-        } else Integer.valueOf(v)
+        } else if (name == SSO.IP_TOS) Integer.valueOf(v & 0xff)
+        else Integer.valueOf(v)
       }
     }
 
@@ -112,13 +112,19 @@ object NetOptions {
     }
   }
 
-  private def levelAndName(name: SocketOption[_]): (Int, Int) =
+  private def levelAndName(
+      name: SocketOption[_],
+      ipv6: Boolean
+  ): (Int, Int) =
     if (name == SSO.SO_SNDBUF) (socket.SOL_SOCKET, socket.SO_SNDBUF)
     else if (name == SSO.SO_RCVBUF) (socket.SOL_SOCKET, socket.SO_RCVBUF)
     else if (name == SSO.SO_KEEPALIVE) (socket.SOL_SOCKET, socket.SO_KEEPALIVE)
     else if (name == SSO.SO_REUSEADDR) (socket.SOL_SOCKET, socket.SO_REUSEADDR)
     else if (name == SSO.SO_REUSEPORT) (socket.SOL_SOCKET, socket.SO_REUSEPORT)
     else if (name == SSO.TCP_NODELAY) (in.IPPROTO_TCP, tcp.TCP_NODELAY)
+    else if (name == SSO.IP_TOS)
+      if (ipv6) (in.IPPROTO_IPV6, IPv6.IPV6_TCLASS)
+      else (in.IPPROTO_IP, in.IP_TOS)
     else throw new UnsupportedOperationException(s"'$name' not supported")
 
   private def setLinger(fd: Int, seconds: Int): Unit = {
@@ -143,19 +149,6 @@ object NetOptions {
       throw Net.socketException("getsockopt(SO_LINGER)", Net.lastError())
     if (l.l_onoff == 0) -1 else l.l_linger
   }
-
-  /* On an IPv6 socket the traffic class is IPV6_TCLASS; IPv4-mapped traffic
-   * uses IP_TOS where the system allows setting it (Linux).
-   */
-  private def setTos(fd: Int, ipv6: Boolean, tos: Int): Unit =
-    if (!ipv6) {
-      if (!Net.setIntOption(fd, in.IPPROTO_IP, in.IP_TOS, tos))
-        throw Net.socketException("setsockopt(IP_TOS)", Net.lastError())
-    } else {
-      if (!Net.setIntOption(fd, in.IPPROTO_IPV6, IPv6.IPV6_TCLASS, tos))
-        throw Net.socketException("setsockopt(IPV6_TCLASS)", Net.lastError())
-      if (isLinux) Net.setIntOption(fd, in.IPPROTO_IP, in.IP_TOS, tos)
-    }
 
   // Not POSIX; the constant comes from javalib's netinet/in6.c glue.
   @extern

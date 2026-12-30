@@ -1,11 +1,15 @@
 package scala.scalanative.nio.net
 
 import scala.scalanative.posix.errno._
-import scala.scalanative.posix.sys.ioctl
+import scala.scalanative.posix.sys.{ioctl, socket => posixSocket}
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
+import scala.scalanative.windows.WinSocketApi.WSABuf
 import scala.scalanative.windows.WinSocketApiExt._
-import scala.scalanative.windows.{HandleApi, WinSocketApi, WinSocketApiOps}
+import scala.scalanative.windows.WinSocketApiOps.WSABufOps
+import scala.scalanative.windows.{
+  HandleApi, IoApiSet, WinSocketApi, WinSocketApiOps
+}
 
 /** Winsock parts of the net core. A `SOCKET` is carried as an `Int`, like
  *  posixlib's socket functions take it on Windows: kernel handles have 32
@@ -17,10 +21,8 @@ import scala.scalanative.windows.{HandleApi, WinSocketApi, WinSocketApiOps}
  */
 private[scalanative] object WinSock {
 
-  private lazy val started: Boolean = { WinSocketApiOps.init(); true }
-
   /** Starts Winsock once per process. */
-  def startup(): Unit = started
+  private lazy val startup: Unit = WinSocketApiOps.init()
 
   @inline def handle(fd: Int): CVoidPtr = fd.toLong.toPtr[Byte]
 
@@ -28,7 +30,7 @@ private[scalanative] object WinSock {
    *  with [[lastError]] set on failure.
    */
   def socket(af: Int, tpe: Int): Int = {
-    startup()
+    startup
     val s = WinSocketApi.WSASocketW(
       af,
       tpe,
@@ -40,17 +42,15 @@ private[scalanative] object WinSock {
     if (s == WinSocketApi.InvalidSocket) -1
     else {
       val fd = s.toLong.toInt
-      if (nonBlocking(fd)) fd
+      if (setNonBlocking(fd, true)) fd
       else {
         val err = WinSocketApi.WSAGetLastError()
         WinSocketApi.closeSocket(s)
-        Native.WSASetLastError(err)
+        WinSocketApi.WSASetLastError(err)
         -1
       }
     }
   }
-
-  private def nonBlocking(fd: Int): Boolean = setNonBlocking(fd, true)
 
   /** Sets `FIONBIO`; false with [[lastError]] set. */
   def setNonBlocking(fd: Int, on: Boolean): Boolean = {
@@ -64,13 +64,13 @@ private[scalanative] object WinSock {
    *  `recv` waiting, `CancelIoEx` alone misses a call that starts after it.
    */
   def endBlockedCalls(fd: Int): Unit = {
-    Native.shutdown(handle(fd), SHUT_RDWR)
-    Native.CancelIoEx(handle(fd), null)
+    posixSocket.shutdown(fd, posixSocket.SHUT_RDWR)
+    IoApiSet.CancelIoEx(handle(fd), null)
   }
 
   /** Non-blocking and not inherited; false with [[lastError]] set. */
   def configure(fd: Int): Boolean =
-    nonBlocking(fd) && {
+    setNonBlocking(fd, true) && {
       // An accepted socket may be inheritable; that is only cosmetic, so a
       // failure is ignored.
       HandleApi.SetHandleInformation(
@@ -81,12 +81,10 @@ private[scalanative] object WinSock {
       true
     }
 
-  def close(fd: Int): Unit = WinSocketApi.closeSocket(handle(fd))
-
   /** Closes a socket; a lingering close of a non-blocking socket refuses to
    *  wait (`WSAEWOULDBLOCK`) and keeps it open, so it waits in blocking mode.
    */
-  def close(fd: Int, lingers: Boolean): Unit =
+  def close(fd: Int, lingers: Boolean = false): Unit =
     if (WinSocketApi.closeSocket(handle(fd)) != 0 && lingers &&
         lastError() == EWOULDBLOCK) {
       setNonBlocking(fd, false)
@@ -101,96 +99,90 @@ private[scalanative] object WinSock {
     else Math.max(!n, 0)
   }
 
-  // shutdown(2) directions (SD_RECEIVE, SD_SEND, SD_BOTH).
-  final val SHUT_RD = 0
-  final val SHUT_WR = 1
-  final val SHUT_RDWR = 2
-
-  /** Whether a pending connect has finished: 0 pending, 1 done, or -1 with
-   *  [[lastError]] set. `failed` gets whether the socket reported an error or
-   *  hang-up without becoming writable.
-   */
-  def connectReady(fd: Int, failed: Ptr[Boolean]): Int = {
+  /** Polls a pending connect, without waiting. */
+  def pollConnect(fd: Int): Net.ConnectPoll = {
     import WinSocketApiOps.WSAPollFdOps
+    import Net.ConnectPoll
     val pfd = stackalloc[WinSocketApi.WSAPollFd]()
     pfd.socket = handle(fd)
     pfd.events = POLLWRNORM.toShort
     pfd.revents = 0.toShort
-    val rc = Native.WSAPoll(pfd, 1.toUInt, 0)
-    if (rc <= 0) rc
-    else {
-      val r = pfd.revents.toInt
-      !failed = (r & (POLLERR | POLLHUP)) != 0 && (r & POLLWRNORM) == 0
-      1
-    }
+    val rc = NonBlocking.WSAPoll(pfd, 1.toUInt, 0)
+    if (rc < 0) ConnectPoll.Error
+    else if (rc == 0) ConnectPoll.Pending
+    else if ((pfd.revents & POLLWRNORM) != 0) ConnectPoll.Ready
+    else if ((pfd.revents & (POLLERR | POLLHUP)) != 0) ConnectPoll.Failed
+    else ConnectPoll.Ready
   }
 
-  /** Scatter read into `count` (address, length) pairs: the bytes read, 0 at
+  /** Scatter read into `count` (address, length) pairs; the bytes read, 0 at
    *  end of stream, or -1 with [[lastError]] set.
    */
   def readv(
       fd: Int,
-      bufs: Ptr[Byte],
+      addrs: Array[Long],
+      lens: Array[Int],
       count: Int,
-      mayBlock: Boolean = false
+      mayBlock: Boolean
   ): Long = {
+    val bufs = stackalloc[WSABuf](Math.max(count, 1)) // a datagram may be empty
+    fillBufs(bufs, addrs, lens, 0, 0, count)
     val received = stackalloc[CUnsignedInt]()
     val flags = stackalloc[CUnsignedInt]()
     !flags = 0.toUInt
     val rc =
       if (mayBlock)
-        Blocking.WSARecv(
-          handle(fd),
-          bufs,
-          count.toUInt,
-          received,
-          flags,
-          null,
-          null
-        )
+        WinSocketApi
+          .WSARecv(handle(fd), bufs, count.toUInt, received, flags, null, null)
       else
-        Native.WSARecv(
-          handle(fd),
-          bufs,
-          count.toUInt,
-          received,
-          flags,
-          null,
-          null
-        )
+        NonBlocking
+          .WSARecv(handle(fd), bufs, count.toUInt, received, flags, null, null)
     if (rc != 0) -1L else (!received).toLong
   }
 
-  /** Gather write; the bytes sent, or -1 with [[lastError]] set. */
+  /** Gather write of the pairs from `first` up to `count`, without the first
+   *  `skip` bytes; the bytes sent, or -1 with [[lastError]] set.
+   */
   def writev(
       fd: Int,
-      bufs: Ptr[Byte],
+      addrs: Array[Long],
+      lens: Array[Int],
+      first: Int,
+      skip: Int,
       count: Int,
-      mayBlock: Boolean = false
+      mayBlock: Boolean
   ): Long = {
+    val n = count - first
+    val bufs = stackalloc[WSABuf](Math.max(n, 1)) // a datagram may be empty
+    fillBufs(bufs, addrs, lens, first, skip, count)
     val sent = stackalloc[CUnsignedInt]()
     val rc =
       if (mayBlock)
-        Blocking.WSASend(
-          handle(fd),
-          bufs,
-          count.toUInt,
-          sent,
-          0.toUInt,
-          null,
-          null
-        )
+        WinSocketApi
+          .WSASend(handle(fd), bufs, n.toUInt, sent, 0.toUInt, null, null)
       else
-        Native.WSASend(
-          handle(fd),
-          bufs,
-          count.toUInt,
-          sent,
-          0.toUInt,
-          null,
-          null
-        )
+        NonBlocking
+          .WSASend(handle(fd), bufs, n.toUInt, sent, 0.toUInt, null, null)
     if (rc != 0) -1L else (!sent).toLong
+  }
+
+  private[net] def fillBufs(
+      bufs: Ptr[WSABuf],
+      addrs: Array[Long],
+      lens: Array[Int],
+      first: Int,
+      skip: Int,
+      count: Int
+  ): Unit = {
+    var i = first
+    var off = skip
+    while (i < count) {
+      val b = bufs + (i - first)
+      b.buf = (addrs(i) + off).toPtr[Byte]
+      b.len = (lens(i) - off).toUInt
+      off = 0
+      i += 1
+    }
   }
 
   /** Whether a UDP socket reports an ICMP port unreachable as `ECONNRESET` on
@@ -200,28 +192,17 @@ private[scalanative] object WinSock {
     val flag = stackalloc[CInt]()
     !flag = if (on) 1 else 0
     val bytes = stackalloc[CUnsignedInt]()
-    Native.WSAIoctl(
+    WinSocketApi.WSAIoctl(
       handle(fd),
       SIO_UDP_CONNRESET,
-      flag.asInstanceOf[Ptr[Byte]],
-      4.toUInt,
+      flag,
+      sizeof[CInt].toUInt,
       null,
       0.toUInt,
       bytes,
       null,
       null
     )
-  }
-
-  private final val SIO_UDP_CONNRESET = 0x9800000c
-
-  /** Size of a `WSABUF` (a `ULONG` length, then a pointer). */
-  final val WsabufSize = 16
-
-  def setWsabuf(bufs: Ptr[Byte], i: Int, addr: Long, len: Int): Unit = {
-    val b = bufs + i * WsabufSize
-    !(b.asInstanceOf[Ptr[CUnsignedInt]]) = len.toUInt
-    !((b + 8).asInstanceOf[Ptr[Long]]) = addr
   }
 
   /** The last Winsock error as an `errno` value; codes with no counterpart are
@@ -295,33 +276,20 @@ private[scalanative] object WinSock {
 
   private final val WSABASEERR = 10000
 
+  /** Same symbols as windowslib, without `@blocking`: a zero timeout never
+   *  waits, nor do non-blocking sockets without an overlapped structure.
+   */
   @link("ws2_32")
   @extern
-  private object Native {
-    def WSASetLastError(err: CInt): Unit = extern
-    def shutdown(s: CVoidPtr, how: CInt): CInt = extern
-    def CancelIoEx(handle: CVoidPtr, overlapped: CVoidPtr): CInt = extern
-    def WSAIoctl(
-        s: CVoidPtr,
-        code: CInt,
-        in: Ptr[Byte],
-        inLen: CUnsignedInt,
-        out: Ptr[Byte],
-        outLen: CUnsignedInt,
-        returned: Ptr[CUnsignedInt],
-        overlapped: CVoidPtr,
-        routine: CVoidPtr
-    ): CInt = extern
-    // Without `@blocking`: a zero timeout never waits.
+  private object NonBlocking {
     def WSAPoll(
         fds: Ptr[WinSocketApi.WSAPollFd],
         nfds: CUnsignedLongInt,
         timeout: CInt
     ): CInt = extern
-    // Non-blocking sockets, no overlapped structure: these never wait.
     def WSARecv(
         s: CVoidPtr,
-        bufs: Ptr[Byte],
+        bufs: Ptr[WSABuf],
         count: CUnsignedInt,
         received: Ptr[CUnsignedInt],
         flags: Ptr[CUnsignedInt],
@@ -330,33 +298,7 @@ private[scalanative] object WinSock {
     ): CInt = extern
     def WSASend(
         s: CVoidPtr,
-        bufs: Ptr[Byte],
-        count: CUnsignedInt,
-        sent: Ptr[CUnsignedInt],
-        flags: CUnsignedInt,
-        overlapped: CVoidPtr,
-        routine: CVoidPtr
-    ): CInt = extern
-  }
-
-  // For a socket in blocking mode: these wait.
-  @link("ws2_32")
-  @extern
-  private object Blocking {
-    @blocking
-    def WSARecv(
-        s: CVoidPtr,
-        bufs: Ptr[Byte],
-        count: CUnsignedInt,
-        received: Ptr[CUnsignedInt],
-        flags: Ptr[CUnsignedInt],
-        overlapped: CVoidPtr,
-        routine: CVoidPtr
-    ): CInt = extern
-    @blocking
-    def WSASend(
-        s: CVoidPtr,
-        bufs: Ptr[Byte],
+        bufs: Ptr[WSABuf],
         count: CUnsignedInt,
         sent: Ptr[CUnsignedInt],
         flags: CUnsignedInt,
