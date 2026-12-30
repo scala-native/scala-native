@@ -120,6 +120,7 @@ private[scalanative] object CallingConv {
   final val C = CallingConv(0)
   final val Fast = CallingConv(8)
   final val Cold = CallingConv(9)
+  final val PreserveMost = CallingConv(14)
   final val Tail = CallingConv(18)
 }
 

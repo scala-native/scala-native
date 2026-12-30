@@ -137,8 +137,17 @@ class MemoryPoolTest {
     val p = pools.last // Large Object Space, or Heap
     p.resetPeakUsage()
     val high = allocateAndMeasure(p)
-    collect()
-    val low = p.getUsage().getUsed()
+    // The GC may scan the stack of the ended thread for a moment after join
+    def usedAfterCollection(attempts: Int): Long = {
+      collect()
+      val used = p.getUsage().getUsed()
+      if (used < high || attempts == 1) used
+      else {
+        Thread.sleep(20)
+        usedAfterCollection(attempts - 1)
+      }
+    }
+    val low = usedAfterCollection(attempts = 10)
     val peak = p.getPeakUsage().getUsed()
     assertTrue(s"peak $peak < $high", peak >= high)
     if (!LinktimeInfo.gc.isNone) {

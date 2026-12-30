@@ -332,10 +332,11 @@ private[scalanative] object TextWriter extends ModuleWriter {
     }
 
     private def callConv(cc: CallingConv): Unit = cc match {
-      case CallingConv.Fast => out.str("fastcc ")
-      case CallingConv.Cold => out.str("coldcc ")
-      case CallingConv.Tail => out.str("tailcc ")
-      case _                => out.str("cc ").int(cc.code).char(' ')
+      case CallingConv.Fast         => out.str("fastcc ")
+      case CallingConv.Cold         => out.str("coldcc ")
+      case CallingConv.Tail         => out.str("tailcc ")
+      case CallingConv.PreserveMost => out.str("preserve_mostcc ")
+      case _                        => out.str("cc ").int(cc.code).char(' ')
     }
 
     // Bodies
