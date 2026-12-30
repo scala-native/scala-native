@@ -5,9 +5,10 @@ import org.junit.Test
 
 import scala.scalanative.build.Mode
 
-/** On Apple targets the compact unwind info of a function describes its frame
- *  after the prologue: a stack overflow poll, which may throw, has to come
- *  after it, as a call does.
+/** A stack overflow poll, which may throw, clobbers what the unwinder sets on
+ *  the way to a landing pad: on aarch64 that includes lr, which also keeps the
+ *  prologue before the poll, as the compact unwind info of Apple targets needs.
+ *  On x86_64 Apple targets the frame pointer does the same.
  */
 class StackOverflowPollPrologueTest extends CodeGenSpec {
 
@@ -35,23 +36,27 @@ class StackOverflowPollPrologueTest extends CodeGenSpec {
         Poll.findAllIn(emittedIr(outfiles)).toSeq
     }
 
-  private def check(triple: String): Unit = {
-    val apple = triple.contains("-apple-")
-    val framed = if (triple.startsWith("x86_64")) "rbp" else "lr"
+  private def check(
+      triple: String,
+      clobbered: Seq[String],
+      kept: Seq[String]
+  ) = {
     val found = polls(triple)
     assertTrue("no stack overflow poll found", found.nonEmpty)
-    for (poll <- found)
-      assertEquals(poll, apple, poll.contains(s"~{$framed}"))
+    for (poll <- found) {
+      for (r <- clobbered) assertTrue(s"~{$r}: $poll", poll.contains(s"~{$r}"))
+      for (r <- kept) assertFalse(s"~{$r}: $poll", poll.contains(s"~{$r}"))
+    }
   }
 
-  @Test def appleArm64PollClobbersTheLinkRegister(): Unit =
-    check("arm64-apple-macosx11.0.0")
+  @Test def aarch64PollClobbersTheLinkRegister(): Unit = {
+    check("arm64-apple-macosx11.0.0", Seq("lr", "x17"), Nil)
+    check("aarch64-unknown-linux-gnu", Seq("lr", "x17"), Nil)
+  }
 
   @Test def appleX86PollClobbersTheFramePointer(): Unit =
-    check("x86_64-apple-macosx10.15.0")
+    check("x86_64-apple-macosx10.15.0", Seq("rbp", "rcx"), Nil)
 
-  @Test def linuxPollKeepsShrinkWrapping(): Unit = {
-    check("aarch64-unknown-linux-gnu")
-    check("x86_64-unknown-linux-gnu")
-  }
+  @Test def linuxX86PollKeepsShrinkWrapping(): Unit =
+    check("x86_64-unknown-linux-gnu", Seq("rcx"), Seq("rbp"))
 }

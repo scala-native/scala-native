@@ -53,20 +53,27 @@ class StackOverflowExceptionHandlingTest {
     assumeTrue("requires multithreading", LinktimeInfo.isMultithreadingEnabled)
     import StackOverflowExceptionHandlingTest._
     for (fp <- Seq(false, true)) {
-      var res = 0L
-      val t = new Thread(
-        null,
-        () => res = drive(fp, 1, 2, 3.0, 4),
-        "overflow-in-try",
-        256 * 1024
-      )
-      t.start()
-      t.join()
-      if (res != Missed) {
-        // Each level adds 26 to a * 3 + b * 5 + c * 7 + d * 11 (78 at the
-        // first) and takes 1 on the way back.
-        assertTrue(s"fp = $fp: $res", res != 0 && (res - 78) % 25 == 0)
-      }
+      // Where the stack ends decides the frame that overflows: other sizes
+      // until it is thrown at the poll in the try of probe, not elsewhere.
+      val res = Iterator
+        .range(0, 16)
+        .map { i =>
+          var res = Missed
+          val t = new Thread(
+            null,
+            () => res = drive(fp, 1, 2, 3.0, 4),
+            "overflow-in-try",
+            (256 + 16 * i) * 1024
+          )
+          t.start()
+          t.join()
+          res
+        }
+        .find(_ != Missed)
+      assertTrue(s"fp = $fp: never thrown in probe", res.isDefined)
+      // Each level adds 26 to a * 3 + b * 5 + c * 7 + d * 11 (78 at the
+      // first) and takes 1 on the way back.
+      assertTrue(s"fp = $fp: $res", res.get != 0 && (res.get - 78) % 25 == 0)
     }
   }
 
@@ -116,11 +123,18 @@ object StackOverflowExceptionHandlingTest {
   @noinline def times7(c: Double): Double = c * 7
 
   // No poll here: an overflow in it stays pending until the poll of rec.
+  // Its frame is read by sum, so that the stores that touch it are kept.
   @noinline def leaf(): Int = {
     val p = stackalloc[Byte](4096)
     var i = 4095
     while (i >= 0) { p(i) = i.toByte; i -= 256 }
-    p(0) + p(256)
+    sum(p)
+  }
+  @noinline def sum(p: Ptr[Byte]): Int = {
+    var s = 0
+    var i = 4095
+    while (i >= 0) { s += p(i); i -= 256 }
+    s
   }
 
   def probe(fp: Boolean, a: Long, b: Long, c: Double, d: Long): Long = {

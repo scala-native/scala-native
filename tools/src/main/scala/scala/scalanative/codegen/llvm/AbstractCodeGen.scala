@@ -1508,12 +1508,13 @@ private[codegen] abstract class AbstractCodeGen(
    * stack-overflow poll, so its encoding is fixed: SafepointPollTrampoline.c
    * matches it. One that may throw gets, inlined into a try, its landing pad,
    * which LLVM lets use any register the asm keeps. Thrown at, it clobbers the
-   * exception registers, which the unwinder sets, and the FP/SIMD registers,
-   * which it does not restore. throwAtPoll saves the other caller-saved ones.
-   * On Apple targets it also clobbers the register the prologue saves first,
-   * so that the prologue comes before it: the compact unwind info of a
-   * function describes its frame after the prologue, while shrink-wrapping
-   * would leave a poll on a path before it.
+   * exception registers, which the unwinder sets, the registers it jumps to
+   * the landing pad through (lr, rcx) or does not restore (x17), and the
+   * FP/SIMD registers. throwAtPoll saves the other caller-saved ones.
+   * Clobbering lr also keeps the prologue before the poll, as Apple targets
+   * need: the compact unwind info of a function describes its frame after the
+   * prologue, while shrink-wrapping would leave a poll on a path before it.
+   * On x86_64 they get the same from rbp.
    */
   private def pollAsm(canThrow: Boolean): ir.Value = {
     val aarch64 = meta.buildConfig.targetsAarch64
@@ -1521,14 +1522,13 @@ private[codegen] abstract class AbstractCodeGen(
       if (aarch64) ("ldr x16, [$0]", "x16")
       else ("movq $0, %r11\n\tmovq (%r11), %r11", "r11")
     val framed =
-      if (!canThrow || !meta.buildConfig.targetsApple) Nil
-      else if (aarch64) Seq("lr")
-      else Seq("rbp")
+      if (canThrow && !aarch64 && meta.buildConfig.targetsApple) Seq("rbp")
+      else Nil
     val thrown =
       if (!canThrow) Nil
       else if (aarch64)
-        Seq("x0", "x1") ++ ((0 to 7) ++ (16 to 31)).map("q" + _)
-      else Seq("rax", "rdx") ++ (0 to 15).map("xmm" + _)
+        Seq("x0", "x1", "x17", "lr") ++ ((0 to 7) ++ (16 to 31)).map("q" + _)
+      else Seq("rax", "rdx", "rcx") ++ (0 to 15).map("xmm" + _)
     val clobbers =
       (reg +: (thrown ++ framed)).map(r => s"~{$r}").mkString(",")
     ir.Value.const(
