@@ -1043,7 +1043,10 @@ class SimdTest {
     assertEquals(136f, Float32x16.splat(8.5f).sum, 0f)
     // Floating point lanes in every position, zeros of both signs included
     def check(expected: Double, actual: Double): Unit =
-      assertEquals(expected, actual, 0.0)
+      assertEquals(
+        java.lang.Double.doubleToLongBits(expected),
+        java.lang.Double.doubleToLongBits(actual)
+      )
     for {
       special <- Seq(Double.NaN, -0.0, 0.0, -7.5, 7.5)
       lane <- 0 until 8

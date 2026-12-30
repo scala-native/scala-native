@@ -93,29 +93,49 @@ object LLVMIntrinsicsTest {
   def mixWithAvx2(values: Array[Int], rounds: Int): Unit = {
     var a = Int32x8.load(values, 0)
     var b = Int32x8.load(values, 8)
+    val positive = a > Int32x8.zero
     var i = 0
     while (i < rounds) {
       a = (a ^ b) + ((a << 5) | (a >>> 27))
-      b = (b + a) ^ (b >>> 3)
+      b = positive.select((b + a) ^ (b >>> 3), b - a)
       i += 1
     }
     a.store(values, 0)
     b.store(values, 8)
   }
 
-  def mix(values: Array[Int], rounds: Int): Unit =
-    for (lane <- 0 until 8) {
+  /** The same with registers of 512 bits and one of masks. */
+  @targetFeatures(X86Feature.avx512f)
+  def mixWithAvx512(values: Array[Int], rounds: Int): Unit = {
+    var a = Int32x16.load(values, 0)
+    var b = Int32x16.load(values, 16)
+    val positive = a > Int32x16.zero
+    var i = 0
+    while (i < rounds) {
+      a = (a ^ b) + ((a << 5) | (a >>> 27))
+      b = positive.select((b + a) ^ (b >>> 3), b - a)
+      i += 1
+    }
+    a.store(values, 0)
+    b.store(values, 16)
+  }
+
+  def mix(values: Array[Int], rounds: Int): Unit = {
+    val lanes = values.length / 2
+    for (lane <- 0 until lanes) {
       var a = values(lane)
-      var b = values(lane + 8)
+      var b = values(lane + lanes)
+      val positive = a > 0
       var i = 0
       while (i < rounds) {
         a = (a ^ b) + ((a << 5) | (a >>> 27))
-        b = (b + a) ^ (b >>> 3)
+        b = if (positive) (b + a) ^ (b >>> 3) else b - a
         i += 1
       }
       values(lane) = a
-      values(lane + 8) = b
+      values(lane + lanes) = b
     }
+  }
 
   // format: off
   private val K = Array[Int](
@@ -252,39 +272,59 @@ class LLVMIntrinsicsTest {
       )
     } else assumeTrue("needs an AArch64 CPU with SHA-256", false)
 
-  @Test def avx(): Unit = {
-    val bytes = Array.tabulate(256)(i => (i * 7).toByte)
-    val expected = bytes.map(_ & 0xff).sum.toLong
-    if (CpuFeatures.has(X86Feature.avx512bw))
-      assertEquals(expected, sumWithAvx512(bytes))
+  private val bytes = Array.tabulate(256)(i => (i * 7).toByte)
+  private val sumOfBytes = bytes.map(_ & 0xff).sum.toLong
+
+  @Test def avx2(): Unit =
     if (CpuFeatures.has(X86Feature.avx2))
-      assertEquals(expected, sumWithAvx2(bytes))
+      assertEquals(sumOfBytes, sumWithAvx2(bytes))
     else assumeTrue("needs an x86 CPU with AVX2", false)
+
+  @Test def avx512(): Unit =
+    if (CpuFeatures.has(X86Feature.avx512bw))
+      assertEquals(sumOfBytes, sumWithAvx512(bytes))
+    else assumeTrue("needs an x86 CPU with AVX-512", false)
+
+  private def checkUnderGarbageCollection(
+      lanes: Int
+  )(mixVectors: (Array[Int], Int) => Unit): Unit = {
+    AssumesHelper.assumeMultithreadingIsEnabled()
+    val rounds = 100000
+    def input() = Array.tabulate(2 * lanes)(i => (i - 3) * 0x1234567)
+    val expected = input()
+    mix(expected, rounds)
+    @volatile var finished = false
+    // Null until the first run ends, stays so if it throws
+    @volatile var result: Array[Int] = null
+    def isExpected = java.util.Arrays.equals(expected, result)
+    val thread = new Thread(() =>
+      while (result == null || (!finished && isExpected)) {
+        val values = input()
+        mixVectors(values, rounds)
+        result = values
+      }
+    )
+    thread.start()
+    try {
+      var collections = 0
+      while (thread.isAlive() && (collections < 200 || result == null)) {
+        System.gc()
+        collections += 1
+      }
+    } finally {
+      finished = true
+      thread.join()
+    }
+    assertArrayEquals(expected, result)
   }
 
-  @Test def wideRegistersAreKeptByGarbageCollection(): Unit = {
-    AssumesHelper.assumeMultithreadingIsEnabled()
-    if (CpuFeatures.has(X86Feature.avx2)) {
-      val rounds = 100000
-      def input() = Array.tabulate(16)(_ * 0x1234567)
-      val expected = input()
-      mix(expected, rounds)
-      @volatile var finished = false
-      @volatile var result: Array[Int] = expected
-      val thread = new Thread(() =>
-        while (!finished && java.util.Arrays.equals(expected, result)) {
-          val values = input()
-          mixWithAvx2(values, rounds)
-          result = values
-        }
-      )
-      thread.start()
-      try { (0 until 200).foreach(_ => System.gc()) }
-      finally {
-        finished = true
-        thread.join()
-      }
-      assertArrayEquals(expected, result)
-    } else assumeTrue("needs an x86 CPU with AVX2", false)
-  }
+  @Test def garbageCollectionKeepsRegistersOfAvx2(): Unit =
+    if (CpuFeatures.has(X86Feature.avx2))
+      checkUnderGarbageCollection(8)(mixWithAvx2(_, _))
+    else assumeTrue("needs an x86 CPU with AVX2", false)
+
+  @Test def garbageCollectionKeepsRegistersOfAvx512(): Unit =
+    if (CpuFeatures.has(X86Feature.avx512f))
+      checkUnderGarbageCollection(16)(mixWithAvx512(_, _))
+    else assumeTrue("needs an x86 CPU with AVX-512", false)
 }
