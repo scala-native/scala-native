@@ -1510,7 +1510,9 @@ private[codegen] abstract class AbstractCodeGen(
    * which LLVM lets use any register the asm keeps. Thrown at, it clobbers the
    * exception registers, which the unwinder sets, the registers it jumps to
    * the landing pad through (lr, rcx) or does not restore (x17), and the
-   * FP/SIMD registers. throwAtPoll saves the other caller-saved ones.
+   * FP/SIMD registers, on x86_64 with the AVX-512 ones (xmm16-31, k0-7) that
+   * a native CPU, as zig cc targets by default, has. throwAtPoll saves the
+   * other caller-saved ones.
    * Clobbering lr also keeps the prologue before the poll, as Apple targets
    * need: the compact unwind info of a function describes its frame after the
    * prologue, while shrink-wrapping would leave a poll on a path before it.
@@ -1530,7 +1532,9 @@ private[codegen] abstract class AbstractCodeGen(
       if (!canThrow) Nil
       else if (aarch64)
         Seq("x0", "x1", "x17", "lr") ++ ((0 to 7) ++ (16 to 31)).map("q" + _)
-      else Seq("rax", "rdx", "rcx") ++ (0 to 15).map("xmm" + _)
+      else
+        Seq("rax", "rdx", "rcx") ++ (0 to 31).map("xmm" + _) ++
+          (0 to 7).map("k" + _)
     val clobbers =
       (reg +: (thrown ++ framed)).map(r => s"~{$r}").mkString(",")
     ir.Value.const(

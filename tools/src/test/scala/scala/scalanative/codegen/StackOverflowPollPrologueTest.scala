@@ -9,7 +9,8 @@ import scala.scalanative.build.Mode
  *  the way to a landing pad: on aarch64 that includes lr, which also keeps the
  *  prologue before the poll, as the compact unwind info of Apple targets needs.
  *  On x86_64 Apple targets r15 does the same: not the frame pointer, which LLVM
- *  would save around the poll, off the frame its landing pad expects.
+ *  would save around the poll, off the frame its landing pad expects. On x86_64
+ *  it clobbers the AVX-512 registers too, which a native CPU has.
  */
 class StackOverflowPollPrologueTest extends CodeGenSpec {
 
@@ -56,8 +57,12 @@ class StackOverflowPollPrologueTest extends CodeGenSpec {
   }
 
   @Test def appleX86PollClobbersACalleeSavedRegister(): Unit =
-    check("x86_64-apple-macosx10.15.0", Seq("r15", "rcx"), Seq("rbp"))
+    check("x86_64-apple-macosx10.15.0", Seq("r15", "rcx", "xmm31"), Seq("rbp"))
 
   @Test def linuxX86PollKeepsShrinkWrapping(): Unit =
-    check("x86_64-unknown-linux-gnu", Seq("rcx"), Seq("rbp", "r15"))
+    check(
+      "x86_64-unknown-linux-gnu",
+      Seq("rcx", "xmm16", "xmm31", "k7"),
+      Seq("rbp", "r15")
+    )
 }
