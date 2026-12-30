@@ -2,6 +2,7 @@
 #define IMMIX_STATS_H
 
 #include "Constants.h"
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -48,7 +49,12 @@ typedef enum {
 } eventType;
 
 typedef struct {
+#ifdef _WIN32
     FILE *outFile;
+#else
+    int outFd;
+#endif
+    atomic_flag lock;
     uint64_t events;
     int8_t gc_thread;
     uint8_t event_types[STATS_MEASUREMENTS];
@@ -66,6 +72,8 @@ void Stats_RecordEvent(Stats *stats, eventType eType, uint64_t start_ns,
                        uint64_t end_ns);
 void Stats_OnExit(Stats *stats);
 void Stats_WriteToFile(Stats *stats);
+void Stats_WriteToFileSignalSafe(Stats *stats);
+void Stats_InstallSignalHandlers(void (*flushAllSignalSafe)(void));
 
 void Stats_CollectionStarted(Stats *stats);
 
@@ -82,8 +90,13 @@ typedef void *eventType;
 // it is always NULL no need to read the expression
 #define Stats_OrNull(S) NULL
 #define Stats_DefineOrNothing(D, S)
-static inline void Stats_WriteToFile(Stats *stats) {}
-static inline void Stats_CollectionStarted(Stats *stats) {}
+static inline void Stats_WriteToFile(Stats *stats) { (void)stats; }
+static inline void Stats_WriteToFileSignalSafe(Stats *stats) { (void)stats; }
+static inline void
+Stats_InstallSignalHandlers(void (*flushAllSignalSafe)(void)) {
+    (void)flushAllSignalSafe;
+}
+static inline void Stats_CollectionStarted(Stats *stats) { (void)stats; }
 
 #endif // ENABLE_GC_STATS
 

@@ -26,14 +26,29 @@
 #include "stackOverflowGuards.h"
 #include <stdatomic.h>
 
+#ifdef ENABLE_GC_STATS
+void CommixGC_FlushStatsSignalSafe(void) {
+    Stats_WriteToFileSignalSafe(heap.stats);
+    int gcThreadCount = heap.gcThreads.count;
+    GCThread *gcThreads = (GCThread *)heap.gcThreads.all;
+    if (gcThreads != NULL) {
+        for (int i = 0; i < gcThreadCount; i++) {
+            Stats_WriteToFileSignalSafe(gcThreads[i].stats);
+        }
+    }
+}
+#endif
+
 void scalanative_afterexit() {
 #ifdef ENABLE_GC_STATS
     Stats_OnExit(heap.stats);
 
     int gcThreadCount = heap.gcThreads.count;
     GCThread *gcThreads = (GCThread *)heap.gcThreads.all;
-    for (int i = 0; i < gcThreadCount; i++) {
-        Stats_OnExit(gcThreads[i].stats);
+    if (gcThreads != NULL) {
+        for (int i = 0; i < gcThreadCount; i++) {
+            Stats_OnExit(gcThreads[i].stats);
+        }
     }
 #endif
 }

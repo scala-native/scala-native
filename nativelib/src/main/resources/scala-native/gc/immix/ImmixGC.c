@@ -23,6 +23,10 @@
 #include "nativeThreadTLS.h"
 #include <assert.h>
 
+void ImmixGC_FlushStatsSignalSafe(void) {
+    Stats_WriteToFileSignalSafe(heap.stats);
+}
+
 void scalanative_afterexit() { Stats_OnExit(heap.stats); }
 
 NOINLINE void scalanative_GC_init() {

@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include "Heap.h"
+extern void ImmixGC_FlushStatsSignalSafe(void);
 #include "Block.h"
 #include "shared/Log.h"
 #include "Allocator.h"
@@ -253,6 +254,9 @@ static bool Heap_collect(Heap *heap, Stack *stack, size_t allocationSize,
 #endif
     uint64_t start_ns, nullify_start_ns, sweep_start_ns, end_ns;
     Stats *stats = heap->stats;
+    if (stats != NULL) {
+        Stats_InstallSignalHandlers(&ImmixGC_FlushStatsSignalSafe);
+    }
     GC_LOG_INFO("GC collection started");
     start_ns = Time_current_nanos();
     MemoryPools_beforeCollection();
@@ -319,6 +323,9 @@ static bool Heap_collect(Heap *heap, Stack *stack, size_t allocationSize,
     MutatorThread_switchState(currentMutatorThread,
                               GC_MutatorThreadState_Managed);
 #endif
+    if (stats != NULL) {
+        Stats_WriteToFile(stats);
+    }
     WeakReferences_InvokeGCFinishedCallback();
     GC_LOG_INFO("GC collection finished in %" PRIu64 "ms",
                 (end_ns - start_ns) / 1000000);
