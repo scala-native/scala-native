@@ -86,6 +86,8 @@ class SocketAdapterTest {
       assertEquals(server.getLocalPort(), client.getPort())
       assertEquals(loopback, client.getInetAddress())
       assertNotNull(client.getRemoteSocketAddress())
+      // Unlike a plain Socket, the JVM's adapter reports its channel's state.
+      assertFalse(client.isConnected())
     } finally serverCh.close()
   }
 
@@ -133,11 +135,18 @@ class SocketAdapterTest {
     assumeTrue("requires multithreading", Platform.isMultithreadingEnabled)
     withPair { (a, b) =>
       @volatile var failure: Throwable = null
+      val started = new java.util.concurrent.CountDownLatch(1)
       val t = new Thread(() =>
-        try { b.socket().getInputStream().read(); () }
-        catch { case e: Throwable => failure = e }
+        try {
+          val in = b.socket().getInputStream()
+          started.countDown()
+          in.read(); ()
+        } catch { case e: Throwable => failure = e }
       )
       t.start()
+      assertTrue(
+        started.await(Bound, java.util.concurrent.TimeUnit.MILLISECONDS)
+      )
       Thread.sleep(SettleMillis)
       b.socket().close()
       t.join(Bound)
@@ -153,13 +162,20 @@ class SocketAdapterTest {
     assumeTrue("requires multithreading", Platform.isMultithreadingEnabled)
     withPair { (a, b) =>
       @volatile var failure: Throwable = null
+      val started = new java.util.concurrent.CountDownLatch(1)
       @volatile var interrupted = false
       val t = new Thread(() => {
-        try { b.socket().getInputStream().read(); () }
-        catch { case e: Throwable => failure = e }
+        try {
+          val in = b.socket().getInputStream()
+          started.countDown()
+          in.read(); ()
+        } catch { case e: Throwable => failure = e }
         interrupted = Thread.currentThread().isInterrupted()
       })
       t.start()
+      assertTrue(
+        started.await(Bound, java.util.concurrent.TimeUnit.MILLISECONDS)
+      )
       Thread.sleep(SettleMillis)
       t.interrupt()
       t.join(Bound)
@@ -228,7 +244,8 @@ class SocketAdapterTest {
       classOf[UnknownHostException],
       ch.socket().connect(InetSocketAddress.createUnresolved("x.invalid", 1))
     )
-    assertFalse(ch.isOpen())
+    // Closed on failure since JDK 24.
+    if (!Platform.executingInJVMOnLowerThanJDK(24)) assertFalse(ch.isOpen())
   }
 
   @Test def failedConnectClosesChannel(): Unit = {
@@ -237,6 +254,6 @@ class SocketAdapterTest {
     server.close()
     val ch = SocketChannel.open()
     assertThrows(classOf[IOException], ch.socket().connect(addr))
-    assertFalse(ch.isOpen())
+    if (!Platform.executingInJVMOnLowerThanJDK(24)) assertFalse(ch.isOpen())
   }
 }

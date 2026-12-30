@@ -281,8 +281,10 @@ private[channels] final class SocketChannelImpl private (
       // A short count is an error after some bytes; it recurs here.
       val ptr = b.asInstanceOf[ByteArray].at(off)
       var done = 0
-      while (done < len)
-        done += Net.write(nfd, ptr + done, len - done, blocking = true)
+      shutDuringWrite {
+        while (done < len)
+          done += Net.write(nfd, ptr + done, len - done, blocking = true)
+      }
     }
   }
 

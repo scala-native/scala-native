@@ -37,13 +37,15 @@ object SocketBehaviourTest {
   final class Blocked(op: => Unit) {
     @volatile var failure: Throwable = _
     @volatile var done = false
+    private val started = new CountDownLatch(1)
     val thread = new Thread(() =>
-      try op
+      try { started.countDown(); op }
       catch { case e: Throwable => failure = e }
       finally done = true
     )
     thread.setDaemon(true)
     thread.start()
+    assertTrue(started.await(Bound, TimeUnit.MILLISECONDS))
 
     def awaitFailure(cls: Class[_]): Throwable = {
       thread.join(Bound)
@@ -122,7 +124,8 @@ class SocketBehaviourTest {
       classOf[ConnectException],
       s.connect(new InetSocketAddress(loopback, port))
     )
-    assertTrue(s.isClosed())
+    // Closed on failure since JDK 24.
+    if (!Platform.executingInJVMOnLowerThanJDK(24)) assertTrue(s.isClosed())
   }
 
   @Test def unresolvedConnectClosesSocket(): Unit = {
@@ -131,7 +134,8 @@ class SocketBehaviourTest {
       classOf[UnknownHostException],
       s.connect(InetSocketAddress.createUnresolved("example.invalid", 80))
     )
-    assertTrue(s.isClosed())
+    // Closed on failure since JDK 24.
+    if (!Platform.executingInJVMOnLowerThanJDK(24)) assertTrue(s.isClosed())
   }
 
   @Test def negativeTimeouts(): Unit = {
