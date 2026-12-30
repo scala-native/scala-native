@@ -74,6 +74,17 @@ class LoopbackServerTest {
     }
   }
 
+  @Test def failsWhenEveryPortIsTakenOnIPv6(): Unit = {
+    assumeIPv6()
+    assertThrows(
+      classOf[BindException],
+      () =>
+        LoopbackServer.open { (address, port) =>
+          if (address == IPv6 && port != 0) None else tryBind(address, port)
+        }
+    )
+  }
+
   @Test def worksWithoutIPv6(): Unit =
     withServer(openWithout(IPv6))(assertAccepts(_, IPv4))
 

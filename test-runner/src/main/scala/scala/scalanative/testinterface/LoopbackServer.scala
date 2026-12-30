@@ -1,7 +1,7 @@
 package scala.scalanative.testinterface
 
 import java.io.{Closeable, IOException}
-import java.net.{InetAddress, ServerSocket, Socket, SocketTimeoutException}
+import java.net._
 
 import scala.annotation.tailrec
 
@@ -62,11 +62,15 @@ private[testinterface] object LoopbackServer {
         case Some(server) =>
           val other = tryBind(IPv6, server.getLocalPort)
           def hasIPv6 = tryBind(IPv6, 0).map(_.close()).isDefined
-          if (other.isDefined || attempts <= 1 || !hasIPv6)
+          if (other.isDefined || !hasIPv6)
             new LoopbackServer(server :: other.toList)
           else {
             // The port is taken on ::1
             server.close()
+            if (attempts <= 1)
+              throw new BindException(
+                "No port is free on both 127.0.0.1 and ::1"
+              )
             loop(attempts - 1)
           }
       }
