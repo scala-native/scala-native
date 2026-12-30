@@ -40,11 +40,7 @@ class Timer(name: String, isDaemon: Boolean) {
   // never cleaned
   private val queue = new TaskQueue
 
-  locally {
-    val thread = new Thread(queue, name)
-    thread.setDaemon(isDaemon)
-    thread.start()
-  }
+  Thread.ofPlatform().name(name).daemon(isDaemon).start(queue)
 
   if (LinktimeInfo.isWeakReferenceSupported)
     cleaner.register(this, new Stopper(queue))

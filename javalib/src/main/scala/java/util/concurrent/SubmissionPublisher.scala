@@ -596,7 +596,7 @@ object SubmissionPublisher {
       extends Executor {
     override def execute(r: Runnable): Unit = {
       requireNonNull(r)
-      new Thread(r).start()
+      Thread.ofPlatform().start(r)
     }
   }
 
