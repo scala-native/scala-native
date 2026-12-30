@@ -436,11 +436,9 @@ void Synchronizer_init(void) {
     if (scalanative_GC_yieldpoint_trap == NULL)
         exit(1);
     YieldPointTrap_disarm(scalanative_GC_yieldpoint_trap);
-#ifndef _WIN32
     scalanative_StackOverflowGuards_setTrap(
         (char *)scalanative_GC_yieldpoint_trap +
         YIELDPOINT_TRAP_STACK_OVERFLOW_OFFSET);
-#endif
     SetupYieldPointTrapHandler();
 #else
 #ifdef _WIN32

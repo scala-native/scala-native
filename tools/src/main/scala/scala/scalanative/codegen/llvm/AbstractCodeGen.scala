@@ -1070,7 +1070,7 @@ private[codegen] abstract class AbstractCodeGen(
           case _                                  => ()
         }
         collectLocalVariables(insts, debugInfo)
-        usesGCYieldTrap = useGCYieldPointTraps && hasGCYieldPoint(insts)
+        usesGCYieldTrap = useGCYieldPointTraps && pollsYieldPointTrap(insts)
         implicit val cfg: CFG = CFG(insts)
         if (os.supportsCleanupLandingPads) cleanupPads = CleanupLandingPads(cfg)
         val subprogram =
@@ -1129,7 +1129,7 @@ private[codegen] abstract class AbstractCodeGen(
     while (it.hasNext) genInst(it.next())
   }
 
-  private def hasGCYieldPoint(insts: Seq[nir.Inst]): Boolean =
+  private def pollsYieldPointTrap(insts: Seq[nir.Inst]): Boolean =
     insts.exists {
       case nir.Inst.Let(
             _,

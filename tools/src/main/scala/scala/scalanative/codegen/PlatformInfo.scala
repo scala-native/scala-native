@@ -25,9 +25,9 @@ private[scalanative] object PlatformInfo {
     is32Bit = config.compilerConfig.is32BitPlatform,
     isMultithreadingEnabled = config.compilerConfig.multithreadingSupport,
     useGCYieldPointTraps = config.useTrapBasedGCYieldPoints,
-    // Where the GC's trap handler can throw at the poll: see Lower.StackOverflowPoll
+    // Where the GC's trap handler can throw at the poll (Lower.StackOverflowPoll);
+    // the Experimental GC has the GC trap but no stack overflow trap
     useStackOverflowPollTraps =
-      // Experimental has the GC trap but no stack overflow trap to map
       config.useTrapBasedGCYieldPoints && config.gc != GC.Experimental &&
         !config.usingCppExceptions &&
         (config.targetsLinux || config.targetsApple) &&

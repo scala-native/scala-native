@@ -1250,7 +1250,7 @@ private[scalanative] object Lower {
 
     // Copies of a method specialized by the optimizer recurse as it does
     private def isSelfRecursive(name: nir.Global.Member): Boolean =
-      meta.analysis.references.isSelfRecursive(name) || (name.sig.unmangled match {
+      meta.analysis.references.isSelfRecursive(name) || name.sig.isDuplicate && (name.sig.unmangled match {
         case nir.Sig.Duplicate(of, _) => isSelfRecursive(nir.Global.Member(name.owner, of))
         case _                        => false
       })
