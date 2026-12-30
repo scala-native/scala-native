@@ -114,6 +114,13 @@ object Platform {
   final val isWeakReferenceSupported =
     scala.scalanative.meta.LinktimeInfo.isWeakReferenceSupported
 
+  def hasIPv6Loopback: Boolean = {
+    import scala.scalanative.posix.netinet.in.IPPROTO_UDP
+    import scala.scalanative.posix.sys.socket.{AF_INET6, SOCK_DGRAM}
+    org.scalanative.testsuite.posixlib.sys.SocketTestHelpers
+      .hasLoopbackAddress(AF_INET6, SOCK_DGRAM, IPPROTO_UDP)
+  }
+
   // Scala Native has no settable default locale.
   def withDefaultLocale[T](languageTag: String)(body: => T): T = body
 

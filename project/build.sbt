@@ -36,7 +36,7 @@ addSbtPlugin("com.eed3si9n" % "sbt-buildinfo" % "0.14.0")
 addSbtPlugin("com.github.sbt" % "sbt-pgp" % "2.4.0")
 addSbtPlugin("com.github.sbt" % "sbt-jmh" % "0.4.9")
 
-libraryDependencies += "org.eclipse.jgit" % "org.eclipse.jgit.pgm" % "5.13.3.202401111512-r"
+libraryDependencies += "org.eclipse.jgit" % "org.eclipse.jgit" % "7.8.1.202611041320-r"
 libraryDependencies += "me.bechberger" % "ap-loader-all" % "4.6-14"
 libraryDependencies += "org.freemarker" % "freemarker" % "2.3.35"
 

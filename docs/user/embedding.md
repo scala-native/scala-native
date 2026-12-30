@@ -68,8 +68,9 @@ that cannot unwind Scala exceptions.
 
 For C++ integration using supported exception unwinding, entry scopes are
 restored when a Scala exception escapes a guarded callback. With the C++
-exception backend, a retained `std::exception_ptr` keeps the Scala exception
-rooted. Arbitrary C++ exceptions must not propagate through Scala frames.
+exception backend, and on Windows, a retained `std::exception_ptr` keeps the
+Scala exception rooted. Arbitrary C++ exceptions must not propagate through
+Scala frames.
 
 ### Inspecting Scala exceptions in C++ hosts
 
@@ -79,7 +80,8 @@ linking, it can be found under `dependencies/nativelib_*/scala-native/` in the
 linker's working directory, which sbt places at `native/` in the project's
 `crossTarget`. Catch Scala exceptions with
 `catch (...)`: their C++ type is an implementation detail, and with the default
-exception backend they are not C++ exceptions at all.
+exception backend they are not C++ exceptions, or do not derive from
+`std::exception` on Windows.
 
 ``` cpp
 #include <cstdio>
@@ -104,12 +106,13 @@ int main() {
     by the `catch` block on the current thread, or `NULL`. The pointer is
     opaque and valid only until the `catch` block ends. Call it directly in
     the `catch (...)` block handling the Scala exception. With the C++
-    exception backend, it returns `NULL` when the innermost handled exception
-    is not a Scala exception. The default backend cannot see which exception
-    the host is handling: it returns the Scala exception most recently thrown
-    into the host on this thread that the host has not finished handling,
-    also from a destructor running before the `catch` block is entered, or
-    from a nested `catch` block handling a C++ exception.
+    exception backend, and on Windows, it returns `NULL` when the innermost
+    handled exception is not a Scala exception. Elsewhere, the default backend
+    cannot see which exception the host is handling: it returns the Scala
+    exception most recently thrown into the host on this thread that the host
+    has not finished handling, also from a destructor running before the
+    `catch` block is entered, or from a nested `catch` block handling a C++
+    exception.
 -   `scalanative_exception_describe(exception, withStackTrace)` returns its
     `toString()`, followed by its stack trace when `withStackTrace` is
     nonzero, as a UTF-8 string allocated with `malloc`. Release it with

@@ -8,7 +8,8 @@ import scala.collection.mutable
 import scala.scalanative.build.BuildTarget
 import scala.scalanative.codegen.llvm.compat.os.OsCompat
 import scala.scalanative.codegen.{
-  ClassReference, GlobalSections, Lower, Metadata => CodeGenMetadata
+  AllocationFastPath, ClassReference, GlobalSections, Lower,
+  Metadata => CodeGenMetadata
 }
 import scala.scalanative.io.VirtualDirectory
 import scala.scalanative.nir.ControlFlow.{Block, Graph => CFG}
@@ -103,18 +104,15 @@ private[codegen] abstract class AbstractCodeGen(
   // Globals defined by the file, in order
   private val definedGlobals = new ir.IntBuf(1024)
 
-  private def isGnu: Boolean = {
-    meta.buildConfig.compilerConfig.configuredOrDetectedTriple.env
-      .startsWith("gnu")
-  }
-
   final val os: OsCompat = {
     import scala.scalanative.codegen.llvm.compat.os._
     if (meta.platform.targetsWindows)
-      if (isGnu)
+      if (meta.buildConfig.targetsWindowsGnu)
         new WindowsGnuCompat(this)
+      else if (meta.buildConfig.usingWindowsLandingPads)
+        new WindowsLandingPadsCompat(this)
       else
-        new WindowsCompat(this)
+        new WindowsCxxCompat(this)
     else new UnixCompat(this)
   }
 
@@ -340,6 +338,12 @@ private[codegen] abstract class AbstractCodeGen(
         // Other compilation units use only the address. Hidden: do not load
         // it from the global offset table.
         declare(types.i8, ir.GlobalAttrs(visibility = ir.Visibility.Hidden))
+      case AllocationFastPath.CurrentMutatorThreadName
+          if platform.isMultithreadingEnabled =>
+        declare(
+          types.ptr,
+          ir.GlobalAttrs(threadLocal = ir.ThreadLocalMode.GeneralDynamic)
+        )
       case _ =>
         declare(llvmType(ty), ir.GlobalAttrs.default)
     }

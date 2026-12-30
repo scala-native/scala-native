@@ -28,6 +28,15 @@ class FilesIsSameFileTest {
     assertFalse(s"$b, $a", Files.isSameFile(b, a))
   }
 
+  // Older JDKs throw NoSuchFileException
+  private val missingFileIsDifferent =
+    !Platform.executingInJVMOnLowerThanJDK(27)
+
+  private def assertDangling(link: Path, other: Path): Unit =
+    if (missingFileIsDifferent) assertDifferent(link, other)
+    else
+      assertThrows(classOf[NoSuchFileException], Files.isSameFile(link, other))
+
   @Test def hardLink(): Unit = withFile { (dir, file) =>
     val link = Files.createLink(dir.resolve("link"), file)
     assertSame(file, link)
@@ -50,16 +59,19 @@ class FilesIsSameFileTest {
     val missing = dir.resolve("missing")
     assertSame(missing, dir.resolve("missing"))
 
-    def assertNoSuchFile(a: Path, b: Path): Unit =
-      assertEquals(
-        missing.toString(),
-        assertThrows(classOf[NoSuchFileException], Files.isSameFile(a, b))
-          .getFile()
-      )
-    assertNoSuchFile(missing, file)
-    assertNoSuchFile(file, missing)
-    assertNoSuchFile(missing, dir.resolve("missing2"))
-    assertNoSuchFile(missing, dir.resolve(".").resolve("missing"))
+    def assertMissing(a: Path, b: Path): Unit =
+      if (missingFileIsDifferent) assertDifferent(a, b)
+      else
+        assertEquals(
+          missing.toString(),
+          assertThrows(classOf[NoSuchFileException], Files.isSameFile(a, b))
+            .getFile()
+        )
+    assertMissing(missing, file)
+    assertMissing(file, missing)
+    assertMissing(missing, dir.resolve("missing2"))
+    assertMissing(missing, dir.resolve(".").resolve("missing"))
+    if (missingFileIsDifferent) assertDifferent(file, file.resolve("child"))
   }
 
   @Test def otherProvider(): Unit = withFile { (dir, file) =>
@@ -81,10 +93,7 @@ class FilesIsSameFileTest {
       assertSame(file, link)
       val dangling =
         Files.createSymbolicLink(dir.resolve("dangling"), dir.resolve("gone"))
-      assertThrows(
-        classOf[NoSuchFileException],
-        Files.isSameFile(dangling, file)
-      )
+      assertDangling(dangling, file)
 
       Files.copy(link, file, StandardCopyOption.REPLACE_EXISTING)
       assertArrayEquals(Array[Byte](1), Files.readAllBytes(file))
@@ -104,11 +113,7 @@ class FilesIsSameFileTest {
       } finally Files.delete(link)
 
       IoTestHelpers.createJunction(link, dir.resolve("missing"))
-      try
-        assertThrows(
-          classOf[NoSuchFileException],
-          Files.isSameFile(link, target)
-        )
+      try assertDangling(link, target)
       finally Files.delete(link)
     }
   }

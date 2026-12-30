@@ -988,20 +988,24 @@ trait NirGenStat(using Context) {
     }
   }
 
+  /** Bridges for concrete trait methods narrowing an inherited signature.
+   *  Classes already get theirs from the compiler: another one could replace
+   *  the method it forwards to.
+   */
   private def genInterfaceMethodBridgeForDefDef(dd: DefDef): Seq[nir.Defn] =
     val sym = dd.symbol
-    sym.owner.directlyInheritedTraits
-      .flatMap { parent =>
-        val inheritedSym = parent.info.decl(sym.name)
-        Option.when(
-          inheritedSym.exists &&
-          inheritedSym.symbol.is(Deferred) &&
+    if !sym.owner.is(Trait) || sym.is(Deferred) then Nil
+    else
+      // Unrelated overloads might look like overrides after erasure
+      atPhase(erasurePhase)(sym.allOverriddenSymbols.toList)
+        .filter { inheritedSym =>
+          inheritedSym.is(Deferred) &&
           sym.signature != inheritedSym.signature &&
           sym.info <:< inheritedSym.info
-        )(inheritedSym.symbol.asTerm)
-      }
-      .distinctBy(_.signature)
-      .flatMap(genInterfaceMethodBridge(sym.asTerm, _))
+        }
+        .map(_.asTerm)
+        .distinctBy(_.signature)
+        .flatMap(genInterfaceMethodBridge(sym.asTerm, _))
 
   private def genInterfaceMethodBridge(
       sym: TermSymbol,
