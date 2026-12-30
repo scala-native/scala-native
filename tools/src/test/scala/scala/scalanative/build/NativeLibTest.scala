@@ -18,8 +18,8 @@ class NativeLibTest {
   private def replace(target: Path, name: String): Boolean = {
     var written = false
     NativeLib.replaceIfChanged(target, "hash", name.getBytes()) {
-      Files.createDirectories(target)
-      IO.write(target.resolve(name), "int x;")
+      val sources = Files.createDirectories(target.resolve("src"))
+      IO.write(sources.resolve(name), "int x;")
       written = true
     }
     written
@@ -29,7 +29,7 @@ class NativeLibTest {
     assertTrue(replace(target, "a.c"))
     assertFalse(replace(target, "a.c"))
     assertTrue(replace(target, "b.c"))
-    assertFalse(Files.exists(target.resolve("a.c")))
+    assertFalse(Files.exists(target.resolve("src/a.c")))
   }
 
   @Test def retriesIncompleteCleanup(): Unit = withTarget { target =>
@@ -44,5 +44,16 @@ class NativeLibTest {
     assertTrue(replace(target, "a.c"))
     assertFalse(Files.exists(old))
     assertFalse(replace(target, "a.c"))
+  }
+
+  @Test def invalidatesHashThatCannotBeDeleted(): Unit = withTarget { target =>
+    assertTrue(replace(target, "a.c"))
+    target.toFile.setWritable(false)
+    try replace(target, "b.c")
+    finally target.toFile.setWritable(true)
+
+    assertTrue("reverted sources", replace(target, "a.c"))
+    assertTrue(Files.exists(target.resolve("src/a.c")))
+    assertFalse(Files.exists(target.resolve("src/b.c")))
   }
 }

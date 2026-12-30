@@ -372,8 +372,9 @@ private[scalanative] object NativeLib {
         Arrays.equals(hash, Files.readAllBytes(hashPath))
     if (!isUpToDate) {
       IO.deleteRecursive(target)
-      // Locked files might be left, without the hash the next build deletes them
+      // Locked files might be left, without a valid hash the next build deletes them
       val isClean = !Files.exists(target)
+      if (!isClean) IO.write(hashPath, Array.emptyByteArray)
       write
       if (isClean) IO.write(hashPath, hash)
     }
