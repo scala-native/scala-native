@@ -87,6 +87,18 @@ object ProcessUtils {
     } else processForCommand("sleep", seconds.toString())
   }
 
+  // `sleep` may be a link to a multicall binary, e.g. on Termux
+  private lazy val sleepPaths: Set[String] =
+    (sys.env.getOrElse("PATH", "").split(':') :+ unixBinDir)
+      .map(dir => Paths.get(dir, "sleep"))
+      .filter(p => Files.exists(p))
+      .map(_.toRealPath().toString)
+      .toSet
+
+  /** Is `cmd`, as reported by `ProcessHandle.Info`, the Unix `sleep` program */
+  def isSleep(cmd: String): scala.Boolean =
+    cmd.contains("sleep") || sleepPaths(cmd)
+
   def processForScript(script: Scripts.Entry, args: String*): ProcessBuilder =
     processForCommand(
       (Paths.get(resourceDir, script.filename).toString +: args): _*

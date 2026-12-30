@@ -27,6 +27,11 @@ private[zip] final class SpillBuffer {
 
   def size: Long = synchronized(length)
 
+  def isEmpty: Boolean = synchronized {
+    checkUsable()
+    length == 0L
+  }
+
   private def checkUsable(): Unit = {
     if (released) throw new IOException("data of the entry was released")
     if (failed) throw new IOException("a write to the entry failed")
@@ -268,9 +273,13 @@ private[zip] final class ZipEntryWriteChannel(
 ) extends SeekableByteChannel {
   private var open = true
   private var pos = if (append) content.size else 0L
-  private val buffer = new Array[Byte](8192)
+  // Made on the first use, an archive can have many empty entries
+  private var buffer: Array[Byte] = null
 
   private def checkOpen(): Unit = if (!open) throw new ClosedChannelException()
+
+  private def ensureBuffer(): Unit =
+    if (buffer == null) buffer = new Array[Byte](8192)
 
   override def isOpen(): Boolean = open
 
@@ -280,7 +289,9 @@ private[zip] final class ZipEntryWriteChannel(
     if (!readable) throw new NonReadableChannelException()
     if (dst.isReadOnly()) throw new IllegalArgumentException("Read-only buffer")
     if (!dst.hasRemaining()) return 0
-    val n = content.read(buffer, 0, Math.min(dst.remaining(), 8192), pos)
+    ensureBuffer()
+    val n =
+      content.read(buffer, 0, Math.min(dst.remaining(), buffer.length), pos)
     if (n > 0) {
       dst.put(buffer, 0, n)
       pos += n
@@ -293,6 +304,7 @@ private[zip] final class ZipEntryWriteChannel(
     fs.checkOpen()
     if (append) pos = content.size
     val total = src.remaining()
+    if (total > 0) ensureBuffer()
     while (src.hasRemaining()) {
       val n = Math.min(src.remaining(), buffer.length)
       src.get(buffer, 0, n)
@@ -334,12 +346,15 @@ private[zip] final class ZipEntryWriteChannel(
       val encoder = new EntryEncoder(method)
       try {
         fs.checkOpen()
-        var at = 0L
-        var n = content.read(buffer, 0, buffer.length, at)
-        while (n > 0) {
-          encoder.write(buffer, 0, n)
-          at += n
-          n = content.read(buffer, 0, buffer.length, at)
+        if (!content.isEmpty) {
+          ensureBuffer()
+          var at = 0L
+          var n = content.read(buffer, 0, buffer.length, at)
+          while (n > 0) {
+            encoder.write(buffer, 0, n)
+            at += n
+            n = content.read(buffer, 0, buffer.length, at)
+          }
         }
         fs.commitEntry(path, encoder, createNew)
       } catch {
