@@ -431,6 +431,30 @@ object Settings {
     )
   )
 
+  private val unicodeEnvValue = 0x2192.toChar.toString
+
+  /* The charset used for the environment of a child process depends on the
+   * locale, the JDK version and -Dfile.encoding, so no single system property
+   * tells it. Start a child process to see if the value arrives as UTF-8.
+   */
+  private lazy val canPassUnicodeEnvValue: Boolean =
+    scala.util.Properties.isWin || scala.util
+      .Try {
+        val builder =
+          new ProcessBuilder(
+            "sh",
+            "-c",
+            "printf %s \"$SCALA_NATIVE_ENV_PROBE\""
+          )
+        builder.environment().put("SCALA_NATIVE_ENV_PROBE", unicodeEnvValue)
+        val process = builder.start()
+        val received = process.getInputStream().readAllBytes()
+        // A failed shell says nothing about the encoding
+        process.waitFor() != 0 ||
+          java.util.Arrays.equals(received, unicodeEnvValue.getBytes("UTF-8"))
+      }
+      .getOrElse(true) // Without an answer let the test tell
+
   lazy val testsCommonSettings = Def.settings(
     // Tests use deprecated JDK APIs on purpose, the set depends on the build JDK
     scalacOptions ++= {
@@ -446,7 +470,9 @@ object Settings {
         "HOME" -> System.getProperty("user.home"),
         "SCALA_NATIVE_ENV_WITH_EQUALS" -> "1+1=2",
         "SCALA_NATIVE_ENV_WITHOUT_VALUE" -> "",
-        "SCALA_NATIVE_ENV_WITH_UNICODE" -> 0x2192.toChar.toString,
+        "SCALA_NATIVE_ENV_WITH_UNICODE" -> unicodeEnvValue,
+        "SCALA_NATIVE_ENV_WITH_UNICODE_ENCODABLE" ->
+          canPassUnicodeEnvValue.toString,
         "Scala_Native_Env_Mixed_Case" -> "mixed",
         "SCALA_NATIVE_USER_DIR" -> System.getProperty("user.dir")
       )

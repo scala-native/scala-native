@@ -35,7 +35,7 @@ private[zip] final class ZipPath(val fs: ZipFileSystem, val path: String)
     if (isAbsolute()) new ZipPath(fs, "/") else null
 
   override def getFileName(): Path =
-    if (path.isEmpty || path == "/") null
+    if (path == "/") null
     else new ZipPath(fs, names(names.length - 1))
 
   override def getParent(): Path = {
