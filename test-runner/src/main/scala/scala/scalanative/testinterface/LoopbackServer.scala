@@ -62,7 +62,8 @@ private[testinterface] object LoopbackServer {
       tryBind(IPv4, 0) match {
         case None =>
           // Refused by macOS sandboxes allowing only "localhost" (#5797)
-          new LoopbackServer(new ServerSocket(0, 1), None)
+          val server = tryBind(IPv6, 0).getOrElse(new ServerSocket(0, 1))
+          new LoopbackServer(server, None)
         case Some(primary) =>
           val secondary = tryBind(IPv6, primary.getLocalPort)
           def hasIPv6 = tryBind(IPv6, 0).map(_.close()).isDefined

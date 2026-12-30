@@ -44,7 +44,8 @@ class LoopbackServerTest {
     val others = List.fill(40)(new ServerSocket(0, 1, IPv4))
     try {
       val used = others.map(_.getLocalPort).toSet
-      for (_ <- 1 to 2000) {
+      // macOS assigns ports in sequence, go through the whole range
+      for (_ <- 1 to 20000) {
         val server = LoopbackServer.open()
         withServer(server)(assertFalse(used.contains(server.port)))
       }
