@@ -217,6 +217,8 @@ word_t *LargeAllocator_lazySweep(LargeAllocator *largeAllocator, Heap *heap,
         object = LargeAllocator_tryAlloc(largeAllocator, size);
     Stats_RecordTime(stats, end_ns);
     Stats_RecordEvent(stats, event_sweep, start_ns, end_ns);
+    // The GC threads may have requested theirs before this row
+    Stats_RequestWrite(Stats_OrNull(heap->stats));
     return object;
 }
 

@@ -32,6 +32,8 @@ typedef struct {
     semaphore_t wakeUp;
     atomic_bool requested;
     atomic_bool dropped;
+    // Of the dropped rows, only used by the writing thread
+    bool warned;
 } StatsFile;
 
 // False if the file cannot be written, it must not be used then. The header and

@@ -60,5 +60,7 @@ object Test {
     // More than the collectors can keep
     for (_ <- 1 to 1100) System.gc()
     println("done")
+    // Exits once told to, the pipe may have to be read before
+    while (System.in.read() != -1) ()
   }
 }

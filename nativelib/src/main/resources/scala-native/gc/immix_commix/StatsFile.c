@@ -69,6 +69,16 @@ static void writeFully(int fd, const char *data, size_t length) {
     }
 }
 
+// Only this thread may log it, as the log can be the same stalled pipe. After a
+// write, that pipe is read again. The exit waits until `written` is updated.
+static void warnIfDropped(StatsFile *file) {
+    if (!file->warned && atomic_load(&file->dropped)) {
+        file->warned = true;
+        GC_LOG_WARN("GC stats are recorded faster than they can be written to "
+                    "the file, some are lost");
+    }
+}
+
 static void writeRows(StatsFile *file) {
     uint64_t next = atomic_load_explicit(&file->written, memory_order_relaxed);
     uint64_t end = atomic_load(&file->recorded);
@@ -83,6 +93,7 @@ static void writeRows(StatsFile *file) {
                                         buffer + length, STATS_FILE_MAX_ROW);
         }
         writeFully(file->fd, buffer, length);
+        warnIfDropped(file);
         atomic_store(&file->written, next);
     }
 }
@@ -151,6 +162,7 @@ bool StatsFile_open(StatsFile *file, const char *path, const char *header,
     atomic_init(&file->headerWritten, false);
     atomic_init(&file->requested, false);
     atomic_init(&file->dropped, false);
+    file->warned = false;
     if (!openSemaphore(file) || !startWriter(file)) {
         GC_LOG_WARN("Failed to start writing GC stats file: %s", path);
         closeFile(file->fd);
@@ -167,9 +179,8 @@ static uint64_t pendingRows(StatsFile *file) {
 
 bool StatsFile_nextRow(StatsFile *file, uint64_t *index) {
     if (pendingRows(file) >= file->capacity) {
-        if (!atomic_exchange(&file->dropped, true))
-            GC_LOG_WARN("GC stats are recorded faster than they can be written "
-                        "to the file, some are lost");
+        // Logging could block as well, the writing thread warns
+        atomic_store(&file->dropped, true);
         return false;
     }
     *index = atomic_load_explicit(&file->recorded, memory_order_relaxed) %

@@ -259,13 +259,18 @@ runTestGCStats := {
     def read(path: Path) = new String(Files.readAllBytes(path))
 
     // One deadline for all that is expected of a program, nothing blocks here
-    class Program(name: String, args: Seq[String], stats: Path) {
+    class Program(
+        name: String,
+        args: Seq[String],
+        stats: Path,
+        stderr: ProcessBuilder.Redirect
+    ) {
       private val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
       private val out = Files.createTempFile(dir, "out", ".log")
       val process: Process = {
         val builder = new ProcessBuilder((cmd +: args): _*)
           .redirectOutput(out.toFile())
-          .redirectError(ProcessBuilder.Redirect.INHERIT)
+          .redirectError(stderr)
         builder.environment().put("GC_STATS_FILE", stats.toString)
         builder.environment().put("SCALANATIVE_GC_SYNC_TIMEOUT_MS", "2000")
         builder.start()
@@ -286,10 +291,13 @@ runTestGCStats := {
         assert(process.exitValue == expected, s"$name: ${process.exitValue}")
       }
     }
-    def withProgram(name: String, args: Seq[String], stats: Path)(
-        check: Program => Unit
-    ): Unit = {
-      val program = new Program(name, args, stats)
+    def withProgram(
+        name: String,
+        args: Seq[String],
+        stats: Path,
+        stderr: ProcessBuilder.Redirect = ProcessBuilder.Redirect.INHERIT
+    )(check: Program => Unit): Unit = {
+      val program = new Program(name, args, stats, stderr)
       try check(program)
       finally
         if (program.process.isAlive())
@@ -359,21 +367,29 @@ runTestGCStats := {
       ).redirectOutput(content.toFile())
         .redirectError(ProcessBuilder.Redirect.INHERIT)
         .start()
+      // The GC must not log to a stalled stderr either
+      val stderr =
+        if (drained) ProcessBuilder.Redirect.INHERIT
+        else ProcessBuilder.Redirect.appendTo(pipe.toFile())
       try
-        withProgram(name, Seq("stalled", pipe.toString), stats) { program =>
-          program.awaitLines("done")
-          if (drained) {
-            reader.getOutputStream().write('\n')
-            reader.getOutputStream().flush()
-          }
-          program.awaitExit(0)
-          if (drained) {
-            program.await("end of the pipe")(!reader.isAlive())
-            checkRows(
-              name,
-              read(content).replaceAll("\n+", "\n").stripPrefix("\n")
-            )
-          }
+        withProgram(name, Seq("stalled", pipe.toString), stats, stderr) {
+          program =>
+            program.awaitLines("done")
+            if (drained) {
+              reader.getOutputStream().write('\n')
+              reader.getOutputStream().flush()
+              // The exit does not wait long for a slow reader
+              program.await("rows")(read(content).exists(_.isDigit))
+            }
+            program.process.getOutputStream().close()
+            program.awaitExit(0)
+            if (drained) {
+              program.await("end of the pipe")(!reader.isAlive())
+              checkRows(
+                name,
+                read(content).replaceAll("\n+", "\n").stripPrefix("\n")
+              )
+            }
         }
       finally reader.destroyForcibly()
     }
