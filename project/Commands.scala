@@ -352,7 +352,7 @@ object Commands {
     }
   }
 
-  // Optional part: `base` or `cross` for a range of versions, e.g. `cross 3.1-3.3`, `cross 3.9+`
+  // Optional part: `base` or `cross` for a range of versions, e.g. `cross 3.3-3.3`, `cross 3.9+`
   lazy val publishReleaseForVersion = projectVersionArgsCommand(
     "publish-release-for-version",
     "<binary version> [base | cross <from>-<to> | cross <from>+]"

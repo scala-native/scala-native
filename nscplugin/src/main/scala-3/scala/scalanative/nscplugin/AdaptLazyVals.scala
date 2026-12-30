@@ -79,23 +79,9 @@ class AdaptLazyVals(defnNir: NirDefinitions) {
         case vd: ValDef if isLazyFieldStore(vd.name) =>
           import LazyValsNames.*
           val fieldname = vd.rhs match {
-            // Scala 3.1.x
-            case Apply(
-                  Select(_, GetOffset),
-                  List(cls: Literal, fieldname: Literal)
-                ) =>
-              fieldname
-            // Scala 3.2.x
+            // Scala 3.3.x - 3.7.x
             case Apply(
                   Select(_, GetOffsetStatic),
-                  List(
-                    Apply(Select(_, GetDeclaredField), List(fieldname: Literal))
-                  )
-                ) =>
-              fieldname
-            // Scala 3.2.x + -Ylightweight-lazy-vals
-            case Apply(
-                  Select(_, GetStaticFieldOffset),
                   List(
                     Apply(Select(_, GetDeclaredField), List(fieldname: Literal))
                   )
@@ -172,7 +158,7 @@ class AdaptLazyVals(defnNir: NirDefinitions) {
           )
         case _ => tree
       }
-    else if defn.LazyVals_objCAS.contains(sym) then
+    else if sym == defn.LazyVals_objCAS then
       val List(targetTree, fieldRef, expected, value) = args
       val target = targetTree match {
         case Literal(c: Constant) if c.tag == ClazzTag =>
@@ -199,9 +185,7 @@ class AdaptLazyVals(defnNir: NirDefinitions) {
   }
   object LazyValsNames {
     val LazyVals = typeName("LazyVals")
-    val GetOffset = termName("getOffset")
     val GetOffsetStatic = termName("getOffsetStatic")
-    val GetStaticFieldOffset = termName("getStaticFieldOffset")
     val GetDeclaredField = termName("getDeclaredField")
     val FindVarHandle = termName("findVarHandle")
   }
@@ -229,11 +213,7 @@ class AdaptLazyVals(defnNir: NirDefinitions) {
     @tu lazy val LazyVals_CAS = LazyValsModule.requiredMethod("CAS")
     @tu lazy val LazyVals_wait4Notification =
       LazyValsModule.requiredMethod("wait4Notification")
-    // Since 3.2.2 as experimental
-    @tu lazy val LazyVals_objCAS: Option[TermSymbol] =
-      Option(LazyValsModule.info.member(termName("objCAS")).symbol)
-        .filter(_ != NoSymbol)
-        .map(_.asTerm)
+    @tu lazy val LazyVals_objCAS = LazyValsModule.requiredMethod("objCAS")
 
     final val VarHandleCASName = termName("compareAndSet")
     @tu lazy val VarHandleCAS: Option[TermSymbol] =
