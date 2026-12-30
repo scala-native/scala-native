@@ -343,7 +343,7 @@ private[channels] final class ServerSocketAdapter(ch: ServerSocketChannelImpl)
     sc.socket()
   }
 
-  override private[java] def acceptInto(s: Socket): Unit = {
+  override private[java] def scalanativeAcceptInto(s: Socket): Unit = {
     ensureOpen()
     if (!ch.isBlocking()) throw new IllegalBlockingModeException()
     throw new IOException(

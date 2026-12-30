@@ -97,11 +97,13 @@ class ServerSocket private[java] (
   }
 
   protected final def implAccept(s: Socket): Unit = {
-    acceptInto(s)
+    scalanativeAcceptInto(s)
   }
 
-  /* Channel sockets override this; implAccept itself is final. */
-  private[java] def acceptInto(s: Socket): Unit = {
+  /* Channel sockets override this; implAccept itself is final. The name
+   * avoids a clash with a public method of a user subclass.
+   */
+  private[java] def scalanativeAcceptInto(s: Socket): Unit = {
     if (isClosed()) throw new SocketException("Socket is closed")
     if (!bound) throw new SocketException("Socket is not bound yet")
     if (s == null || !s.isUnconnectedForAccept)
