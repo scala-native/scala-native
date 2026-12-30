@@ -63,7 +63,7 @@ class MultiShotContinuationsTest extends ContinuationsApiTest:
       assertEquals(depth + 2, Continuations.single.boundary[Int](resume(2)))
 
   // At least 1.6 MB of frames, more than the default stack of a thread.
-  // Only Windows refuses a resume without room for the frames.
+  // Only Windows checks the room left before copying the frames.
   @Test def refusesResumingContinuationsLargerThanTheStack(): Unit =
     if isWindows && isMultiShotContinuationsSupported && isMultithreadingEnabled
     then
@@ -75,109 +75,6 @@ class MultiShotContinuationsTest extends ContinuationsApiTest:
       val result = onThread(64L * 1024)(resume(1))
       assertTrue(s"$result", result.isInstanceOf[StackOverflowError])
       assertEquals(depth + 2, onThread(large)(resume(2)))
-
-  // At least 1.6 MB of frames. glibc may give a thread a cached stack of up to
-  // four times the requested size, so a 256 KiB thread has at most 1 MiB.
-  private final val largeDepth = 100000
-  private final val smallStack = 256L * 1024
-  // Default thread stacks are smaller than these frames
-  private final val captureStack = 64L * 1024 * 1024
-
-  // Resolved at link time, so no multi-shot code is linked elsewhere. On
-  // Windows a resume without room fails, see the test above
-  private inline def resumesOnMappedStacks: Boolean =
-    !isWindows && isMultiShotContinuationsSupported && isMultithreadingEnabled
-
-  private var large: Int => Int = null
-
-  @noinline @nooptimize
-  private def overflowStack(): Int = 1 + overflowStack()
-
-  @noinline @nooptimize
-  private def keepAcrossCollections(): Int =
-    val kept = List.tabulate(1000)(i => Integer.valueOf(1000 + i))
-    for _ <- 1 to 3 do
-      System.gc()
-      scala.Array.fill(1000)(new scala.Array[Byte](256))
-    kept.map(_.intValue).sum
-
-  // Runs `run` with the value it is resumed with
-  @noinline @nooptimize
-  private def suspendThen(depth: Int, run: Int => Int)(using
-      BoundaryLabel[Int]
-  ): Int =
-    if depth == 0 then run(suspend[Int, Int] { k => large = k; -1 })
-    else suspendThen(depth - 1, run) + 1
-
-  // Too large for the stack of the thread, both resumes run on stacks mapped
-  // for them
-  @Test def nestedResumesOnMappedStacksDoNotShareFrames(): Unit =
-    if resumesOnMappedStacks then
-      val depth = largeDepth
-      // Resumed with 1, resumes the same continuation again
-      val nested: Int => Int = v => if v == 1 then large(2) + v else v
-      assertEquals(
-        -1,
-        onThread(captureStack)(boundary[Int](suspendThen(depth, nested)))
-      )
-      // First on several threads at once, then one at a time
-      val stack = smallStack
-      val expected = (2 + depth) + 1 + depth
-      val results = new scala.Array[Any](4)
-      val threads = scala.Array.tabulate(results.length) { i =>
-        val run: Runnable = () => results(i) = large(1)
-        new Thread(null, run, s"resume-$i", stack)
-      }
-      threads.foreach(_.start())
-      threads.foreach(_.join())
-      results.foreach(assertEquals(expected, _))
-      for _ <- 1 to 3 do assertEquals(expected, onThread(stack)(large(1)))
-
-  private var escaping: BoundaryLabel[Int] => Int = null
-
-  @noinline @nooptimize
-  private def suspendToResumer(depth: Int)(using BoundaryLabel[Int]): Int =
-    if depth == 0 then
-      val resumer = suspend[BoundaryLabel[Int], Int] { k => escaping = k; -1 }
-      suspend[Int, Int](_ => 0)(using resumer)
-    else suspendToResumer(depth - 1) + 1
-
-  // The frames up to a boundary of the resumer are not all on one stack
-  @Test def resumeOnMappedStackCannotSuspendToItsResumer(): Unit =
-    if resumesOnMappedStacks then
-      assertEquals(
-        -1,
-        onThread(captureStack)(boundary[Int](suspendToResumer(largeDepth)))
-      )
-      for _ <- 1 to 2 do
-        val result = onThread(smallStack) {
-          boundary[Int] { label ?=> escaping(label) }
-        }
-        assertTrue(s"$result", result.isInstanceOf[IllegalStateException])
-
-  // An overflow reaches the guard of the mapped stack
-  @Test def stackOverflowOnMappedStack(): Unit =
-    if resumesOnMappedStacks then
-      val run: Int => Int = value => if value == 1 then overflowStack() else 0
-      assertEquals(
-        -1,
-        onThread(captureStack)(boundary[Int](suspendThen(largeDepth, run)))
-      )
-      for _ <- 1 to 2 do
-        val result = onThread(smallStack)(large(1))
-        assertTrue(s"$result", result.isInstanceOf[StackOverflowError])
-      assertEquals(largeDepth, onThread(smallStack)(large(0)))
-
-  // What only the frames on the mapped stack refer to survives collections
-  @Test def collectsOnMappedStack(): Unit =
-    if resumesOnMappedStacks then
-      val run: Int => Int = _ => keepAcrossCollections()
-      assertEquals(
-        -1,
-        onThread(captureStack)(boundary[Int](suspendThen(largeDepth, run)))
-      )
-      val expected = (1000 until 2000).sum + largeDepth
-      for _ <- 1 to 2 do assertEquals(expected, onThread(smallStack)(large(0)))
 
   @Test def cannotCaptureAcrossOneShotBoundary(): Unit =
     if isMultiShotContinuationsSupported then

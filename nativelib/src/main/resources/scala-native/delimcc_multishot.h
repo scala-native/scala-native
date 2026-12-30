@@ -80,8 +80,11 @@ ContinuationExceptionHandler scalanative_continuation_exception_handler(void);
  */
 int scalanative_continuation_exception_escape(Exception exception);
 
-/* Clear the exception escape handler, right before jumping to it. */
-void scalanative_continuation_exception_handler_clear(void);
+/* Clear the exception escape handler. Called by resume on both return paths. */
+inline static void scalanative_continuation_exception_handler_clear(void) {
+    ContinuationExceptionHandler handler = {NULL, NULL};
+    scalanative_continuation_exception_handler_set(handler);
+}
 
 #ifdef SCALANATIVE_DELIMCC_DEBUG // Debug flag for delimcc
 

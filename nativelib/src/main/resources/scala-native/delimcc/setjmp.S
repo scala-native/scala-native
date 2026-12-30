@@ -103,7 +103,7 @@ __lh_boundary_entry: /* rdi: arg 1, rsi : arg 2, (rdx: arg 3) */
   ret
 
 /* Returns through its own frame, found by the frame pointer: a fragment resumed
-   on a stack mapped for it leaves the stack pointer there. */
+   on the heap leaves the stack pointer at its end. */
 _lh_resume_entry: /* rdi = cont_size, rsi = cont, rdx = arg */
 __lh_resume_entry:
   pushq %rbp
@@ -507,7 +507,7 @@ _lh_resume_returned:
 .seh_endproc
 #else
     /* Returns through its own frame, found by the frame pointer: a fragment
-       resumed on a stack mapped for it leaves the stack pointer there. */
+       resumed on the heap leaves the stack pointer at its end. */
     stp   x29, x30, [sp, #-16]!
     mov   x29, sp
     sub   sp, sp, x0
