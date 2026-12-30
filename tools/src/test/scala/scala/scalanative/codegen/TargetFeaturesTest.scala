@@ -221,6 +221,22 @@ class TargetFeaturesTest extends CodeGenSpec {
     assertLinked(config("arm64-apple-macosx11.0.0"))(arm -> Fast)
   }
 
+  @Test def vectorSizeOfTarget(): Unit = {
+    import Linked._
+    val size = "LinktimeInfo.target.vectorSize"
+    def check(triple: String, options: String*)(expected: Int): Unit =
+      assertLinked(config(triple, options))(
+        s"$size == $expected" -> Fast,
+        s"$size >= 32" -> (if (expected >= 32) Fast else Portable)
+      )
+    check(X86)(16)
+    check(X86, "-mavx")(16)
+    check(X86, "-march=x86-64-v3")(32)
+    check(X86, "-march=x86-64-v4")(64)
+    check(Arm)(16)
+    check(RiscV)(16)
+  }
+
   @Test def checksInConditions(): Unit = {
     import Linked._
     val absent = "CpuFeatures.has(X86.sha)"
