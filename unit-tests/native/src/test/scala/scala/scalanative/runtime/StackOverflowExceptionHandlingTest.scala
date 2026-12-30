@@ -61,7 +61,13 @@ class StackOverflowExceptionHandlingTest {
           var res = Missed
           val t = new Thread(
             null,
-            () => res = drive(fp, 1, 2, 3.0, 4),
+            () => {
+              res = drive(fp, 1, 2, 3.0, 4)
+              // An overflow in the leaf of drive on the way back stays
+              // pending, and would be thrown with no handler at thread exit
+              try rec(one)
+              catch { case _: StackOverflowError => () }
+            },
             "overflow-in-try",
             (256 + 16 * i) * 1024
           )
