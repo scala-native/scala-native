@@ -38,7 +38,7 @@
  * the pauses are no-ops for the other collectors.
  *
  * AddressSanitizer: it is told about every switch, and each stack has a fake
- * stack of its own, see gc/shared/AsanFakeStack.h.
+ * stack of its own, see gc/shared/Asan.h.
  *
  * Windows: stacks grow on demand below a PAGE_GUARD region, like thread
  * stacks; the TEB stack fields are switched with the stack.
@@ -53,8 +53,6 @@
 #include "stackOverflowGuards.h"
 #include "delimcc_stack.h"
 #include "gc/shared/GCHooks.h"
-#include "gc/shared/GCTypes.h"
-#include "gc/shared/AsanFakeStack.h"
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>

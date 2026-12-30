@@ -1,7 +1,7 @@
 #if defined(SCALANATIVE_GC_COMMIX)
 #include "immix_commix/ObjectTracer.h"
 #include "shared/GCTypes.h"
-#include "shared/AsanFakeStack.h"
+#include "shared/Asan.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -235,8 +235,7 @@ void Marker_markConservative(Heap *heap, Stats *stats, GreyPacket **outHolder,
 NO_SANITIZE int Marker_markRange(Heap *heap, Stats *stats,
                                  GreyPacket **outHolder,
                                  GreyPacket **outWeakRefHolder, word_t **from,
-                                 size_t wordsLength, const size_t stride,
-                                 void *fakeStack) {
+                                 size_t wordsLength, const size_t stride) {
     int objectsTraced = 0;
     const intptr_t alignmentMask = ~(sizeof(word_t) - 1);
     ubyte_t *alignedFrom = (ubyte_t *)((intptr_t)from & alignmentMask);
@@ -249,18 +248,6 @@ NO_SANITIZE int Marker_markRange(Heap *heap, Stats *stats,
                                     field);
             objectsTraced += 1;
         }
-#ifdef SN_ASAN_FAKE_STACK
-        else {
-            // A local moved by ASan to its fake stack: scan that frame
-            void *frameBegin, *frameEnd;
-            if (AsanFakeStack_frame(fakeStack, field, &frameBegin, &frameEnd))
-                objectsTraced += Marker_markRange(
-                    heap, stats, outHolder, outWeakRefHolder, frameBegin,
-                    ((ubyte_t *)frameEnd - (ubyte_t *)frameBegin) /
-                        sizeof(word_t),
-                    sizeof(word_t), NULL);
-        }
-#endif
     }
     return objectsTraced;
 }
@@ -279,7 +266,7 @@ static void Marker_scanRange(void *ctx, void *low, void *high) {
     size_t words = ((uintptr_t)high - (uintptr_t)low) / sizeof(word_t);
     context->objectsTraced += Marker_markRange(
         context->heap, context->stats, context->outHolder,
-        context->outWeakRefHolder, (word_t **)low, words, sizeof(word_t), NULL);
+        context->outWeakRefHolder, (word_t **)low, words, sizeof(word_t));
 }
 
 int Marker_markRegularObject(Heap *heap, Stats *stats, Object *object,
@@ -340,7 +327,7 @@ int Marker_splitObjectArray(Heap *heap, Stats *stats, GreyPacket **outHolder,
              * length). Mark this batch on the current thread instead. */
             objectsTraced += Marker_markRange(
                 heap, stats, outHolder, outWeakRefHolder, batchFields,
-                ARRAY_SPLIT_BATCH, sizeof(word_t), NULL);
+                ARRAY_SPLIT_BATCH, sizeof(word_t));
         } else {
             slice->type = grey_packet_refrange;
             slice->items[0] = (Stack_Type)batchFields;
@@ -353,7 +340,7 @@ int Marker_splitObjectArray(Heap *heap, Stats *stats, GreyPacket **outHolder,
     if (lastBatchSize > 0) {
         objectsTraced +=
             Marker_markRange(heap, stats, outHolder, outWeakRefHolder,
-                             lastBatch, lastBatchSize, sizeof(word_t), NULL);
+                             lastBatch, lastBatchSize, sizeof(word_t));
     }
     return objectsTraced;
 }
@@ -368,7 +355,7 @@ static int Marker_markObjectArray(Heap *heap, Stats *stats, Object *object,
     if (length <= ARRAY_SPLIT_THRESHOLD) {
         objectsTraced =
             Marker_markRange(heap, stats, outHolder, outWeakRefHolder, fields,
-                             length, sizeof(word_t), NULL);
+                             length, sizeof(word_t));
     } else {
         // object array is two large, split it into pieces for multiple threads
         // to handle
@@ -390,7 +377,7 @@ static int Marker_markBlobArray(Heap *heap, Stats *stats, Object *object,
     if (objectsLength <= ARRAY_SPLIT_THRESHOLD) {
         objectsTraced =
             Marker_markRange(heap, stats, outHolder, outWeakRefHolder,
-                             blobStart, objectsLength, sizeof(word_t), NULL);
+                             blobStart, objectsLength, sizeof(word_t));
     } else {
         // object array is two large, split it into pieces for multiple threads
         // to handle
@@ -458,7 +445,7 @@ void Marker_markRangePacket(Heap *heap, Stats *stats, GreyPacket *in,
     Marker_RetakeIfNull(heap, stats, outWeakRefHolder);
     word_t **fields = (word_t **)in->items[0];
     Marker_markRange(heap, stats, outHolder, outWeakRefHolder, fields,
-                     ARRAY_SPLIT_BATCH, sizeof(word_t), NULL);
+                     ARRAY_SPLIT_BATCH, sizeof(word_t));
     in->type = grey_packet_reflist;
     in->size = 0;
 }
@@ -566,6 +553,8 @@ NO_SANITIZE void Marker_markProgramStack(MutatorThread *thread, Heap *heap,
                                          GreyPacket **outWeakRefHolder) {
     if (atomic_load_explicit(&thread->inHost, memory_order_acquire))
         return;
+    // Frames that ASan moved to the thread's fake stack are roots too
+    ScanContext ctx = {heap, stats, outHolder, outWeakRefHolder, 0};
     word_t **stackBottom = thread->stackBottom;
     word_t **stackTop = NULL;
     do {
@@ -592,7 +581,12 @@ NO_SANITIZE void Marker_markProgramStack(MutatorThread *thread, Heap *heap,
                              (word_t **)thread->threadInfo->signalHandlerStack,
                              thread->threadInfo->signalHandlerStackSize /
                                  sizeof(word_t),
-                             sizeof(word_t), thread->asanFakeStack);
+                             sizeof(word_t));
+            AsanFakeStack_scanFrames(
+                Marker_scanRange, &ctx, thread->threadInfo->signalHandlerStack,
+                (char *)thread->threadInfo->signalHandlerStack +
+                    thread->threadInfo->signalHandlerStackSize,
+                thread->asanFakeStack);
         }
     }
 #endif
@@ -605,8 +599,9 @@ NO_SANITIZE void Marker_markProgramStack(MutatorThread *thread, Heap *heap,
         word_t **from = (word_t **)ranges[i].from;
         word_t **to = (word_t **)ranges[i].to;
         Marker_markRange(heap, stats, outHolder, outWeakRefHolder, from,
-                         (size_t)(to - from), sizeof(word_t),
-                         thread->asanFakeStack);
+                         (size_t)(to - from), sizeof(word_t));
+        AsanFakeStack_scanFrames(Marker_scanRange, &ctx, from, to,
+                                 thread->asanFakeStack);
     }
 
     // Mark registers buffer
@@ -621,7 +616,10 @@ NO_SANITIZE void Marker_markProgramStack(MutatorThread *thread, Heap *heap,
     Marker_markRange(heap, stats, outHolder, outWeakRefHolder,
                      (word_t **)&thread->registersBuffer,
                      registersBufferBytes / sizeof(word_t),
-                     registerBufferStride, thread->asanFakeStack);
+                     registerBufferStride);
+    AsanFakeStack_scanFrames(Marker_scanRange, &ctx, &thread->registersBuffer,
+                             &thread->registersBuffer + 1,
+                             thread->asanFakeStack);
 }
 
 void Marker_markCustomRoots(Heap *heap, Stats *stats, GreyPacket **outHolder,
@@ -630,8 +628,8 @@ void Marker_markCustomRoots(Heap *heap, Stats *stats, GreyPacket **outHolder,
     for (GC_Root *it = roots->head; it != NULL; it = it->next) {
         size_t size = it->range.address_high - it->range.address_low;
         Marker_markRange(heap, stats, outHolder, outWeakRefHolder,
-                         (word_t **)it->range.address_low, size, sizeof(word_t),
-                         NULL);
+                         (word_t **)it->range.address_low, size,
+                         sizeof(word_t));
     }
     mutex_unlock(&roots->modificationLock);
 }

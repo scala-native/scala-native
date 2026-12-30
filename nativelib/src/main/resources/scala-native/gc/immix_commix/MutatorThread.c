@@ -10,7 +10,7 @@
 #include <stdint.h>
 #include "shared/ThreadUtil.h"
 #include "shared/Log.h"
-#include "shared/AsanFakeStack.h"
+#include "shared/Asan.h"
 #include <assert.h>
 
 #ifndef _WIN32
@@ -174,7 +174,7 @@ typedef word_t **stackptr_t;
 
 NOINLINE static stackptr_t MutatorThread_approximateStackTop() {
     /* Not the address of a local, ASan may place it on its fake stack, see
-     * shared/AsanFakeStack.h. Storing the frame record grew the stack. */
+     * shared/Asan.h. Storing the frame record grew the stack. */
     return (stackptr_t)__builtin_frame_address(0);
 }
 

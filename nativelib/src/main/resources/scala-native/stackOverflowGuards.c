@@ -264,11 +264,12 @@ static void stackOverflowHandler(int sig, siginfo_t *info, void *context) {
     case SIGSEGV:
     case SIGBUS:;
         void *faultAddr = info->si_addr;
-        /* Fault outside this thread's stack (e.g. in the allocator) must not be
-         * treated as stack overflow. Otherwise we mis-report "Unrecoverable
-         * StackOverflow" and exit. Keep a pending overflow: GC safepoint traps
-         * also land here. If one clears it before the next check, the guard
-         * stays unprotected and the thread runs past it. */
+        /* Fault outside this thread's stack (e.g. in the
+         * allocator) must not be treated as stack overflow. Otherwise we
+         * mis-report "Unrecoverable StackOverflow" and exit.
+         * Keep a pending overflow: GC safepoint traps also land here. If one
+         * clears it before the next check, the guard stays unprotected and
+         * the thread runs past it. */
         if (threadInfo.stackBottom != NULL && threadInfo.stackTop != NULL &&
             !isInRange(faultAddr, threadInfo.stackBottom,
                        threadInfo.stackTop)) {
@@ -439,7 +440,7 @@ void scalanative_StackOverflowGuards_setup(bool isMainThread) {
 }
 
 void scalanative_StackOverflowGuards_reset() {
-    // Not the address of a local, see gc/shared/AsanFakeStack.h
+    // Not the address of a local, see gc/shared/Asan.h
     void *curStackTop = __builtin_frame_address(0);
     ThreadInfo info = currentThreadInfo;
     setPendingStackOverflow(false);

@@ -49,7 +49,7 @@ NOINLINE void scalanative_GC_init() {
     MutatorThreads_init();
     ThreadInfo threadStack;
     if (!scalanative_detectExternalThreadStack(&threadStack))
-        // See shared/AsanFakeStack.h
+        // See shared/Asan.h
         threadStack.stackBottom = alignToNextPage(__builtin_frame_address(0));
     if (!MutatorThread_init((word_t **)threadStack.stackBottom))
         abort();

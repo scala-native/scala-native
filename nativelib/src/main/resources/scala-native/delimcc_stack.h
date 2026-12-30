@@ -8,7 +8,7 @@
 #include "stackOverflowGuards.h"
 #include "gc/shared/GCHooks.h"
 #include "gc/shared/GCTypes.h"
-#include "gc/shared/AsanFakeStack.h"
+#include "gc/shared/Asan.h"
 #include <stddef.h>
 #include <stdint.h>
 #ifndef _WIN32
@@ -44,19 +44,6 @@ static inline void applyStackBounds(ThreadInfo *info,
     info->maxStackSize = bounds->maxSize;
 }
 
-// Scans the frames of the fake stack that [from, to) points to.
-NO_SANITIZE static inline void scanFakeFrames(GC_ScanRangeFn *scan, void *ctx,
-                                              void *from, void *to,
-                                              void *asanFakeStack) {
-    if (asanFakeStack == NULL)
-        return;
-    for (void **it = from; it < (void **)to; it++) {
-        void *begin, *end;
-        if (AsanFakeStack_frame(asanFakeStack, *it, &begin, &end))
-            scan(ctx, begin, end);
-    }
-}
-
 // Scans [top, bottom) of a stack that does not run, skipping the guard page:
 // a frame larger than the room below the guard can leave the stack pointer
 // under it.
@@ -68,7 +55,8 @@ static inline void scanStack(GC_ScanRangeFn *scan, void *ctx, void *top,
     int count = threadStackScanableRanges(top, bottom, &guard, ranges);
     for (int i = 0; i < count; i++) {
         scan(ctx, ranges[i].from, ranges[i].to);
-        scanFakeFrames(scan, ctx, ranges[i].from, ranges[i].to, asanFakeStack);
+        AsanFakeStack_scanFrames(scan, ctx, ranges[i].from, ranges[i].to,
+                                 asanFakeStack);
     }
 }
 

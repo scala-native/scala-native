@@ -11,13 +11,13 @@
 #include "immix_commix/References.h"
 #include "Block.h"
 #include "shared/GCTypes.h"
-#include "shared/AsanFakeStack.h"
+#include "shared/Asan.h"
 #include <stdatomic.h>
 #include "shared/ThreadUtil.h"
 #include "stackOverflowGuards.h"
 
 static void Marker_markRange(Heap *heap, Stack *stack, word_t **from,
-                             word_t **to, const size_t stride, void *fakeStack);
+                             word_t **to, const size_t stride);
 
 void Marker_markObject(Heap *heap, Stack *stack, Bytemap *bytemap,
                        Object *object, ObjectMeta *objectMeta) {
@@ -65,7 +65,7 @@ typedef struct ScanContext {
 static void Marker_scanRange(void *ctx, void *low, void *high) {
     ScanContext *context = ctx;
     Marker_markRange(context->heap, context->stack, (word_t **)low,
-                     (word_t **)high, sizeof(word_t), NULL);
+                     (word_t **)high, sizeof(word_t));
 }
 
 void Marker_Mark(Heap *heap, Stack *stack) {
@@ -88,7 +88,7 @@ void Marker_Mark(Heap *heap, Stack *stack) {
                     (bytesLength + sizeof(word_t) - 1) / sizeof(word_t);
                 int8_t *end = start + wordsLength * sizeof(word_t);
                 Marker_markRange(heap, stack, (word_t **)start, (word_t **)end,
-                                 sizeof(word_t), NULL);
+                                 sizeof(word_t));
             }
             // non-object arrays do not contain pointers
         } else {
@@ -123,7 +123,7 @@ void Marker_Mark(Heap *heap, Stack *stack) {
 
 NO_SANITIZE static void Marker_markRange(Heap *heap, Stack *stack,
                                          word_t **from, word_t **to,
-                                         const size_t stride, void *fakeStack) {
+                                         const size_t stride) {
     assert(from != NULL);
     assert(to != NULL);
     if (from > to) {
@@ -144,15 +144,6 @@ NO_SANITIZE static void Marker_markRange(Heap *heap, Stack *stack,
         if (Heap_IsWordInHeap(heap, addr)) {
             Marker_markConservative(heap, stack, addr);
         }
-#ifdef SN_ASAN_FAKE_STACK
-        else {
-            // A local moved by ASan to its fake stack: scan that frame
-            void *frameBegin, *frameEnd;
-            if (AsanFakeStack_frame(fakeStack, addr, &frameBegin, &frameEnd))
-                Marker_markRange(heap, stack, frameBegin, frameEnd,
-                                 sizeof(word_t), NULL);
-        }
-#endif
     }
 }
 
@@ -160,6 +151,8 @@ NO_SANITIZE void Marker_markProgramStack(MutatorThread *thread, Heap *heap,
                                          Stack *stack) {
     if (atomic_load_explicit(&thread->inHost, memory_order_acquire))
         return;
+    // Frames that ASan moved to the thread's fake stack are roots too
+    ScanContext ctx = {heap, stack};
     word_t **stackBottom = thread->stackBottom;
     word_t **stackTop = NULL;
     do {
@@ -187,17 +180,24 @@ NO_SANITIZE void Marker_markProgramStack(MutatorThread *thread, Heap *heap,
                 heap, stack, signalHandlerStack,
                 (word_t **)((char *)signalHandlerStack +
                             thread->threadInfo->signalHandlerStackSize),
-                sizeof(word_t), thread->asanFakeStack);
+                sizeof(word_t));
+            AsanFakeStack_scanFrames(
+                Marker_scanRange, &ctx, signalHandlerStack,
+                (char *)signalHandlerStack +
+                    thread->threadInfo->signalHandlerStackSize,
+                thread->asanFakeStack);
         }
     }
 #endif
     StackScanRange ranges[2];
     int nRanges = threadStackScanableRanges(stackTop, stackBottom,
                                             thread->threadInfo, ranges);
-    for (int i = 0; i < nRanges; i++)
+    for (int i = 0; i < nRanges; i++) {
         Marker_markRange(heap, stack, (word_t **)ranges[i].from,
-                         (word_t **)ranges[i].to, sizeof(word_t),
-                         thread->asanFakeStack);
+                         (word_t **)ranges[i].to, sizeof(word_t));
+        AsanFakeStack_scanFrames(Marker_scanRange, &ctx, ranges[i].from,
+                                 ranges[i].to, thread->asanFakeStack);
+    }
 
     // Mark registers buffer
     size_t registerBufferStride =
@@ -209,15 +209,17 @@ NO_SANITIZE void Marker_markProgramStack(MutatorThread *thread, Heap *heap,
 #endif
     Marker_markRange(heap, stack, (word_t **)&thread->registersBuffer,
                      (word_t **)(&thread->registersBuffer + 1),
-                     registerBufferStride, thread->asanFakeStack);
+                     registerBufferStride);
+    AsanFakeStack_scanFrames(Marker_scanRange, &ctx, &thread->registersBuffer,
+                             &thread->registersBuffer + 1,
+                             thread->asanFakeStack);
 }
 
 void Marker_markCustomRoots(Heap *heap, Stack *stack, GC_Roots *roots) {
     mutex_lock(&roots->modificationLock);
     for (GC_Root *it = roots->head; it != NULL; it = it->next) {
         Marker_markRange(heap, stack, (word_t **)it->range.address_low,
-                         (word_t **)it->range.address_high, sizeof(word_t),
-                         NULL);
+                         (word_t **)it->range.address_high, sizeof(word_t));
     }
     mutex_unlock(&roots->modificationLock);
 }
