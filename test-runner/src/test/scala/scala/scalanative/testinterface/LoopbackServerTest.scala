@@ -24,6 +24,11 @@ class LoopbackServerTest {
     } finally client.close()
   }
 
+  private def openWithout(refused: InetAddress): LoopbackServer =
+    LoopbackServer.open { (address, port) =>
+      if (address == refused) None else tryBind(address, port)
+    }
+
   private def canBind(address: InetAddress, port: Int): Boolean =
     tryBind(address, port).map(_.close()).isDefined
 
@@ -69,19 +74,12 @@ class LoopbackServerTest {
     }
   }
 
-  @Test def worksWithoutIPv6(): Unit = {
-    val server = LoopbackServer.open { (address, port) =>
-      if (address == IPv6) None else tryBind(address, port)
-    }
-    withServer(server)(assertAccepts(_, IPv4))
-  }
+  @Test def worksWithoutIPv6(): Unit =
+    withServer(openWithout(IPv6))(assertAccepts(_, IPv4))
 
   @Test def worksWhenIPv4BindIsRefused(): Unit = {
     assumeIPv6()
-    val server = LoopbackServer.open { (address, port) =>
-      if (address == IPv4) None else tryBind(address, port)
-    }
-    withServer(server)(assertAccepts(_, IPv6))
+    withServer(openWithout(IPv4))(assertAccepts(_, IPv6))
   }
 
   @Test def acceptTimesOut(): Unit =
