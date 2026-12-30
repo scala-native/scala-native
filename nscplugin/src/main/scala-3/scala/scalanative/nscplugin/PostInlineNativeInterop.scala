@@ -21,7 +21,10 @@ object PostInlineNativeInterop {
     new dotc.util.Property.Key[Map[dotc.core.Types.Type, dotc.ast.tpd.Tree]]
 }
 
-class PostInlineNativeInterop extends PluginPhase with VarHandleInterop {
+class PostInlineNativeInterop
+    extends PluginPhase
+    with VarHandleInterop
+    with AtomicInterop {
 
   import core.Constants._
   import core.Contexts._
@@ -98,8 +101,8 @@ class PostInlineNativeInterop extends PluginPhase with VarHandleInterop {
       val inliner = new TreeMap {
         override def transform(tree: Tree)(using Context): Tree = {
           val transformed = super.transform(tree)
-          if (CompilerCompat.Inlines.needsInlining(transformed))
-            CompilerCompat.Inlines.inlineCall(transformed)
+          if (inlines.Inlines.needsInlining(transformed))
+            inlines.Inlines.inlineCall(transformed)
           else transformed
         }
       }
@@ -112,10 +115,19 @@ class PostInlineNativeInterop extends PluginPhase with VarHandleInterop {
     }
   }
 
+  override def prepareForUnit(tree: Tree)(using Context): Context = {
+    new AtomicEscapeCheck().traverse(tree)
+    ctx
+  }
+
+  override def transformSelect(tree: Select)(using Context): Tree =
+    if (!isAtomicVariable(tree) || inlines.Inlines.inInlineMethod) tree
+    else rewriteAtomicVariable(tree)
+
   override def transformApply(tree: Apply)(using Context): Tree = {
     // Inline definitions are also visited when compiling their defining library.
     // Resolve their layout only after expansion at a call site.
-    if (CompilerCompat.Inlines.inInlineMethod) return tree
+    if (inlines.Inlines.inInlineMethod) return tree
     val defnNir = this.defnNir
     if (tree.fun.symbol == defnNir.IntrinsicsInternal_withLayoutTag)
       return tree.args(1)
@@ -421,7 +433,7 @@ class PostInlineNativeInterop extends PluginPhase with VarHandleInterop {
   }
 
   override def transformTypeApply(tree: TypeApply)(using Context): Tree = {
-    if (CompilerCompat.Inlines.inInlineMethod) return tree
+    if (inlines.Inlines.inInlineMethod) return tree
     val TypeApply(fun, tArgs) = tree
     val defnNir = this.defnNir
     def dealiasTypeMapper = DealiasTypeMapper()

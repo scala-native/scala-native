@@ -30,15 +30,10 @@
 
 package java.util.concurrent.locks
 
+import java.lang.invoke.VarHandle
 import java.util.concurrent.TimeUnit
 
-import scala.scalanative.annotation.alwaysinline
-import scala.scalanative.libc.stdatomic
-import scala.scalanative.libc.stdatomic.memory_order.{
-  memory_order_acquire, memory_order_relaxed, memory_order_release
-}
-import scala.scalanative.libc.stdatomic.{AtomicInt, AtomicLongLong, AtomicRef}
-import scala.scalanative.runtime.{Intrinsics, fromRawPtr}
+import scala.scalanative.concurrent.atomic._
 
 /*
  * A capability-based lock with three modes for controlling read/write
@@ -312,15 +307,9 @@ class StampedLock extends Serializable {
    */
 
   /* Head of CLH queue */
-  @alwaysinline private def headAtomic = new AtomicRef[Node](
-    fromRawPtr(Intrinsics.classFieldRawPtr(this, "head"))
-  )
   @transient @volatile private var head: Node = _
 
   /* Tail (last) of CLH queue */
-  @alwaysinline private def tailAtomic = new AtomicRef[Node](
-    fromRawPtr(Intrinsics.classFieldRawPtr(this, "tail"))
-  )
   @transient @volatile private var tail: Node = _
 
   // views
@@ -332,7 +321,6 @@ class StampedLock extends Serializable {
 
   // A new lock is initially in unlocked state.
 
-  // private[locks] makes var visibile to classFieldRawPtr but not to world.
   @transient @volatile private[locks] var state: Long = ORIGIN
 
   /* extra reader count when state read count saturated */
@@ -340,12 +328,8 @@ class StampedLock extends Serializable {
 
   // internal lock methods
 
-  @alwaysinline private def stateAtomic = new AtomicLongLong(
-    fromRawPtr(Intrinsics.classFieldRawPtr(this, "state"))
-  )
-
   private def casState(expect: Long, update: Long): Boolean =
-    stateAtomic.compareExchangeStrong(expect, update)
+    state.atomic.compareAndSet(expect, update)
 
   // @ReservedStackAccess
   private def tryAcquireWrite(): Long = {
@@ -353,7 +337,7 @@ class StampedLock extends Serializable {
     val nextState = s | WBIT
 
     if (((s & ABITS) == 0L) && casState(s, nextState)) {
-      stdatomic.atomic_thread_fence(memory_order_release)
+      VarHandle.releaseFence()
       nextState
     } else 0L
   }
@@ -408,11 +392,11 @@ class StampedLock extends Serializable {
   // @ReservedStackAccess
   def writeLock(): Long = {
     // try unconditional CAS confirming weak read
-    val s = stateAtomic.load(memory_order_relaxed) & ~ABITS
+    val s = state.atomic.load(MemoryOrder.Relaxed) & ~ABITS
     val nextState = s | WBIT
 
     if (casState(s, nextState)) {
-      stdatomic.atomic_thread_fence(memory_order_release)
+      VarHandle.releaseFence()
       nextState
     } else {
       acquireWrite(false, false, 0L)
@@ -492,7 +476,7 @@ class StampedLock extends Serializable {
   // @ReservedStackAccess
   def readLock(): Long = {
     // unconditionally optimistically try non-overflow case once
-    val s = stateAtomic.load(memory_order_relaxed) & RSAFE
+    val s = state.atomic.load(MemoryOrder.Relaxed) & RSAFE
     val nextState = s + RUNIT
 
     if (casState(s, nextState))
@@ -590,7 +574,7 @@ class StampedLock extends Serializable {
    * since issuance of the given stamp; else false
    */
   def validate(stamp: Long): Boolean = {
-    stdatomic.atomic_thread_fence(memory_order_acquire)
+    VarHandle.acquireFence()
     (stamp & SBITS) == (state & SBITS)
   }
 
@@ -679,7 +663,7 @@ class StampedLock extends Serializable {
         if (a != 0L)
           done = true
         else if (casState(s, { nextState = s | WBIT; nextState })) {
-          stdatomic.atomic_thread_fence(memory_order_release)
+          VarHandle.releaseFence()
           return nextState
         }
       } else if (m == WBIT) {
@@ -759,7 +743,7 @@ class StampedLock extends Serializable {
     var s = 0L
     var nextState = 0L
 
-    stdatomic.atomic_thread_fence(memory_order_acquire)
+    VarHandle.acquireFence()
 
     var done = false
 
@@ -1080,13 +1064,13 @@ class StampedLock extends Serializable {
 
   // queue link methods
   private def casTail(c: Node, v: Node): Boolean =
-    tailAtomic.compareExchangeStrong(c, v)
+    tail.atomic.compareAndSet(c, v)
 
   /* tries once to CAS a new dummy node for head */
   private def tryInitializeHead(): Unit = {
     val h = new WriterNode()
 
-    if (headAtomic.compareExchangeStrong(null.asInstanceOf[WriterNode], h))
+    if (head.atomic.compareAndSet(null.asInstanceOf[WriterNode], h))
       tail = h
   }
 
@@ -1138,7 +1122,7 @@ class StampedLock extends Serializable {
 
         if ((first || pred == null) && (s & ABITS) == 0L &&
             casState(s, nextState)) {
-          stdatomic.atomic_thread_fence(memory_order_release)
+          VarHandle.releaseFence()
           if (first) {
             node.prev = null
             head = node
@@ -1540,35 +1524,23 @@ object StampedLock {
     var waiter: Thread = _ // visibly nonnull when enqueued
     @volatile var status: Int = 0 // written by owner, atomic bit ops by others
 
-    @alwaysinline private def prevAtomic = new AtomicRef[Node](
-      fromRawPtr(Intrinsics.classFieldRawPtr(this, "prev"))
-    )
-
-    @alwaysinline private def nextAtomic = new AtomicRef[Node](
-      fromRawPtr(Intrinsics.classFieldRawPtr(this, "next"))
-    )
-
-    @alwaysinline private def statusAtomic = new AtomicInt(
-      fromRawPtr(Intrinsics.classFieldRawPtr(this, "status"))
-    )
-
     final def casPrev(c: Node, v: Node): Boolean = // for cleanQueue
-      prevAtomic.compareExchangeWeak(c, v)
+      prev.atomic.weakCompareAndSet(c, v)
 
     final def casNext(c: Node, v: Node): Boolean = // for cleanQueue
-      nextAtomic.compareExchangeWeak(c, v)
+      next.atomic.weakCompareAndSet(c, v)
 
     final def getAndUnsetStatus(v: Int): Int = // for signalling
-      statusAtomic.fetchAnd(~v)
+      status.atomic.fetchAnd(~v)
 
     final def setPrevRelaxed(p: Node): Unit = // for off-queue assignment
-      prevAtomic.store(p)
+      prev.atomic.store(p)
 
     final def setStatusRelaxed(s: Int) = // for off-queue assignment
-      statusAtomic.store(s)
+      status.atomic.store(s)
 
     final def clearStatus(): Unit = // for reducing unneeded signals
-      statusAtomic.store(0, memory_order_relaxed) // U.putIntOpaque
+      status.atomic.store(0, MemoryOrder.Relaxed) // U.putIntOpaque
   }
 
   final class WriterNode extends Node {} // node for writers
@@ -1576,15 +1548,11 @@ object StampedLock {
   final class ReaderNode extends Node { // node for readers
     @volatile var cowaiters: ReaderNode = _ // list of linked readers
 
-    @alwaysinline private def cowaitersAtomic = new AtomicRef[ReaderNode](
-      fromRawPtr(Intrinsics.classFieldRawPtr(this, "cowaiters"))
-    )
-
     final def casCowaiters(c: ReaderNode, v: ReaderNode): Boolean =
-      cowaitersAtomic.compareExchangeWeak(c, v)
+      cowaiters.atomic.weakCompareAndSet(c, v)
 
     final def setCowaitersRelaxed(p: ReaderNode): Unit =
-      cowaitersAtomic.store(p, memory_order_relaxed)
+      cowaiters.atomic.store(p, MemoryOrder.Relaxed)
   }
 
   // status monitoring methods

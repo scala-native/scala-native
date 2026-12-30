@@ -284,6 +284,8 @@ private[interflow] trait Eval { self: Interflow =>
             value = materialize(eval(value))
           )
         )
+      case op: nir.Op.Atomic =>
+        emit(op.mapVals(v => materialize(eval(v))))
       case nir.Op.Elem(ty, ptr, indexes) =>
         delay(nir.Op.Elem(ty, eval(ptr), indexes.map(eval)))
       case nir.Op.Extract(aggr, indexes) =>

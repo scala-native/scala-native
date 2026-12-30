@@ -551,33 +551,23 @@ class ProcessTest {
     /* Return a Process that is suitable to receive a SIGTERM or SIGKILL
      * signal and return that signal as its exit code.
      *
-     * The underlying operating system (OS) process must be in the prime of
-     * its life; not too young, not too old.
+     * The process must not complete on its own before the signal is
+     * delivered, that would give an "unexpected" exit code.
      *
-     * Specifically,the signal must be delivered after OS process calls one
-     * of the 'exec' family and before it completes on its own and exits
-     * with an "unexpected" exit code.
+     * On Unix there is no need to wait until the process has called one of the
+     * 'exec' family. start() returns after that, except on Android, where
+     * Scala Native forks. There a signal delivered before 'exec' terminates
+     * the child with the same exit code.
      *
      * See Issue #2759 for an extended discussion.
      */
 
-    /* "ping" is used here as a timing ~~hack~~ felicity, not
-     * to do anything actually sensible with a network.
-     *
-     * Unix: two packets with 10s interval — first reply proves we are past
-     * exec; second keeps the child alive until destroy.
-     * Windows: `-n` count with ~1s between echoes (no Unix-style `-i`).
-     */
-    val proc =
-      if (isWindows)
-        processForCommand("ping", "-n", "20", "127.0.0.1").start()
-      else
-        processForCommand("ping", "-c", "2", "-i", "10", "127.0.0.1").start()
-
-    // When process has produced a byte of output, it should be past 'exec'.
-    proc.getInputStream().read()
-
-    proc
+    if (isWindows) {
+      val proc = processForCommand("ping", "-n", "20", "127.0.0.1").start()
+      // `cmd` has started `ping` when there is a byte of output.
+      proc.getInputStream().read()
+      proc
+    } else processSleep(20).start()
   }
 
   @Test def destroy(): Unit = {

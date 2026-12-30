@@ -1811,7 +1811,10 @@ class BigDecimal() extends Number with Comparable[BigDecimal] {
         val intPart1 =
           intPart0 + roundingBehavior(intPart0.toInt & 1, frac, mc.roundingMode)
         // If after to add the increment the precision changed, we normalize the size
-        if (Math.log10(Math.abs(intPart1).toDouble) >= mc.precision)
+
+        if (mc.precision < 19 && LongTenPows(mc.precision) <= Math.abs(
+              intPart1
+            ))
           (newScale0 - 1, intPart1 / 10)
         else
           (newScale0, intPart1)

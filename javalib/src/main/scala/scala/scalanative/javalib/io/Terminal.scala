@@ -130,9 +130,7 @@ object Terminal {
     try
       Runtime
         .getRuntime()
-        .addShutdownHook(new Thread(new Runnable {
-          def run(): Unit = restoreEcho()
-        }))
+        .addShutdownHook(Thread.ofPlatform().unstarted(() => restoreEcho()))
     catch {
       case _: IllegalStateException => () // shutdown already in progress
     }

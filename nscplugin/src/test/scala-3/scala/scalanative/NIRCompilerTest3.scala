@@ -314,4 +314,53 @@ class NIRCompilerTest3 {
     assertTrue(err.getMessage().contains("Exported field cannot be inlined"))
   }
 
+  @Test def applyDynamicArgumentsCountMismatch(): Unit = {
+    val err = assertThrows(
+      classOf[CompilationFailedException],
+      () =>
+        NIRCompiler(
+          _.compile(
+            """|
+               |def test(v: scala.reflect.Selectable) =
+               |  v.applyDynamic("foo", classOf[Int], classOf[String])(1)
+               |""".stripMargin
+          )
+        )
+    )
+    assertTrue(
+      err.getMessage().contains("applyDynamic requires the same number of")
+    )
+  }
+
+  @Test def nativeOperationsOnNothing(): Unit = nativeCompilation(
+    """|
+       |import scala.scalanative.runtime.Intrinsics.*
+       |import scala.scalanative.unsafe
+       |import scala.scalanative.unsafe.{CDouble, CInt, CSize, extern}
+       |import scala.scalanative.unsigned.*
+       |
+       |@extern def use(x: CInt, y: CDouble): CInt = extern
+       |
+       |object Test {
+       |  def fail: Nothing = throw null
+       |
+       |  def externCall() = use(throw null, throw null)
+       |  def stackalloc1() = unsafe.stackalloc[Int]((throw null): CSize)
+       |  def stackalloc2() = unsafe.stackalloc[Int](fail: CSize)
+       |  def cast1() = castIntToRawPtr(throw null)
+       |  def cast2() = castIntToRawPtr(fail)
+       |  def cast3() = castRawPtrToLong(throw null)
+       |  def cast4() = castIntToFloat(throw null)
+       |  def sizeCast() = castIntToRawSize(throw null)
+       |  def load() = loadInt(throw null)
+       |  def store() = storeInt(throw null, throw null)
+       |  def elem() = elemRawPtr(throw null, castIntToRawSize(1))
+       |  def fromUnsigned() = ((throw null): UInt).toLong
+       |  def toUnsigned() = ((throw null): Int).toUInt
+       |  def divideUnsigned() = divUInt(throw null, throw null)
+       |  def boxUnsigned() = ((throw null): UInt).asInstanceOf[Any]
+       |}
+       |""".stripMargin
+  )
+
 }

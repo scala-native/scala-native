@@ -332,14 +332,10 @@ bool Heap_AddBlocks(Heap *heap, uint32_t count, bool contiguous, bool reuse) {
         if (!reuse)
             return true;
 #ifdef SCALANATIVE_GC_COMMIX
-        // The block allocator finds a joined run by its power of 2 only
-        if ((count & (count - 1)) == 0) {
-            uint32_t inRun;
-            BlockMeta *run = Heap_findRun(heap, count, true, &inRun);
-            if (run != NULL &&
-                Heap_reclaim(heap, run, run + count, inRun) == inRun)
-                return true;
-        }
+        uint32_t inRun;
+        BlockMeta *run = Heap_findRun(heap, count, true, &inRun);
+        if (run != NULL && Heap_reclaim(heap, run, run + count, inRun) == inRun)
+            return true;
 #endif
         Heap_reclaim(heap, start, end, released);
         // Also when only a part of a run above was returned. Each retry has

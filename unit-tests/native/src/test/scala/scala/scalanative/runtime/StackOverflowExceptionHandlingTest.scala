@@ -1,6 +1,7 @@
 package scala.scalanative.runtime
 
 import java.io.{File, PrintStream}
+import java.util.concurrent.TimeUnit
 
 import org.junit.Assert._
 import org.junit.Assume.assumeTrue
@@ -8,6 +9,8 @@ import org.junit.Test
 
 import scala.scalanative.annotation.nooptimize
 import scala.scalanative.meta.LinktimeInfo
+import scala.scalanative.posix.signal._
+import scala.scalanative.posix.signalOps._
 import scala.scalanative.unsafe._
 
 class StackOverflowExceptionHandlingTest {
@@ -40,6 +43,38 @@ class StackOverflowExceptionHandlingTest {
       )
     } finally {
       devNull.close()
+    }
+  }
+
+  @Test def closeDisablesAlternateSignalStack(): Unit = {
+    assumeTrue("requires multithreading", LinktimeInfo.isMultithreadingEnabled)
+    if (!LinktimeInfo.isWindows && !LinktimeInfo.isTvOS && !LinktimeInfo.isWatchOS) {
+      val results = scala.Array(-1, 0, -1, 0)
+      val thread = new Thread(new Runnable {
+        def run(): Unit = {
+          val before = stackalloc[stack_t]()
+          results(0) = sigaltstack(null, before)
+          results(1) = before.ss_flags
+          StackOverflowGuards.close()
+          val after = stackalloc[stack_t]()
+          results(2) = sigaltstack(null, after)
+          results(3) = after.ss_flags
+        }
+      })
+      thread.start()
+      thread.join(TimeUnit.SECONDS.toMillis(30))
+      assertFalse("worker thread did not finish", thread.isAlive())
+      assertEquals("sigaltstack query before close", 0, results(0))
+      assertEquals(
+        "worker thread should have an active alternate signal stack",
+        0,
+        results(1) & SS_DISABLE
+      )
+      assertEquals("sigaltstack query after close", 0, results(2))
+      assertTrue(
+        "StackOverflowGuards.close() should disable the alternate signal stack",
+        (results(3) & SS_DISABLE) != 0
+      )
     }
   }
 }

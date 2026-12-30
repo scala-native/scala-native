@@ -1,7 +1,6 @@
 package org.scalanative.testsuite.javalib.lang
 
 import java.io.{BufferedReader, InputStreamReader}
-import java.nio.file.{Files, Paths}
 import java.util.concurrent.TimeUnit
 
 import org.junit.Assert._
@@ -193,13 +192,6 @@ class ProcessHandleTestOnJDK9 {
       assertTrue(ProcessHandle.current().descendants().anyMatch(_ == handle))
       assertFalse(ProcessHandle.current().children().anyMatch(_ == handle))
 
-      // `sleep` may be a link to a multicall binary, e.g. on Termux
-      val sleepPaths = (sys.env.getOrElse("PATH", "").split(':') :+ unixBinDir)
-        .map(dir => Paths.get(dir, "sleep"))
-        .filter(p => Files.exists(p))
-        .map(_.toRealPath().toString)
-        .toSet
-      def isSleep(cmd: String) = cmd.contains("sleep") || sleepPaths(cmd)
       // sh and sleep may be the same multicall binary: check arguments too
       val needsArgs = executingInScalaNative && !isAppleEmbedded
       def execed(info: ProcessHandle.Info) =

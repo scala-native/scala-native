@@ -23,8 +23,10 @@ private[runtime] final class _Class[A] {
   // var lockWord: Object | Long = _ // implicitly, optional
   // Layout defined by codegen.CommonMemoryLayouts.{Rtti, ClassRtti}
   var flags: Int = _ // see _Class.Flags
-  var interfacesCount: Int = _
-  var interfaces: RawPtr = _ // Ptr[_Class[_]], all implemented traits
+  var interfacesCount: Int = _ // direct ones only
+  // Ptr[_Class[_]], direct interfaces. In traits followed by the inherited ones
+  // and a null.
+  var interfaces: RawPtr = _
   var name: String = _
 
   // Warning! Fields below are populated if !isInterface()
@@ -412,16 +414,15 @@ private[runtime] object _Class {
     false
   }
 
-  // `interfaces` lists every trait implemented by `left`
+  // `interfaces` of a trait lists every trait it extends, up to a null
   private def checkHasTrait(left: _Class[_], right: _Class[_]): Boolean = {
-    val interfaces = left.interfaces
-    var idx = 0
-    while (idx < left.interfacesCount) {
-      val interfacePtr = Intrinsics.elemRawPtr(interfaces, PtrSize * idx)
-      if (Intrinsics.loadObject(interfacePtr) eq right) return true
-      idx += 1
+    var next = left.interfaces
+    var interface = Intrinsics.loadObject(next)
+    while ((interface ne right) && (interface ne null)) {
+      next = Intrinsics.elemRawPtr(next, PtrSize)
+      interface = Intrinsics.loadObject(next)
     }
-    false
+    interface ne null
   }
 
   def forName(name: String): Class[_] = LinkedClasses.forName(name)

@@ -232,7 +232,10 @@ class ZipFileSystemCopyMoveTest {
       assertEquals("old", readString(host))
       // Nor can the root be moved
       val other = create(archive.resolveSibling("empty.zip"))
-      try ioException(Files.move(other.getPath("/"), host, REPLACE_EXISTING))
+      try
+        Seq("/", "").foreach { root =>
+          ioException(Files.move(other.getPath(root), host, REPLACE_EXISTING))
+        }
       finally other.close()
       assertEquals("old", readString(host))
 

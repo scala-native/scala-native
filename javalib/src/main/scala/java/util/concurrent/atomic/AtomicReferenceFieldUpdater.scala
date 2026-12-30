@@ -8,8 +8,7 @@ package java.util.concurrent.atomic
 import java.util.function.{BinaryOperator, UnaryOperator}
 
 import scala.scalanative.annotation.alwaysinline
-import scala.scalanative.libc.stdatomic.AtomicRef
-import scala.scalanative.libc.stdatomic.memory_order.memory_order_release
+import scala.scalanative.concurrent.atomic._
 import scala.scalanative.unsafe.Ptr
 
 object AtomicReferenceFieldUpdater {
@@ -28,18 +27,19 @@ object AtomicReferenceFieldUpdater {
       V <: AnyRef
   ](binding: AnyRef => Ptr[V])
       extends AtomicReferenceFieldUpdater[T, V] {
-    @alwaysinline private def atomic(obj: T) = {
+    // Ptr[V] would need a class tag of V
+    @alwaysinline private def pointer(obj: T): Ptr[AnyRef] = {
       if (obj == null) throw new ClassCastException()
-      new AtomicRef[V](binding(obj))
+      binding(obj).asInstanceOf[Ptr[AnyRef]]
     }
     def compareAndSet(obj: T, expect: V, update: V) =
-      atomic(obj).compareExchangeStrong(expect, update)
+      (!pointer(obj)).atomic.compareAndSet(expect, update)
     def weakCompareAndSet(obj: T, expect: V, update: V) =
-      atomic(obj).compareExchangeWeak(expect, update)
-    def set(obj: T, value: V): Unit = atomic(obj).store(value)
+      (!pointer(obj)).atomic.weakCompareAndSet(expect, update)
+    def set(obj: T, value: V): Unit = (!pointer(obj)).atomic.store(value)
     def lazySet(obj: T, value: V): Unit =
-      atomic(obj).store(value, memory_order_release)
-    def get(obj: T): V = atomic(obj).load()
+      (!pointer(obj)).atomic.store(value, MemoryOrder.Release)
+    def get(obj: T): V = (!pointer(obj)).atomic.load().asInstanceOf[V]
   }
 }
 

@@ -312,7 +312,7 @@ __noinline static void resume_stack_entered(void) {
 }
 
 // =============================
-// Continuation exception escape state (shared by eh.c / eh.cpp)
+// Continuation exception escape state (shared by the exception backends)
 
 static SN_ThreadLocal struct ContinuationExceptionHandler
     continuation_exception_handler = {NULL, NULL};
@@ -369,7 +369,7 @@ int scalanative_continuation_exception_escape(Exception exception) {
 // Assigned allocation function. Should not be modified after `init`.
 static ContinuationAllocFn *continuation_alloc_fn;
 
-#if defined(SCALANATIVE_USING_CPP_EXCEPTIONS)
+#if defined(SCALANATIVE_USING_CPP_EXCEPTIONS) || defined(_WIN32)
 extern void scalanative_terminate_handler_install(void);
 #endif
 
@@ -1213,9 +1213,9 @@ void *scalanative_continuation_multishot_resume(Continuation *continuation,
      * buffer that way.
      *
      * Exception escape: when the resumed body throws and unwinding returns
-     * _URC_END_OF_STACK, eh.c/eh.cpp longjmps here. Handlers can nest across
-     * nested resume calls, so we must restore the previous handler (instead of
-     * blindly clearing TLS) on both normal and exceptional paths.
+     * _URC_END_OF_STACK, the exception backend longjmps here. Handlers can nest
+     * across nested resume calls, so we must restore the previous handler
+     * (instead of blindly clearing TLS) on both normal and exceptional paths.
      */
     volatile Exception caught = NULL;
     volatile ResumeStack rs = {.mapping = NULL};
@@ -1235,7 +1235,7 @@ void *scalanative_continuation_multishot_resume(Continuation *continuation,
             previous_exception_handler);
         return scalanative_continuation_exception_to_failure(caught);
     }
-#if defined(SCALANATIVE_USING_CPP_EXCEPTIONS)
+#if defined(SCALANATIVE_USING_CPP_EXCEPTIONS) || defined(_WIN32)
     scalanative_terminate_handler_install();
 #endif
     ContinuationExceptionHandler exception_handler = {

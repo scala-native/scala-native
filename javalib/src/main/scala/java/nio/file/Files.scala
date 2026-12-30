@@ -303,7 +303,7 @@ object Files {
      * target changes: one of a read-only file store, a directory with
      * entries.
      */
-    if (source.getFileName() == null)
+    if (source.toAbsolutePath().normalize().getFileName() == null)
       throw new FileSystemException(
         source.toString,
         null,
@@ -1286,7 +1286,10 @@ object Files {
     if (isForeign(path)) providerOf(path).isSameFile(path, path2)
     else if (path == path2) true
     else if (isForeign(path2)) false
-    else sameFileKey(path, path2, Array.empty)
+    else
+      // As in JDK 27, a missing file differs from every other path
+      try sameFileKey(path, path2, Array.empty)
+      catch { case _: NoSuchFileException | _: NotDirectoryException => false }
 
   def isSymbolicLink(path: Path): Boolean = {
     val noFollow = Array(LinkOption.NOFOLLOW_LINKS)

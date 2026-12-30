@@ -66,9 +66,15 @@ private[codegen] class RuntimeTypeInformation(info: ScopeInfo)(implicit
     val typeStr = nir.Val.String(typeName)
     val traits = meta.interfaces(info)
     val interfacesCount = nir.Val.Int(traits.size)
-    val interfaces = nir.Val.Const(
-      nir.Val.ArrayValue(nir.Type.Ptr, traits.map(meta.rtti(_).const))
-    )
+    // See _Class.interfaces
+    val interfaceRefs = info match {
+      case _: Class   => traits.map(meta.rtti(_).const)
+      case trt: Trait =>
+        (traits ++ meta.inheritedInterfaces(trt, traits))
+          .map(meta.rtti(_).const) :+ nir.Val.Null
+    }
+    val interfaces =
+      nir.Val.Const(nir.Val.ArrayValue(nir.Type.Ptr, interfaceRefs))
 
     val base = nir.Val.StructValue(
       classHeaderWord :: meta.lockWordVals :::

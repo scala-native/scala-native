@@ -24,17 +24,24 @@ jobs:
           # Only main saves, PR copies would evict main's caches
           cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,scope=termux-arm64,mode=max' || '' }}
 
+      # Without sbt's action cache: it would restore NIR emitted by an older nscplugin
       - uses: actions/cache@v6
         if: github.ref == 'refs/heads/main'
         with:
-          path: ~/.cache/scala-native-termux
+          path: |
+            ~/.cache/scala-native-termux/cache/coursier
+            ~/.cache/scala-native-termux/sbt
+            ~/.cache/scala-native-termux/ivy2
           key: termux-arm64-sbt-${{ hashFiles('ci-docker/termux/*', 'project/build.properties') }}-${{ hashFiles('project/*.scala', 'project/*.sbt') }}
           restore-keys: |
             termux-arm64-sbt-${{ hashFiles('ci-docker/termux/*', 'project/build.properties') }}-
       - uses: actions/cache/restore@v6
         if: github.ref != 'refs/heads/main'
         with:
-          path: ~/.cache/scala-native-termux
+          path: |
+            ~/.cache/scala-native-termux/cache/coursier
+            ~/.cache/scala-native-termux/sbt
+            ~/.cache/scala-native-termux/ivy2
           key: termux-arm64-sbt-${{ hashFiles('ci-docker/termux/*', 'project/build.properties') }}-${{ hashFiles('project/*.scala', 'project/*.sbt') }}
           restore-keys: |
             termux-arm64-sbt-${{ hashFiles('ci-docker/termux/*', 'project/build.properties') }}-

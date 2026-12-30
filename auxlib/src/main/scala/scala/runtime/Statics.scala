@@ -1,7 +1,6 @@
 package scala.runtime
 
-import scala.scalanative.libc.stdatomic._
-import scala.scalanative.libc.stdatomic.memory_order._
+import scala.scalanative.concurrent.atomic._
 import scala.scalanative.meta.LinktimeInfo.isMultithreadingEnabled
 
 /** Not for public consumption. Usage by the runtime only.
@@ -92,7 +91,7 @@ object Statics {
   private object PFMarker
 
   @inline def releaseFence(): Unit =
-    if (isMultithreadingEnabled) atomic_thread_fence(memory_order_release)
+    if (isMultithreadingEnabled) Fence.thread(MemoryOrder.Release)
 
   /** Just throws an exception.
    *

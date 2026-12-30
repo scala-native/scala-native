@@ -72,7 +72,9 @@ private[interflow] trait NoOpt { self: Interflow =>
       noOptVal(rv)
     case nir.Op.Conv(conv, _, v) =>
       noOptVal(v)
-    case nir.Op.Fence(_) => ()
+    case nir.Op.Fence(_)   => ()
+    case op: nir.Op.Atomic =>
+      op.vals.foreach(noOptVal)
 
     case nir.Op.Classalloc(n, zone) =>
       noOptGlobal(n)
