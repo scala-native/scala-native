@@ -80,6 +80,7 @@ private[channels] final class SocketAdapter(ch: SocketChannelImpl)
     }
     ensureOpen()
     if (!ch.isBlocking()) throw new IllegalBlockingModeException()
+    if (ch.isConnected()) throw new SocketException("Already connected")
     if (isa.isUnresolved) {
       ch.close()
       throw new UnknownHostException(isa.getHostName)
@@ -100,12 +101,12 @@ private[channels] final class SocketAdapter(ch: SocketChannelImpl)
 
   override def getInetAddress(): InetAddress = {
     val r = ch.remote
-    if (r == null || !ch.isConnected()) null else r.getAddress
+    if (r == null || !ch.wasConnected) null else r.getAddress
   }
 
   override def getPort(): Int = {
     val r = ch.remote
-    if (r == null || !ch.isConnected()) 0 else r.getPort
+    if (r == null || !ch.wasConnected) 0 else r.getPort
   }
 
   override def getLocalPort(): Int = {
@@ -119,7 +120,7 @@ private[channels] final class SocketAdapter(ch: SocketChannelImpl)
   }
 
   override def getRemoteSocketAddress(): SocketAddress =
-    if (ch.isConnected()) ch.remote else null
+    if (ch.wasConnected) ch.remote else null
 
   override def getLocalSocketAddress(): SocketAddress = {
     val l = ch.local

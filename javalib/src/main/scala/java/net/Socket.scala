@@ -111,17 +111,30 @@ class Socket protected[net] (private[net] val impl: SocketImpl)
   }
 
   /** Called by ServerSocket once `impl` holds an accepted connection. */
-  private[net] def postAccept(): Unit = locked {
-    created = true
-    bound = true
-    connected = true
-    remoteAddr = impl.implAddress()
-    remotePort = impl.implPort()
-    localPort = impl.implLocalPort()
+  private[net] def postAccept(): Unit = {
+    val closedFirst = locked {
+      if (!closed) {
+        created = true
+        remoteAddr = impl.implAddress()
+        remotePort = impl.implPort()
+        localPort = impl.implLocalPort()
+        bound = true
+        connected = true
+      }
+      closed
+    }
+    // A close that ran before `created` was set did not close the impl.
+    if (closedFirst) {
+      impl.implClose()
+      throw new SocketException("Socket is closed")
+    }
   }
 
+  /* A target may already have a descriptor (an option was set); the accept
+   * replaces it.
+   */
   private[net] def isUnconnectedForAccept: Boolean =
-    !created && !closed && impl != null
+    !bound && !connected && !closed && impl != null
 
   // ---------------------------------------------------------------------------
   // Connect and bind
@@ -151,11 +164,11 @@ class Socket protected[net] (private[net] val impl: SocketImpl)
         throw e
     }
     locked {
-      connected = true
-      bound = true
       remoteAddr = i.implAddress()
       remotePort = i.implPort()
       localPort = i.implLocalPort()
+      bound = true
+      connected = true
     }
   }
 
@@ -170,8 +183,8 @@ class Socket protected[net] (private[net] val impl: SocketImpl)
     if (isa.isUnresolved) throw new SocketException("Unresolved address")
     i.implBind(isa.getAddress, isa.getPort)
     locked {
-      bound = true
       localPort = i.implLocalPort()
+      bound = true
     }
   }
 

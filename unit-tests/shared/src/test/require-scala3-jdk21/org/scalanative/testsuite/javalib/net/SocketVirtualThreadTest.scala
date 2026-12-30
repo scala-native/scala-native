@@ -157,16 +157,26 @@ class SocketVirtualThreadTest {
 
   @Test def connectTimeoutOnVirtualThread(): Unit = {
     val s = new Socket()
-    val r = new Outcome(true)(
-      // A documentation-only address: the connect never completes.
-      s.connect(new InetSocketAddress("203.0.113.1", 12341), 100)
-    )
-    r.finish()
-    assertNotNull(r.failure)
-    assumeTrue(
-      s"network refused instead of timing out: ${r.failure}",
-      r.failure.isInstanceOf[SocketTimeoutException]
-    )
-    assertTrue(s.isClosed())
+    try {
+      val r = new Outcome(true)(
+        // A documentation-only address: the connect never completes.
+        s.connect(new InetSocketAddress("203.0.113.1", 12341), 100)
+      )
+      r.finish()
+      assertNotNull(r.failure)
+      r.failure match {
+        case _: ConnectException | _: NoRouteToHostException =>
+          assumeTrue(
+            s"network refused instead of timing out: ${r.failure}",
+            false
+          )
+        case _ => ()
+      }
+      assertTrue(
+        s"expected a timeout: ${r.failure}",
+        r.failure.isInstanceOf[SocketTimeoutException]
+      )
+      assertTrue(s.isClosed())
+    } finally s.close()
   }
 }

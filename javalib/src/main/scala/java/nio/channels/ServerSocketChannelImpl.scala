@@ -72,10 +72,17 @@ private[channels] final class ServerSocketChannelImpl private (
     ensureOpen()
     if (localAddr == null) throw new NotYetBoundException()
     if (!isBlocking()) throw new IllegalBlockingModeException()
-    val a = blockingOp(acceptLock) {
-      Net.accept(nfd, blocking = true, Net.deadline(timeoutMillis))
-    }
-    SocketChannelImpl.accepted(selectorProvider, a.fd, ipv6, a.remote)
+    // Owned here until a channel holds it, also when blockingOp throws.
+    var a: Net.Accepted = null
+    try {
+      blockingOp(acceptLock) {
+        a = Net.accept(nfd, blocking = true, Net.deadline(timeoutMillis))
+      }
+      val ch =
+        SocketChannelImpl.accepted(selectorProvider, a.fd, ipv6, a.remote)
+      a = null
+      ch
+    } finally if (a != null) Net.closeFd(a.fd)
   }
 
   def accept(): SocketChannel = {

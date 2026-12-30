@@ -82,6 +82,10 @@ class SocketAdapterTest {
         } finally accepted.close()
       } finally client.close()
       assertFalse(clientCh.isOpen())
+      // The peer address stays readable after close.
+      assertEquals(server.getLocalPort(), client.getPort())
+      assertEquals(loopback, client.getInetAddress())
+      assertNotNull(client.getRemoteSocketAddress())
     } finally serverCh.close()
   }
 

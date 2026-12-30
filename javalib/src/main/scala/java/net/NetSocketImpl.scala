@@ -208,6 +208,12 @@ private[net] final class NetSocketImpl(server: Boolean)
   }
 
   private def installAccepted(a: Net.Accepted, v6: Boolean): Unit = {
+    if (closed) {
+      Net.closeFd(a.fd)
+      throw new SocketException("Socket is closed")
+    }
+    val old = nfd
+    if (old != null) old.close()
     install(a.fd, v6)
     useBlockingModeIfPlatform(nfd)
     address = a.remote.getAddress
@@ -251,8 +257,11 @@ private[net] final class NetSocketImpl(server: Boolean)
         val n = ensureOpen()
         locked(writeLock) {
           if (outputShut) throw new SocketException("Socket output is shutdown")
+          // A short count is an error after some bytes; it recurs here.
           val ptr = b.asInstanceOf[ByteArray].at(off)
-          Net.write(n, ptr, len, blocking = true)
+          var done = 0
+          while (done < len)
+            done += Net.write(n, ptr + done, len - done, blocking = true)
         }
       }
   }

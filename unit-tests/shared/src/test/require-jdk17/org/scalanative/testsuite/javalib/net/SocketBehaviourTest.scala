@@ -65,6 +65,26 @@ object SocketBehaviourTest {
 class SocketBehaviourTest {
   import SocketBehaviourTest._
 
+  @Test def implAcceptIntoConfiguredSocket(): Unit = {
+    // An option set before the accept creates the target's descriptor.
+    class Acceptor extends ServerSocket(0, 50, loopback) {
+      def acceptTarget(s: Socket): Unit = implAccept(s)
+    }
+    val server = new Acceptor
+    try {
+      val client = new Socket(loopback, server.getLocalPort())
+      val target = new Socket()
+      try {
+        target.setSoTimeout(5000)
+        server.acceptTarget(target)
+        assertTrue(target.isConnected())
+        assertEquals(client.getLocalPort(), target.getPort())
+        client.getOutputStream().write(7)
+        assertEquals(7, target.getInputStream().read())
+      } finally { client.close(); target.close() }
+    } finally server.close()
+  }
+
   // J1: timeouts
 
   @Test def readTimeoutLeavesSocketUsable(): Unit = withPair { (c, s) =>

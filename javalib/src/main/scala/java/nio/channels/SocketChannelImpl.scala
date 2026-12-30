@@ -79,6 +79,9 @@ private[channels] final class SocketChannelImpl private (
 
   def isConnectionPending(): Boolean = state == State.Pending
 
+  /** Connected at some point, also after close (for the Socket adapter). */
+  private[channels] def wasConnected: Boolean = state == State.Connected
+
   def getRemoteAddress(): SocketAddress = {
     ensureOpen()
     remoteAddr
@@ -275,7 +278,11 @@ private[channels] final class SocketChannelImpl private (
     ensureBlocking()
     blockingOp(writeLock) {
       if (nfd.isOutputShut) throw new SocketException("Socket output is shutdown")
-      Net.write(nfd, b.asInstanceOf[ByteArray].at(off), len, blocking = true)
+      // A short count is an error after some bytes; it recurs here.
+      val ptr = b.asInstanceOf[ByteArray].at(off)
+      var done = 0
+      while (done < len)
+        done += Net.write(nfd, ptr + done, len - done, blocking = true)
     }
   }
 
