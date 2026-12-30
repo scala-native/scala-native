@@ -30,7 +30,7 @@ private[scalanative] class Metadata(
    *  methods whose stack memory escapes are not instrumented.
    */
   final lazy val sanitizesRelocatedFrames: Boolean =
-    sanitizesAddress && usesMultiShotContinuations
+    sanitizesAddress && analysis.usesMultiShotContinuations
 
   /** See `build.TargetFunctionAttributes` */
   final val targetFunctionAttributes: Seq[(String, String)] =
