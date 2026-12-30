@@ -1,0 +1,122 @@
+// format: off
+package scala.scalanative
+package concurrent
+
+import scala.language.implicitConversions
+
+import scala.scalanative.annotation.alwaysinline
+import scala.scalanative.runtime.{Intrinsics, RawPtr, RawSize}
+import scala.scalanative.runtime.{fromRawPtr, fromRawSize, intrinsic, toRawPtr, toRawSize}
+import scala.scalanative.unsafe.{Ptr, Size}
+import scala.scalanative.unsigned._
+
+%{
+  # name, type of the variable, type of the intrinsics, conversions, arithmetic, bitwise
+  same = lambda v: v
+  types = [
+    ('Boolean', 'Boolean', 'Boolean', same, same, False, True),
+    ('Byte', 'Byte', 'Byte', same, same, True, True),
+    ('Short', 'Short', 'Short', same, same, True, True),
+    ('Char', 'Char', 'Char', same, same, False, False),
+    ('Int', 'Int', 'Int', same, same, True, True),
+    ('Long', 'Long', 'Long', same, same, True, True),
+    ('Size', 'Size', 'RawSize', lambda v: 'toRawSize(' + v + ')', lambda v: 'fromRawSize(' + v + ')', True, True),
+    ('UByte', 'UByte', 'Byte', lambda v: v + '.toByte', lambda v: 'Intrinsics.unsignedOf(' + v + ')', True, True),
+    ('UShort', 'UShort', 'Short', lambda v: v + '.toShort', lambda v: 'Intrinsics.unsignedOf(' + v + ')', True, True),
+    ('UInt', 'UInt', 'Int', lambda v: v + '.toInt', lambda v: 'Intrinsics.unsignedOf(' + v + ')', True, True),
+    ('ULong', 'ULong', 'Long', lambda v: v + '.toLong', lambda v: 'Intrinsics.unsignedOf(' + v + ')', True, True),
+    ('USize', 'USize', 'RawSize', lambda v: 'toRawSize(' + v + ')', lambda v: 'Intrinsics.unsignedOf(' + v + ')', True, True),
+    ('Ptr', 'Ptr[T]', 'RawPtr', lambda v: 'toRawPtr(' + v + ')', lambda v: 'fromRawPtr[T](' + v + ')', False, False),
+    ('Ref', 'T', 'Object', same, lambda v: v + '.asInstanceOf[T]', False, False),
+  ]
+  tparams = {'Ptr': ('[T]', '[T]'), 'Ref': ('[T <: AnyRef]', '[T]')}
+}%
+/** Atomic operations on variables.
+ *
+ *  Each compiles to a single atomic instruction. The variable is a `var` of a
+ *  class or an object, an element of an array or the value of a pointer:
+ *  {{{
+ *  import scala.scalanative.concurrent.atomic._
+ *
+ *  counter.value.atomic.fetchAdd(1)
+ *  array(index).atomic.store(42, MemoryOrder.Release)
+ *  (!ptr).atomic.compareAndSet(0, 1)
+ *  }}}
+ *  `variable.atomic` can be stored in a local `val`, passed to a method and
+ *  returned, but not captured by a closure, stored in a field or boxed.
+ *  Operations are sequentially consistent unless given a [[MemoryOrder]].
+ */
+object atomic {
+
+  /** The order of an atomic operation, an LLVM atomic ordering. */
+  type MemoryOrder = Int
+  object MemoryOrder {
+    // Known to the toolchain, as nir.MemoryOrder.Value
+    final val Relaxed = 0
+    final val Acquire = 2
+    final val Release = 3
+    final val AcqRel = 4
+    final val SeqCst = 5
+  }
+
+  object Fence {
+    /** Orders memory accesses of this thread, as seen by other threads. */
+    @alwaysinline def thread(): Unit = thread(MemoryOrder.SeqCst)
+    @alwaysinline def thread(order: MemoryOrder): Unit =
+      Intrinsics.atomicThreadFence(order)
+
+    /** Orders memory accesses as seen by a signal handler of this thread, a
+     *  fence for the compiler only.
+     */
+    @alwaysinline def signal(): Unit = signal(MemoryOrder.SeqCst)
+    @alwaysinline def signal(order: MemoryOrder): Unit =
+      Intrinsics.atomicSignalFence(order)
+  }
+
+  // Resolved by the compiler plugin, which replaces the variable by its address
+
+% for (N, T, R, raw, of, arithmetic, bitwise) in types:
+%   (params, args) = tparams.get(N, ('', ''))
+  implicit final class Atomic${N}Syntax${params}(private val variable: ${T}) extends AnyVal {
+    def atomic: Atomic${N}${args} = intrinsic
+  }
+% end
+}
+
+% for (N, T, R, raw, of, arithmetic, bitwise) in types:
+%   (params, args) = tparams.get(N, ('', ''))
+/** Operations of `variable.atomic`, see [[atomic]]. */
+final class Atomic${N}${params} private[scalanative] (private val address: RawPtr) extends AnyVal {
+  import atomic.MemoryOrder
+
+  @alwaysinline def load(): ${T} = load(MemoryOrder.SeqCst)
+  @alwaysinline def load(order: MemoryOrder): ${T} = ${of('Intrinsics.atomicLoad' + R + '(address, order)')}
+
+  @alwaysinline def store(value: ${T}): Unit = store(value, MemoryOrder.SeqCst)
+  @alwaysinline def store(value: ${T}, order: MemoryOrder): Unit = Intrinsics.atomicStore(address, ${raw('value')}, order)
+
+  /** Stores `value`, returns the previous one. */
+  @alwaysinline def exchange(value: ${T}): ${T} = exchange(value, MemoryOrder.SeqCst)
+  @alwaysinline def exchange(value: ${T}, order: MemoryOrder): ${T} = ${of('Intrinsics.atomicExchange(address, ' + raw('value') + ', order)')}
+
+%   for (op, intrinsic, res, conv, doc) in [
+%     ('compareAndSet', 'atomicCompareAndSet', 'Boolean', same, 'Stores `value` if the current one is `expected`, returns whether it did.'),
+%     ('weakCompareAndSet', 'atomicWeakCompareAndSet', 'Boolean', same, 'As [[compareAndSet]], but may fail spuriously. Cheaper in a loop on some CPUs.'),
+%     ('compareAndExchange', 'atomicCompareAndExchange', T, of, 'Stores `value` if the current one is `expected`, returns the one it found.')]:
+  /** ${doc} */
+  @alwaysinline def ${op}(expected: ${T}, value: ${T}): ${res} = ${op}(expected, value, MemoryOrder.SeqCst, MemoryOrder.SeqCst)
+  @alwaysinline def ${op}(expected: ${T}, value: ${T}, order: MemoryOrder): ${res} = ${op}(expected, value, order, order)
+  /** `failure` is the order of the load when nothing is stored. */
+  @alwaysinline def ${op}(expected: ${T}, value: ${T}, success: MemoryOrder, failure: MemoryOrder): ${res} =
+    ${conv('Intrinsics.' + intrinsic + '(address, ' + raw('expected') + ', ' + raw('value') + ', success, failure)')}
+
+%   end
+%   for op in (['Add', 'Sub'] if arithmetic else []) + (['And', 'Or', 'Xor'] if bitwise else []):
+  /** Returns the previous value. */
+  @alwaysinline def fetch${op}(value: ${T}): ${T} = fetch${op}(value, MemoryOrder.SeqCst)
+  @alwaysinline def fetch${op}(value: ${T}, order: MemoryOrder): ${T} = ${of('Intrinsics.atomicFetch' + op + '(address, ' + raw('value') + ', order)')}
+
+%   end
+}
+
+% end

@@ -147,6 +147,9 @@ trait Traverse {
       onVal(arr)
     case Op.Fence(_) =>
       ()
+    case op: Op.Atomic =>
+      onType(op.ty)
+      op.vals.foreach(onVal)
   }
 
   def onVal(value: Val): Unit = value match {

@@ -24,7 +24,7 @@ abstract class Reference[T] private[ref] (
   // Cleared or enqueued by the program, never enqueued by the GC
   @volatile private var inactive = false
   // Next reference tracked by ReferenceRegistry
-  @volatile private[ref] var nextReference: Reference[_] = _
+  @volatile private[ref] var nextReference: Reference[AnyRef] = _
 
   if (_gc_modified_referent != null) {
     if (LinktimeInfo.gc.isBoehm) {

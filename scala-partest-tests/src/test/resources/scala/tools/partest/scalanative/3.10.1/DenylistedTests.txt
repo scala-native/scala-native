@@ -263,35 +263,10 @@ run/specialized-trait-package-contains-object-multi-file
 run/specialized-trait-package-contains-object.scala
 run/t8199.scala
 
-# Endless recursion of bridges, StackOverflowError
-run/i2337.scala
-run/i2337b.scala
-
-# Linking fails with unknown scala.Function0.apply
-run/i10068d.scala
-
 # Compiler plugin crash, structural call with an Array argument
 pos/i25947.scala
 run/i11043.scala
 run/i25947.scala
-
-# Compiler plugin rejects @static methods with a forwarder of the same name
-run/i19394.scala
-
-# ClassCastException, SeqMap.map of a named tuple
-run/namedtuples-buildcolumn.scala
-
-# Synchronizing on null is a segmentation fault instead of NullPointerException
-run/t8601d.scala
-
-# Exceptions of reflective calls are not wrapped in InvocationTargetException
-run/enum-values.scala
-
-# scala.util.Properties.versionNumberString is not a Scala 3 version
-run/properties-version-string.scala
-
-# Class.getInterfaces contains inherited interfaces
-run/redundantParents.scala
 
 # Stack trace of an exception starts with its constructor
 run-macros/splice-position
@@ -300,11 +275,6 @@ run-macros/splice-position
 neg/27078
 pos/i17135.scala
 
-# Missing outer accessor, crash of the compiler plugin
-pos/i24936
-
-# Class defined twice, reported by -Ycheck only with the compiler plugin
+# Compiler bug, -Ycheck reports a class defined twice if any plugin adds a phase
+# after moveStatic, even an empty one. Both classes are generated correctly
 pos/i20296.scala
-
-# Unsupported coercion from Unit to Bool, crash of the compiler plugin
-pos/i22527.scala

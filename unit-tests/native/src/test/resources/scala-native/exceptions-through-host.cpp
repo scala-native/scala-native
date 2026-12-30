@@ -1,6 +1,7 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <cstdlib>
 #include <exception>
 
 typedef void (*Callback)(int);
@@ -9,6 +10,23 @@ struct Counter {
     int *count;
     ~Counter() { ++*count; }
 };
+
+template <typename F> static DWORD WINAPI threadMain(void *body) {
+    (*static_cast<F *>(body))();
+    delete static_cast<F *>(body);
+    return 0;
+}
+
+template <typename F>
+static bool runOnThread(F body, DWORD timeout = INFINITE) {
+    HANDLE thread =
+        CreateThread(nullptr, 0, threadMain<F>, new F(body), 0, nullptr);
+    if (thread == nullptr)
+        abort();
+    bool finished = WaitForSingleObject(thread, timeout) == WAIT_OBJECT_0;
+    CloseHandle(thread);
+    return finished;
+}
 
 extern "C" {
 void scalanative_test_eh_destructor(Callback fn, int arg, int *count) {
@@ -87,6 +105,37 @@ int scalanative_test_eh_catch_int(Callback fn, int arg) {
         return value;
     }
     return -1;
+}
+
+void scalanative_test_eh_rethrow_current(void) { throw; }
+
+// The stack of a host thread is not scanned outside of Scala code
+void scalanative_test_eh_handled_in_catch(Callback fn, Callback inCatch,
+                                          Callback between, int arg) {
+    runOnThread([=] {
+        try {
+            fn(arg);
+        } catch (...) {
+            inCatch(arg);
+            runOnThread([=] { between(arg); });
+            inCatch(arg);
+        }
+    });
+}
+
+struct WaitingCleanup {
+    Callback fn;
+    int arg;
+    int *finished;
+    ~WaitingCleanup() {
+        *finished = runOnThread([run = fn, i = arg] { run(i); }, 10000);
+    }
+};
+
+void scalanative_test_eh_cleanup_waits(Callback fn, Callback inCleanup, int arg,
+                                       int *finished) {
+    WaitingCleanup cleanup{inCleanup, arg, finished};
+    fn(arg);
 }
 
 int scalanative_test_eh_uncaught(void) { return std::uncaught_exceptions(); }

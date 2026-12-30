@@ -181,7 +181,7 @@ class IntrinsicsTest {
 
     val SizeOfPtr = if (is32BitPlatform) 4 else 8
     val ClassHeaderSize = MemoryLayout.Object.FieldsOffset
-    val AlignOfLong = TestPlatform.alignmentOf64BitPrimitives
+    val AlignOfLong = 8 // also where the ABI aligns it to 4 bytes
 
     assertEquals(4, sizeOf[Int]: Int)
     assertEquals(8, sizeOf[Long]: Int)

@@ -74,6 +74,33 @@ private[codegen] abstract class OsCompat(
     id
   }
 
+  /** Starts a landing pad for any exception, binds what the personality passed
+   *  to `result`.
+   */
+  protected def startLandingPad(
+      excname: nir.Local,
+      cleanup: Boolean,
+      result: ir.LocalId
+  ): Unit = {
+    val rec = codegen.freshLocal(landingPadType)
+    functionBuilder.startBlock(codegen.landingPadOf(excname))
+    val clauses =
+      if (cleanup) ir.Values.empty
+      else ir.Values(ir.Value.const(moduleBuilder.constants.nullOf(types.ptr)))
+    functionBuilder.landingPad(
+      landingPadType,
+      cleanup,
+      clauses,
+      new Array[Boolean](clauses.length),
+      rec
+    )
+    functionBuilder.extractValue(ir.Value.local(rec), Array(0), result)
+    // The predecessor named by the phis of the handler
+    val excsucc = codegen.landingPadSuccOf(excname)
+    functionBuilder.br(excsucc)
+    functionBuilder.startBlock(excsucc)
+  }
+
   /** The landing pad catching the C++ exceptions wrapping Scala ones. */
   protected def genCxxLandingPad(
       unwind: nir.Next.Unwind,

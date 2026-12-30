@@ -4,13 +4,15 @@ import java.lang.ref.WeakReference
 
 import scala.util.control.NoStackTrace
 
-import org.junit.Assert.{assertEquals, assertFalse, fail}
+import org.junit.Assert.{assertEquals, assertFalse, assertNull, fail}
 import org.junit.Assume.assumeTrue
 import org.junit.{Before, Test}
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 
-import scala.scalanative.meta.LinktimeInfo.{isWeakReferenceSupported, isWindows}
+import scala.scalanative.meta.LinktimeInfo.{
+  isMultithreadingEnabled, isWeakReferenceSupported, isWindows
+}
 import scala.scalanative.unsafe._
 
 /** Exceptions crossing C++ and SEH frames between Scala frames on Windows.
@@ -39,6 +41,7 @@ class ExceptionsThroughHostFramesTest {
   @Test def rethrownByHost(): Unit = if (isWindows) {
     assertEquals(3, caught(Native.rethrow(throwing, 3)))
     assertEquals(0, Native.uncaught())
+    assertNull(Native.currentException())
   }
 
   @Test def caughtByHost(): Unit = if (isWindows) {
@@ -73,6 +76,24 @@ class ExceptionsThroughHostFramesTest {
 
   @Test def keepsSavedExceptionAlive(): Unit = if (isWindows)
     checkCollections(Native.rethrowSaved(throwingTracked, collecting, _))
+
+  @Test def hostKeepsExceptionHandledInCatchBlock(): Unit =
+    if (isWindows && isMultithreadingEnabled)
+      checkCollections { i =>
+        lastCaught = -1
+        Native.handledInCatch(throwingTracked, rethrowing, collecting, i)
+        throw new Boom(lastCaught)
+      }
+
+  // Fails after a timeout if the thread running the cleanup blocks the GC
+  @Test def collectsDuringHostCleanup(): Unit =
+    if (isWindows && isMultithreadingEnabled) {
+      val finished = stackalloc[CInt]()
+      checkCollections { i =>
+        try Native.cleanupWaits(throwingTracked, collecting, i, finished)
+        finally assertEquals("GC blocked by a host cleanup", 1, !finished)
+      }
+    }
 
   private def checkCollections(rethrow: Int => Unit): Unit = {
     var i = 0
@@ -153,6 +174,11 @@ object ExceptionsThroughHostFramesTest {
       }
     }
 
+  private val rethrowing: Callback =
+    CFuncPtr1.fromScalaFunction[CInt, Unit] { _ =>
+      if (isWindows) lastCaught = caught(Native.rethrowCurrent())
+    }
+
   private val overflowing: Callback =
     CFuncPtr1.fromScalaFunction[CInt, Unit](i => recurse(i))
 
@@ -182,6 +208,24 @@ object ExceptionsThroughHostFramesTest {
     def throwInt(value: CInt): Unit = extern
     @name("scalanative_test_eh_catch_int")
     def catchInt(fn: Callback, arg: CInt): CInt = extern
+    @name("scalanative_current_exception")
+    def currentException(): CVoidPtr = extern
+    @name("scalanative_test_eh_rethrow_current")
+    def rethrowCurrent(): Unit = extern
+    @blocking @name("scalanative_test_eh_handled_in_catch")
+    def handledInCatch(
+        fn: Callback,
+        inCatch: Callback,
+        between: Callback,
+        arg: CInt
+    ): Unit = extern
+    @blocking @name("scalanative_test_eh_cleanup_waits")
+    def cleanupWaits(
+        fn: Callback,
+        inCleanup: Callback,
+        arg: CInt,
+        finished: Ptr[CInt]
+    ): Unit = extern
     @name("scalanative_test_eh_uncaught")
     def uncaught(): CInt = extern
   }

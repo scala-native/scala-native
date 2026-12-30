@@ -486,6 +486,31 @@ class StringTest {
     assertEquals(Vector("at", "b"), splitVec("at\tb", "\\t"))
   }
 
+  // A surrogate matches only when it is not a part of a surrogate pair
+  @Test def splitBySurrogate(): Unit = {
+    val hi = "\uD83D"
+    val lo = "\uDE00"
+    val pair = hi + lo
+
+    def check(input: String, sep: String)(expected: String*): Unit =
+      for (regex <- Seq(sep, "\\" + sep))
+        assertEquals(expected.toVector, splitVec(input, regex))
+
+    for (sep <- Seq(hi, lo)) {
+      splitTest(sep)
+      splitTest(sep, splitExpr = Some("\\" + sep))
+      check(pair, sep)(pair)
+      check(s"a${pair}b", sep)(s"a${pair}b")
+      check(s"$pair${sep}b", sep)(pair, "b")
+    }
+    check(s"a$hi${pair}b", hi)("a", s"${pair}b")
+    check(s"a$hi${pair}b", lo)(s"a$hi${pair}b")
+    check(s"x$lo${hi}y", hi)(s"x$lo", "y")
+    check(s"x$lo${hi}y", lo)("x", s"${hi}y")
+    check(s"a${lo}b", hi)(s"a${lo}b")
+    check(s"a${hi}b", lo)(s"a${hi}b")
+  }
+
   def testEncoding(charset: String, expectedInts: Seq[Int]): Unit = {
     testEncoding(Charset.forName(charset), expectedInts)
   }

@@ -29,13 +29,16 @@ private[scalanative] object LambdaClasses {
   ): Class = {
     // Interflow evaluates a lambda many times, its class name is built once
     val cached = analysis.lambdaClasses.lookup(impl)
-    if (cached != null && cached.lambdaDescriptor.contains(desc)) cached
+    if (cached != null && hasShapeOf(cached, desc)) cached
     else {
       val cls = resolveClass(analysis, desc, impl)
       analysis.lambdaClasses.update(impl, cls)
       cls
     }
   }
+
+  private def hasShapeOf(cls: Class, desc: nir.LambdaDescriptor): Boolean =
+    cls.lambdaDescriptor.exists(_.shape == desc.shape)
 
   private def resolveClass(
       analysis: ReachabilityAnalysis.Result,
@@ -45,8 +48,7 @@ private[scalanative] object LambdaClasses {
     // Only classes Reach synthesized for this descriptor and implementation
     def synthesized(name: nir.Global.Top, implOf: Class => Boolean) =
       analysis.infos.get(name) match {
-        case Some(cls: Class)
-            if cls.lambdaDescriptor.contains(desc) && implOf(cls) =>
+        case Some(cls: Class) if hasShapeOf(cls, desc) && implOf(cls) =>
           Some(cls)
         case _ => None
       }
@@ -177,7 +179,9 @@ private[scalanative] object LambdaClasses {
       insts = buf.toSeq,
       debugInfo = debugInfo
     )
-    cls +: sam +: desc.bridges.map(bridgeMethod(desc, name, _)(callDirect))
+    val bridges = (desc.bridges ++ desc.reflectiveSig)
+      .map(bridgeMethod(desc, name, _)(callDirect))
+    cls +: sam +: bridges
   }
 
   private def callImpl(

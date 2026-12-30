@@ -431,6 +431,30 @@ object Settings {
     )
   )
 
+  private val unicodeEnvValue = 0x2192.toChar.toString
+
+  /* The charset used for the environment of a child process depends on the
+   * locale, the JDK version and -Dfile.encoding, so no single system property
+   * tells it. Start a child process to see if the value arrives as UTF-8.
+   */
+  private lazy val canPassUnicodeEnvValue: Boolean =
+    scala.util.Properties.isWin || scala.util
+      .Try {
+        val builder =
+          new ProcessBuilder(
+            "sh",
+            "-c",
+            "printf %s \"$SCALA_NATIVE_ENV_PROBE\""
+          )
+        builder.environment().put("SCALA_NATIVE_ENV_PROBE", unicodeEnvValue)
+        val process = builder.start()
+        val received = process.getInputStream().readAllBytes()
+        // A failed shell says nothing about the encoding
+        process.waitFor() != 0 ||
+          java.util.Arrays.equals(received, unicodeEnvValue.getBytes("UTF-8"))
+      }
+      .getOrElse(true) // Without an answer let the test tell
+
   lazy val testsCommonSettings = Def.settings(
     // Tests use deprecated JDK APIs on purpose, the set depends on the build JDK
     scalacOptions ++= {
@@ -446,7 +470,9 @@ object Settings {
         "HOME" -> System.getProperty("user.home"),
         "SCALA_NATIVE_ENV_WITH_EQUALS" -> "1+1=2",
         "SCALA_NATIVE_ENV_WITHOUT_VALUE" -> "",
-        "SCALA_NATIVE_ENV_WITH_UNICODE" -> 0x2192.toChar.toString,
+        "SCALA_NATIVE_ENV_WITH_UNICODE" -> unicodeEnvValue,
+        "SCALA_NATIVE_ENV_WITH_UNICODE_ENCODABLE" ->
+          canPassUnicodeEnvValue.toString,
         "Scala_Native_Env_Mixed_Case" -> "mixed",
         "SCALA_NATIVE_USER_DIR" -> System.getProperty("user.dir")
       )
@@ -906,6 +932,50 @@ object Settings {
       case _                => true // all Scala 2 stdlibs are self-contained
     }
 
+  /** Source with the entries of library.properties, used by the patched
+   *  scala.util.Properties.
+   */
+  private def generateLibraryProperties(
+      libraryJars: Seq[File],
+      output: File
+  ): File = {
+    val libraryJar = libraryJars
+      .find(_.getName.startsWith("scala-library"))
+      .getOrElse(throw new Exception(s"No scala-library in $libraryJars"))
+    val props = new java.util.Properties()
+    val jar = new java.util.jar.JarFile(libraryJar)
+    try props.load(jar.getInputStream(jar.getEntry("library.properties")))
+    finally jar.close()
+
+    def literal(value: String): String = value
+      .flatMap {
+        case '\n'             => "\\n"
+        case '\r'             => "\\r"
+        case c @ ('"' | '\\') => s"\\$c"
+        case c                => c.toString
+      }
+      .mkString("\"", "", "\"")
+    val setProperties =
+      props.stringPropertyNames().toArray(Array.empty[String]).sorted.map {
+        key =>
+          s"    props.setProperty(${literal(key)}, ${literal(props.getProperty(key))})"
+      }
+    IO.write(
+      output,
+      s"""package scala.util
+         |
+         |private[util] object LibraryProperties {
+         |  def load(): java.util.Properties = {
+         |    val props = new java.util.Properties()
+         |${setProperties.mkString("\n")}
+         |    props
+         |  }
+         |}
+         |""".stripMargin
+    )
+    output
+  }
+
   def commonScalalibSettings(
       scalaStdLibraryName: String,
       shouldAddDependencyForVersion: String => Boolean = { _ => true }
@@ -1259,7 +1329,14 @@ object Settings {
           }.toSet + manifestFile
         }(inputFiles)
 
-        IO.readLines(manifestFile).map(file => new File(file))
+        val sources = IO.readLines(manifestFile).map(file => new File(file))
+        // Otherwise scala.util.Properties comes from the Scala 2.13 library
+        if (!usesSelfContainedStdlib(scalaVersion.value)) sources
+        else
+          sources :+ generateLibraryProperties(
+            scalaInstance.value.libraryJars.toSeq,
+            patchedRoot / "scala" / "util" / "LibraryProperties.scala"
+          )
       },
       // Don't include classfiles/tasty for scalalib in the packaged jar.
       Compile / packageBin / mappings := {

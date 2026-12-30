@@ -151,7 +151,8 @@ object Discover {
   private case class ClangInfo(
       majorVersion: Int,
       fullVersion: String,
-      targetTriple: String
+      targetTriple: String,
+      isApple: Boolean
   )
   private def clangInfo(implicit config: NativeConfig): ClangInfo =
     cache("clang-info") { config =>
@@ -190,7 +191,8 @@ object Discover {
       ClangInfo(
         majorVersion = version.takeWhile(_.isDigit).toInt,
         fullVersion = version,
-        targetTriple = targetString.drop("Target: ".size)
+        targetTriple = targetString.drop("Target: ".size),
+        isApple = versionString.startsWith("Apple")
       )
     } catch {
       case t: Throwable =>
@@ -210,7 +212,7 @@ object Discover {
       pathToClangBinary: Path,
       logger: Logger
   ): Unit = {
-    val ClangInfo(majorVersion, version, _) = clangInfo(pathToClangBinary)
+    val ClangInfo(majorVersion, version, _, _) = clangInfo(pathToClangBinary)
     resetWarningOnClangChange(pathToClangBinary)
     checkClangVersion(
       majorVersion,
@@ -364,6 +366,18 @@ object Discover {
           if (compactUnwindOptOut) Unavailable
           else if (clangInfo.majorVersion < 17) Unavailable
           else EnabledWithFlag("-femit-compact-unwind-non-canonical")
+        } catch {
+          case ex: Exception => Unavailable
+        }
+      }
+
+    /** The `llvm.threadlocal.address` intrinsic of LLVM 16, Apple clang 15 */
+    def threadLocalAddress(implicit config: NativeConfig): FeatureSupport =
+      cache("thread-local-address") { _ =>
+        try {
+          val info = clangInfo
+          if (info.majorVersion >= (if (info.isApple) 15 else 16)) Enabled
+          else Unavailable
         } catch {
           case ex: Exception => Unavailable
         }

@@ -8,7 +8,8 @@ import scala.collection.mutable
 import scala.scalanative.build.BuildTarget
 import scala.scalanative.codegen.llvm.compat.os.OsCompat
 import scala.scalanative.codegen.{
-  ClassReference, GlobalSections, Lower, Metadata => CodeGenMetadata
+  AllocationFastPath, ClassReference, GlobalSections, Lower,
+  Metadata => CodeGenMetadata
 }
 import scala.scalanative.io.VirtualDirectory
 import scala.scalanative.nir.ControlFlow.{Block, Graph => CFG}
@@ -103,18 +104,15 @@ private[codegen] abstract class AbstractCodeGen(
   // Globals defined by the file, in order
   private val definedGlobals = new ir.IntBuf(1024)
 
-  private def isGnu: Boolean = {
-    meta.buildConfig.compilerConfig.configuredOrDetectedTriple.env
-      .startsWith("gnu")
-  }
-
   final val os: OsCompat = {
     import scala.scalanative.codegen.llvm.compat.os._
     if (meta.platform.targetsWindows)
-      if (isGnu)
+      if (meta.buildConfig.targetsWindowsGnu)
         new WindowsGnuCompat(this)
+      else if (meta.buildConfig.usingWindowsLandingPads)
+        new WindowsLandingPadsCompat(this)
       else
-        new WindowsCompat(this)
+        new WindowsCxxCompat(this)
     else new UnixCompat(this)
   }
 
@@ -340,6 +338,12 @@ private[codegen] abstract class AbstractCodeGen(
         // Other compilation units use only the address. Hidden: do not load
         // it from the global offset table.
         declare(types.i8, ir.GlobalAttrs(visibility = ir.Visibility.Hidden))
+      case AllocationFastPath.CurrentMutatorThreadName
+          if platform.isMultithreadingEnabled =>
+        declare(
+          types.ptr,
+          ir.GlobalAttrs(threadLocal = ir.ThreadLocalMode.GeneralDynamic)
+        )
       case _ =>
         declare(llvmType(ty), ir.GlobalAttrs.default)
     }
@@ -945,7 +949,7 @@ private[codegen] abstract class AbstractCodeGen(
           val section = meta.globalSections.forGlobal(name)
           // Of the type of the value, which may not be the declared one
           val init = value(rhs)
-          val sectionAlign = ir.Alignment(platform.sizeOfPtr)
+          val sectionAlign = storageAlignment(rhs.ty)
           val globalAttrs = section match {
             case Some(section) if section.anonymous =>
               ir.GlobalAttrs(
@@ -1479,7 +1483,7 @@ private[codegen] abstract class AbstractCodeGen(
           t,
           result(),
           count = value(n),
-          align = ir.Alignment(platform.sizeOfPtr)
+          align = storageAlignment(ty)
         )
         dbgLocalVariable(inst.id, ty)(inst.pos, inst.scopeId)
 
@@ -1691,6 +1695,73 @@ private[codegen] abstract class AbstractCodeGen(
       )
     case nir.Op.Fence(memoryOrder) =>
       functionBuilder.fence(ordering(memoryOrder))
+    case op: nir.Op.AtomicLoad =>
+      functionBuilder.load(
+        llvmType(op.ty),
+        value(op.ptr),
+        result,
+        align = atomicAlignment(op.ty),
+        ordering = atomicOrdering(op.order)
+      )
+    case op: nir.Op.AtomicStore =>
+      functionBuilder.store(
+        value(op.value),
+        value(op.ptr),
+        align = atomicAlignment(op.ty),
+        ordering = atomicOrdering(op.order)
+      )
+    case op: nir.Op.AtomicUpdate =>
+      val update = op.update match {
+        case nir.AtomicUpdate.Exchange => ir.AtomicRMWOp.Xchg
+        case nir.AtomicUpdate.Add      => ir.AtomicRMWOp.Add
+        case nir.AtomicUpdate.Sub      => ir.AtomicRMWOp.Sub
+        case nir.AtomicUpdate.And      => ir.AtomicRMWOp.And
+        case nir.AtomicUpdate.Or       => ir.AtomicRMWOp.Or
+        case nir.AtomicUpdate.Xor      => ir.AtomicRMWOp.Xor
+      }
+      val align = atomicAlignment(op.ty)
+      val ordering = atomicOrdering(op.order)
+      val v = valueAs(op.value, llvmType(op.ty))
+      if (functionBuilder.typeOf(v) == types.ptr) {
+        // An exchange of pointers, on their addresses
+        val intTy = types.int(platform.sizeOfPtrBits)
+        val i =
+          functionBuilder.cast(ir.CastOp.PtrToInt, v, intTy, freshLocal(intTy))
+        val r = functionBuilder.atomicRMW(
+          update,
+          value(op.ptr),
+          i,
+          freshLocal(intTy),
+          align,
+          ordering
+        )
+        functionBuilder.cast(ir.CastOp.IntToPtr, r, types.ptr, result)
+      } else
+        functionBuilder.atomicRMW(
+          update,
+          value(op.ptr),
+          v,
+          result,
+          align,
+          ordering
+        )
+    case op: nir.Op.CmpXchg =>
+      val t = llvmType(op.ty)
+      functionBuilder.cmpXchg(
+        value(op.ptr),
+        valueAs(op.expected, t),
+        valueAs(op.desired, t),
+        result,
+        atomicAlignment(op.ty),
+        atomicOrdering(op.success),
+        atomicOrdering(op.failure),
+        weak = op.weak
+      )
+    case op: nir.Op.AtomicFence =>
+      val scope =
+        if (op.singleThread) ir.SyncScope.SingleThread
+        else ir.SyncScope.System
+      functionBuilder.fence(atomicOrdering(op.order), scope)
     case op =>
       unsupported(op)
   }
@@ -1702,6 +1773,26 @@ private[codegen] abstract class AbstractCodeGen(
     case Some(order) if isMultithreadingEnabled => ordering(order)
     case _                                      => ir.AtomicOrdering.NotAtomic
   }
+
+  /** The order of an atomic operation, a constant after lowering. */
+  private def atomicOrdering(order: nir.Val): ir.AtomicOrdering =
+    order match {
+      case nir.Val.Int(order) =>
+        nir.MemoryOrder
+          .fromValue(order)
+          .map(ordering)
+          .getOrElse(unsupported(order))
+      case _ => unsupported(order)
+    }
+
+  /** Alignment of stack slots and of globals placed in a section */
+  private def storageAlignment(ty: nir.Type): ir.Alignment =
+    ir.Alignment(
+      MemoryLayout.variableAlignmentOf(ty).toInt.max(platform.sizeOfPtr)
+    )
+
+  private def atomicAlignment(ty: nir.Type): ir.Alignment =
+    ir.Alignment(MemoryLayout.sizeOf(ty).toInt)
 
   private def ordering(value: nir.MemoryOrder): ir.AtomicOrdering =
     value match {

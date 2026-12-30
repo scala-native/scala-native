@@ -69,7 +69,8 @@ class NetworkInterfaceTestOnJDK9 {
      * break this test. Thus, OpenBSD has only one IPv4 address by default.
      */
     val atLeast =
-      if (Platform.isOpenBSD || Platform.isNetBSD) 1
+      if (Platform.isOpenBSD || Platform.isNetBSD || !Platform.hasIPv6Loopback)
+        1
       else 2
     assertTrue(s"count ${count} not >= ${atLeast}", count >= atLeast)
   }

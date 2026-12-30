@@ -113,35 +113,9 @@ private[codegen] class UnixCompat(codegen: AbstractCodeGen)
   )(pos: nir.SourcePosition, scopeId: nir.ScopeId): Unit = {
     val nir.Next.Unwind(nir.Val.Local(excname, _), next) = unwind: @unchecked
     val ptr = types.ptr
-    val recTy = landingPadType
-    val excpad = codegen.landingPadOf(excname)
-    val excsucc = codegen.landingPadSuccOf(excname)
     val exc = codegen.localOf(excname, ptr)
-    val rec = codegen.freshLocal(recTy)
 
-    functionBuilder.startBlock(excpad)
-    if (cleanup)
-      functionBuilder.landingPad(
-        recTy,
-        cleanup = true,
-        ir.Values.empty,
-        Array.empty,
-        rec
-      )
-    else {
-      val catchAll = ir.Value.const(moduleBuilder.constants.nullOf(ptr))
-      functionBuilder.landingPad(
-        recTy,
-        cleanup = false,
-        ir.Values(catchAll),
-        Array(false),
-        rec
-      )
-    }
-    functionBuilder.extractValue(ir.Value.local(rec), Array(0), header)
-    functionBuilder.br(excsucc)
-
-    functionBuilder.startBlock(excsucc)
+    startLandingPad(excname, cleanup, header)
     val args = ir.Value.local(header) +: extraArgs
     functionBuilder.call(enter, new ir.Values(args.map(_.bits).toArray), exc)
     codegen.dbgLocation(pos, scopeId)

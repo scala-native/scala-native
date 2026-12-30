@@ -1,9 +1,8 @@
 package scala.scalanative.runtime
 
 import scala.scalanative.annotation.alwaysinline
+import scala.scalanative.concurrent.atomic._
 import scala.scalanative.runtime.Intrinsics._
-import scala.scalanative.runtime.ffi.stdatomic._
-import scala.scalanative.runtime.ffi.stdatomic.memory_order._
 
 package object monitor {
 
@@ -44,7 +43,7 @@ package object monitor {
 
     /** Atomic read of the lock word at `ref`. */
     @alwaysinline def load(ref: RawPtr): LockWord =
-      atomic_load_int(ref, memory_order_acquire)
+      Intrinsics.atomicLoadInt(ref, MemoryOrder.Acquire)
 
     /** Address of the lock word of `obj`. */
     @alwaysinline def ref(obj: Object): RawPtr = elemRawPtr(

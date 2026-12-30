@@ -96,6 +96,27 @@ object Platform {
   final val supportsVirtualThreads = jdkVersion >= 19
   final val isWeakReferenceSupported = true
 
+  def hasIPv6Loopback: Boolean = {
+    try {
+      val ch = java.nio.channels.DatagramChannel.open(
+        java.net.StandardProtocolFamily.INET6
+      )
+      try {
+        ch.bind(
+          new java.net.InetSocketAddress(
+            java.net.InetAddress.getByName("::1"),
+            0
+          )
+        )
+        true
+      } finally {
+        ch.close()
+      }
+    } catch {
+      case _: Exception => false
+    }
+  }
+
   def withDefaultLocale[T](languageTag: String)(body: => T): T = {
     val saved = Locale.getDefault()
     val savedFormat = Locale.getDefault(Locale.Category.FORMAT)

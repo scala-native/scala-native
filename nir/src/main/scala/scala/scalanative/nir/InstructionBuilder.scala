@@ -310,6 +310,53 @@ class InstructionBuilder(implicit fresh: Fresh) {
       scope: ScopeId
   ): Val.Local = let(Op.Arraylength(arr), unwind)
 
+  // Atomic operations, the orders are MemoryOrder.Value
+  def atomicLoad(ty: Type, ptr: Val, order: Val, unwind: Next)(implicit
+      pos: SourcePosition,
+      scope: ScopeId
+  ): Val = {
+    let(Op.AtomicLoad(ty, ptr, order), unwind)
+  }
+
+  def atomicStore(ty: Type, ptr: Val, value: Val, order: Val, unwind: Next)(
+      implicit
+      pos: SourcePosition,
+      scope: ScopeId
+  ): Val = let(Op.AtomicStore(ty, ptr, value, order), unwind)
+
+  def atomicUpdate(
+      update: AtomicUpdate,
+      ty: Type,
+      ptr: Val,
+      value: Val,
+      order: Val,
+      unwind: Next
+  )(implicit pos: SourcePosition, scope: ScopeId): Val =
+    let(Op.AtomicUpdate(update, ty, ptr, value, order), unwind)
+
+  /** Yields the previous value and whether `desired` was stored. */
+  def cmpXchg(
+      ty: Type,
+      ptr: Val,
+      expected: Val,
+      desired: Val,
+      weak: Boolean,
+      success: Val,
+      failure: Val,
+      unwind: Next
+  )(implicit pos: SourcePosition, scope: ScopeId): (Val, Val) = {
+    val r = let(
+      Op.CmpXchg(ty, ptr, expected, desired, weak, success, failure),
+      unwind
+    )
+    (extract(r, Seq(0), unwind), extract(r, Seq(1), unwind))
+  }
+
+  def atomicFence(order: Val, singleThread: Boolean)(implicit
+      pos: SourcePosition,
+      scope: ScopeId
+  ): Val = let(Op.AtomicFence(order, singleThread), Next.None)
+
   def fence(
       memoryOrder: MemoryOrder
   )(implicit pos: SourcePosition, scope: ScopeId): Val.Local =

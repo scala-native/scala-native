@@ -5,7 +5,7 @@
  *
  *  Finds races between marking, sweeping and allocating threads, so each
  *  scenario runs in many short processes. Not run in CI. Linux only, needs
- *  Clang (or CC), takes about 2 minutes. From the root of the repository:
+ *  Clang (or CC), takes about 3 minutes. From the root of the repository:
  *  {{{
  *  scala-cli run scripts/commix-stress/commix-stress.scala -- [runs]
  *  }}}
@@ -98,7 +98,7 @@ def stress(executable: os.Path, scenario: String, runs: Int)(using
   val passed =
     try
       build(executable)
-      Seq("sweep", "weak").map(stress(executable, _, runs))
+      Seq("sweep", "weak", "release").map(stress(executable, _, runs))
     finally
       pool.shutdown()
       os.remove.all(buildDir)

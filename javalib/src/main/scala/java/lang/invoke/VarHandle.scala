@@ -3,8 +3,7 @@ package java.lang.invoke
 // scalafmt: { maxColumn = 160 }
 
 import scala.scalanative.annotation._
-import scala.scalanative.libc.stdatomic._
-import scala.scalanative.libc.stdatomic.memory_order._
+import scala.scalanative.concurrent.atomic._
 import scala.scalanative.meta.LinktimeInfo.isMultithreadingEnabled
 
 /** Native class definition, renamed during NIR generation.
@@ -121,11 +120,11 @@ object _VarHandle {
 
   @alwaysinline
   private def loadFence(): Unit =
-    if (isMultithreadingEnabled) atomic_thread_fence(memory_order_acquire)
+    if (isMultithreadingEnabled) Fence.thread(MemoryOrder.Acquire)
 
   @alwaysinline
   private def storeFence(): Unit =
-    if (isMultithreadingEnabled) atomic_thread_fence(memory_order_release)
+    if (isMultithreadingEnabled) Fence.thread(MemoryOrder.Release)
 
   /** Ensures that loads before the fence will not be reordered with loads and stores after the fence.
    */
@@ -141,7 +140,7 @@ object _VarHandle {
    */
   @alwaysinline
   def fullFence(): Unit =
-    if (isMultithreadingEnabled) atomic_thread_fence(memory_order_seq_cst)
+    if (isMultithreadingEnabled) Fence.thread()
 
   /** Ensures that loads before the fence will not be reordered with loads after the fence.
    */

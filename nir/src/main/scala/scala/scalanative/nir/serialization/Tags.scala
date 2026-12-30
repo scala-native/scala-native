@@ -167,6 +167,11 @@ object Tags {
   final val ArraylengthOp = 1 + ArraystoreOp
   final val FenceOp = 1 + ArraylengthOp
   final val LambdaOp = 1 + FenceOp
+  final val AtomicLoadOp = 1 + LambdaOp
+  final val AtomicStoreOp = 1 + AtomicLoadOp
+  final val AtomicUpdateOp = 1 + AtomicStoreOp
+  final val CmpXchgOp = 1 + AtomicUpdateOp
+  final val AtomicFenceOp = 1 + CmpXchgOp
 
   // Types
   final val VarargType = 1
