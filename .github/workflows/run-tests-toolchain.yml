@@ -27,8 +27,9 @@ jobs:
       - uses: ./.github/actions/restore-build-outputs
         with:
           scala-version: ${{ matrix.scala }}
+      # Tests of the linker run on the JVM and on Native
       - name: Test tools
-        timeout-minutes: 45
+        timeout-minutes: 120
         run: sbt "test-tools ${{ matrix.scala }}" "toolsBenchmarks${{ env.project-version }}/Jmh/compile"
 
   tools-tests-scala2:

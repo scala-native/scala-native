@@ -133,7 +133,8 @@ object Commands {
         testRunner,
         testInterface,
         nir,
-        tools
+        tools,
+        cli
       ) ::: state
   }
 

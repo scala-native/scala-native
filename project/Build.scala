@@ -363,18 +363,26 @@ object Build {
       )
       .dependsOn(nirJVM, utilJVM)
 
-  // Command line interface of the linker running on Native, tested only on the JVM
+  // Command line interface of the linker running on Native
   lazy val cli = MultiScalaProject("cli", platform = MultiScalaProject.Native, idNoSuffix = true)
     .settings(
       toolSettings,
       noPublishSettings,
       Compile / mainClass := Some("scala.scalanative.cli.ScalaNativeLd"),
-      Test / unmanagedSourceDirectories := Nil,
-      nativeToolsConfig
+      nativeToolsConfig,
+      Test / parallelExecution := false,
+      Test / unmanagedResourceDirectories += (ThisBuild / baseDirectory).value / "cli" / "interface",
+      // Used to run the linked program in a separate process
+      Test / envVars += Def.uncached {
+        val program = fileConverter.value.toPath((Compile / nativeLink).value)
+        "SCALANATIVE_LD" -> program.toAbsolutePath.toString
+      }
     )
+    .withJUnitPlugin
     .withNativeCompilerPlugin
     .withBuildInfo(Compile, Some("scala.scalanative.cli"))
-    .dependsOn(tools, javalib)
+    .dependsOn(tools % "compile->compile;test->test", javalib)
+    .dependsOn(testInterface % "test", junitRuntime % "test")
 
   // Command line interface of the linker, used by scala-cli
   lazy val cliJVM =
