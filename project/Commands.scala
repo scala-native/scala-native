@@ -307,7 +307,10 @@ object Commands {
   lazy val compilePublishVersion =
     projectVersionCommand("compile-publish-version") {
       case (version, state) =>
-        s"++${publishScalaVersions(version)._1}" :: "Test/compile" :: state
+        // Scala 3 javalib docs are not generated for versions tested in CI
+        val docs = if (version == "3") List("javalib3/Compile/doc") else Nil
+        s"++${publishScalaVersions(version)._1}" :: "Test/compile" ::
+          docs ::: state
     }
 
   private def projectFullVersionCommand(

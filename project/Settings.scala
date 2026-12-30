@@ -265,6 +265,81 @@ object Settings {
     Compile / doc / sources := Nil
   )
 
+  /** Scaladoc 3 prefers JDK classes over the ones defined in javalib and fails
+   *  on members missing in the JDK, so it is run by a dedicated launcher, see
+   *  https://github.com/scala/scala3/issues/16709
+   *
+   *  Generated only for the published artifacts. The launcher does not work
+   *  since Scala 3.8.2, which always reads the classes of the running JDK
+   *  first.
+   */
+  lazy val javalibScala3DocsSettings: Seq[Setting[_]] = Def.settings(
+    Compile / doc / sources := {
+      val prev = (Compile / doc / sources).value
+      if (scalaVersion.value == ScalaVersions.scala3PublishVersion) prev
+      else Nil
+    },
+    Compile / doc := Def.uncached {
+      val log = streams.value.log
+      val converter = fileConverter.value
+      val out = (Compile / doc / target).value
+      val hasSources = (Compile / doc / sources).value.nonEmpty
+      val launcher =
+        (ThisBuild / baseDirectory).value / "project" / "scaladoc" / "JavalibScaladoc.scala"
+      val scaladocJars = (Compile / doc / scalaInstance).value.allJars.toSeq
+      val classpath = (Compile / dependencyClasspath).value
+        .map(entry => converter.toPath(entry.data).toFile)
+      val classes = (Compile / classDirectory).value
+      val _ = (Compile / compile).value
+      val apiOptions = Opts.doc.externalAPIScala3(
+        (Compile / doc / apiMappings).value.map {
+          case (ref, api) => converter.toPath(ref).toFile -> api
+        }
+      )
+      // Not used when reading TASTy
+      val ignoredOptions = Seq("-Xplugin", "-P:", "-Wconf")
+      val options = (Compile / doc / scalacOptions).value
+        .filterNot(opt => ignoredOptions.exists(opt.startsWith(_)))
+
+      IO.delete(out)
+      IO.createDirectory(out)
+      if (hasSources) IO.withTemporaryDirectory { tmp =>
+        val exitCode = Fork.java(
+          ForkOptions()
+            .withOutputStrategy(LoggedOutput(log))
+            .withRunJVMOptions(
+              Vector("-Xmx2G", "-Xss4M", "-cp", Path.makeString(scaladocJars))
+            ),
+          Seq(
+            "dotty.tools.scripting.Main",
+            "-usejavacp",
+            "-script",
+            launcher.getAbsolutePath,
+            classes.getAbsolutePath,
+            (tmp / "java.base.jar").getAbsolutePath,
+            "-d",
+            out.getAbsolutePath,
+            "-classpath",
+            Path.makeString(classpath)
+          ) ++ options ++ apiOptions
+        )
+        if (exitCode != 0)
+          sys.error(s"Scaladoc for javalib failed with exit code $exitCode")
+      }
+      out
+    }
+  )
+
+  /** Leaves out javalib packages that are not a part of the JDK API */
+  lazy val javalibDocsSkipInternals: Seq[Setting[_]] = Def.settings(
+    Compile / doc / scalacOptions ++= {
+      if (scalaVersion.value.startsWith("3."))
+        // -skip-by-id does not skip nested packages
+        Seq("-skip-by-regex:(niocharset|scala\\.scalanative)(\\..*)?")
+      else Seq("-skip-packages", "niocharset:scala.scalanative")
+    }
+  )
+
   // MiMa
   lazy val mimaSettings = Seq(
     mimaFailOnNoPrevious := false,
