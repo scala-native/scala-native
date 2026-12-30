@@ -14,7 +14,9 @@ private[scalanative] object VectorPassing {
   )(implicit platform: PlatformInfo): Boolean = sig match {
     case nir.Type.Function(args, ret) =>
       dependsOnFeatures(ret) || args.exists(dependsOnFeatures(_))
-    case _: nir.Type.Vector =>
+    case nir.Type.StructValue(fields) => fields.exists(dependsOnFeatures(_))
+    case nir.Type.ArrayValue(elem, _) => dependsOnFeatures(elem)
+    case _: nir.Type.Vector           =>
       MemoryLayout.sizeOf(sig) > platform.baselineVectorSize
     case _ => false
   }

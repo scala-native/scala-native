@@ -1,8 +1,6 @@
 package scala.scalanative
 package interflow
 
-import scala.collection.mutable
-
 import scala.scalanative.codegen.VectorPassing
 import scala.scalanative.linker._
 import scala.scalanative.nir.Defn.Define.DebugInfo
@@ -154,22 +152,28 @@ private[interflow] trait Inline { self: Interflow =>
   private def callsPassingVectors(defn: nir.Defn.Define)(implicit
       analysis: ReachabilityAnalysis.Result
   ): Boolean = {
-    val visited = mutable.Set.empty[nir.Global]
-    def hasCalls(defn: nir.Defn.Define): Boolean =
-      visited.add(defn.name) && defn.insts.exists {
+    def hasCalls(defn: nir.Defn.Define, inlined: Set[nir.Global]): Boolean =
+      defn.insts.exists {
         case nir.Inst.Let(_, call: nir.Op.Call, _) =>
           VectorPassing.dependsOnFeatures(call) &&
-            (mode != build.Mode.Debug || staysCalled(call.ptr, defn))
+            (mode != build.Mode.Debug ||
+            staysCalled(call.ptr, defn, inlined + defn.name))
         case _ => false
       }
     // Only debug builds inline into the body of a callee after it is inlined
-    def staysCalled(ptr: nir.Val, caller: nir.Defn.Define): Boolean =
+    def staysCalled(
+        ptr: nir.Val,
+        caller: nir.Defn.Define,
+        inlined: Set[nir.Global]
+    ): Boolean =
       calledMethod(ptr, caller).flatMap(maybeOriginal).forall { callee =>
-        val isInlined = callee.name.sig.isCtor ||
+        def shallInline = callee.name.sig.isCtor ||
           callee.attrs.inlineHint == nir.Attr.AlwaysInline
-        !isInlined || hasCalls(callee)
+        def isRecursive = inlined.contains(callee.name)
+        !shallInline || callee.hasUnwind || isRecursive ||
+          hasCalls(callee, inlined)
       }
-    hasCalls(defn)
+    hasCalls(defn, Set.empty)
   }
 
   /** The only method that a call in a not yet optimized method can reach. */

@@ -206,6 +206,26 @@ class SimdTest extends CodeGenSpec {
          |}"""
     }
 
+  @Test def structsWithVectorsInMethodsWithFeatures(): Unit = {
+    def code(annotation: String, calleeAnnotation: String) =
+      s"""|import scala.scalanative.runtime.struct
+          |@struct class Inner(val v: Int32x4)
+          |@struct class Outer(val n: Int, val inner: Inner)
+          |@extern object C { def outer(): Outer = extern }
+          |object Test {
+          |  @noinline $calleeAnnotation def callee(s: Outer): Int = s.n
+          |  @noinline $annotation def caller(): Int = callee(C.outer())
+          |  def main(args: Array[String]): Unit = println(caller())
+          |}"""
+    val features = """@targetFeatures(X86.avx, "v")"""
+    assertRejectedWithoutVectorRegisters("can't take or return vectors")(
+      code("", features)
+    )
+    assertRejectedWithoutVectorRegisters("that takes or returns vectors")(
+      code(features, "")
+    )
+  }
+
   @Test def callsPassingVectorsInMethodsWithFeatures(): Unit = {
     def code(callee: String, call: String) =
       s"""|class Virtual { @noinline def twice(v: Int32x4): Int32x4 = v + v }
@@ -260,6 +280,32 @@ class SimdTest extends CodeGenSpec {
     definition(RiscV, Mode.releaseFast)
     definition(RiscV, Mode.releaseFast, "@alwaysinline")
   }
+
+  /** Debug builds keep the calls of `twice` with this body, even though it asks
+   *  to be inlined.
+   */
+  private def assertCallerIsNotInlined(twice: String): Unit = {
+    val ir = llvmIR(RiscV) {
+      s"""|object Test {
+          |  @alwaysinline def twice(v: Int32x4, ptr: Ptr[Int]): Int32x4 =
+          |    $twice
+          |  @alwaysinline def helper(ptr: Ptr[Int]): Unit =
+          |    twice(Int32x4.load(ptr), ptr).store(ptr)
+          |  @noinline @targetFeatures(X86.avx, "v")
+          |  def featured(ptr: Ptr[Int]): Unit = helper(ptr)
+          |  def main(args: Array[String]): Unit = featured(stackalloc[Int](4))
+          |}"""
+    }
+    assertContains(function(ir, "5Test$D8featured"), "D6helper")
+  }
+
+  @Test def callersOfMethodsWithVectorsAndHandlersAreNotInlined(): Unit =
+    assertCallerIsNotInlined(
+      "try v + Int32x4.load(ptr) catch { case _: Exception => v }"
+    )
+
+  @Test def callersOfRecursiveMethodsWithVectorsAreNotInlined(): Unit =
+    assertCallerIsNotInlined("if (ptr == null) v else twice(v, null) + v")
 
   @Test def methodsInliningCallsWithVectorsAreInlined(): Unit =
     Seq(Mode.debug, Mode.releaseFast).foreach { mode =>
