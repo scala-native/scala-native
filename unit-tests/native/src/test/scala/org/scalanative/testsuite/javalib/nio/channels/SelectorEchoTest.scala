@@ -1,6 +1,6 @@
 package org.scalanative.testsuite.javalib.nio.channels
 
-import java.net.{InetAddress, InetSocketAddress}
+import java.net.{ConnectException, InetAddress, InetSocketAddress}
 import java.nio.ByteBuffer
 import java.nio.channels.SelectionKey._
 import java.nio.channels._
@@ -20,6 +20,7 @@ class SelectorEchoTest {
   final val Bound = 60000L // ms
   final val Rounds = 3
   final val MessageSize = 256
+  final val MaxConnectAttempts = 50
 
   /** Per-connection state of the echo server. */
   final class Echo {
@@ -29,6 +30,7 @@ class SelectorEchoTest {
   /** Per-client state: what it sent and what came back. */
   final class Client(val id: Int) {
     var round = 0
+    var attempts = 0
     var out: ByteBuffer = _
     val in = ByteBuffer.allocate(MessageSize)
 
@@ -110,15 +112,35 @@ class SelectorEchoTest {
 
     val sel = Selector.open()
     val clients = new Array[SocketChannel](n)
+
+    /* A full accept queue resets new connections on some systems (FreeBSD
+     * caps the backlog at kern.ipc.soacceptqueue), so a reset connect is
+     * retried with a fresh channel.
+     */
+    def connect(c: Client): Unit = {
+      var done = false
+      while (!done) {
+        if (clients(c.id) != null) clients(c.id).close()
+        val ch = SocketChannel.open()
+        clients(c.id) = ch
+        ch.configureBlocking(false)
+        try {
+          if (ch.connect(addr)) ch.register(sel, OP_WRITE, c)
+          else ch.register(sel, OP_CONNECT, c)
+          done = true
+        } catch { case e: ConnectException => retried(c, e) }
+      }
+    }
+    def retried(c: Client, e: ConnectException): Unit = {
+      c.attempts += 1
+      if (c.attempts > MaxConnectAttempts) throw e
+      Thread.sleep(10)
+    }
+
     try {
       var i = 0
       while (i < n) {
-        val ch = SocketChannel.open()
-        clients(i) = ch
-        ch.configureBlocking(false)
-        val c = new Client(i)
-        if (ch.connect(addr)) ch.register(sel, OP_WRITE, c)
-        else ch.register(sel, OP_CONNECT, c)
+        connect(new Client(i))
         i += 1
       }
 
@@ -138,7 +160,13 @@ class SelectorEchoTest {
           val ch = key.channel().asInstanceOf[SocketChannel]
           val c = key.attachment().asInstanceOf[Client]
           if (key.isConnectable()) {
-            if (ch.finishConnect()) key.interestOps(OP_WRITE)
+            val connected =
+              try ch.finishConnect()
+              catch {
+                case e: ConnectException =>
+                  retried(c, e); connect(c); false
+              }
+            if (connected) key.interestOps(OP_WRITE)
           } else {
             if (key.isWritable()) {
               if (c.out == null) c.out = c.message()
