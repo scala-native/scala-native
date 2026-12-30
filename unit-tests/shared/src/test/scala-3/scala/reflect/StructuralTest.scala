@@ -109,4 +109,17 @@ class StructuralTest() {
     verify(new Bar3: T)
   }
 
+  @Test def testUnitAndNullArguments(): Unit = {
+    class Impl {
+      def unit(x: Unit): String = "unit"
+      def string(x: String): String = "null: " + (x == null)
+    }
+    type Structural = {
+      def unit(x: Unit): String
+      def string(x: String): String
+    }
+    val v = (new Impl: Any).asInstanceOf[Structural]
+    assertEquals("unit", v.unit(()))
+    assertEquals("null: true", v.string(null))
+  }
 }

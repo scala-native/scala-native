@@ -244,11 +244,6 @@ pos/i17135.scala
 
 ## Bugs or missing features of Scala Native, to be enabled when fixed
 
-# Compiler plugin crash, structural call with an Array argument
-pos/i25947.scala
-run/i11043.scala
-run/i25947.scala
-
 # Macro creates an instance of a Java annotation, crash of the compiler plugin
 neg/27078
 

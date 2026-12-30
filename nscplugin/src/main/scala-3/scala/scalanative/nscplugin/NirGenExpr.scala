@@ -3483,28 +3483,25 @@ trait NirGenExpr(using Context) {
                   nir.Rt.Object
               }
 
-              // Gen the actual args, downcasting them to the formal param types
+              if actualArgsAnyArray.elems.size != formalParamTypes.size then
+                report.error(
+                  "Selectable.applyDynamic requires the same number of " +
+                    "java.lang.Class[_] arguments and actual arguments, found " +
+                    s"${formalParamTypes.size} and ${actualArgsAnyArray.elems.size}.",
+                  tree.sourcePos
+                )
+
+              // Gen the actual args, downcasting them to the formal param types.
+              // The proxy's name contains primitive types, but it takes boxed values.
               val actualArgs =
                 actualArgsAnyArray.elems
                   .zip(formalParamTypes)
                   .map { (actualArgAny, formalParamType) =>
-                    val genActualArgAny = genExpr(actualArgAny)
-                    (genActualArgAny.ty, formalParamType) match {
-                      case (ty: nir.Type.Ref, formal: nir.Type.Ref) =>
-                        if ty.name == formal.name then genActualArgAny
-                        else
-                          buf.as(
-                            formalParamType,
-                            genActualArgAny,
-                            unwind
-                          )
-
-                      case (ty: nir.Type.Ref, formal: nir.Type.PrimitiveKind) =>
-                        assert(nir.Type.Ref(ty.name) == nir.Type.box(formal))
-                        genActualArgAny
-
-                      case _ => scalanative.util.unreachable
-                    }
+                    val arg = genExpr(actualArgAny)
+                    val boxedType = nir.Type.box
+                      .getOrElse(formalParamType, formalParamType)
+                    if nir.Type.normalize(arg.ty) == boxedType then arg
+                    else buf.as(boxedType, arg, unwind)
                   }
 
               (formalParamTypes, actualArgs)
@@ -3523,19 +3520,12 @@ trait NirGenExpr(using Context) {
         nir.Sig.Proxy(methodNameStr, formalParamTypeRefs),
         unwind
       )
-      // Proxies operate only on boxed types, however formal param types and name of the method
-      // might contain primitive types. With current implementation of proxies we work around it
-      // by always using boxed types in function calls
-      val boxedFormalParamTypeRefs = formalParamTypeRefs.map {
-        case ty: nir.Type.PrimitiveKind =>
-          nir.Type.box(ty)
-        case ty =>
-          ty
-      }
       wrapInvocationTarget { unwindToWrapper =>
         buf.call(
           nir.Type.Function(
-            selectedValue.ty :: boxedFormalParamTypeRefs,
+            selectedValue.ty :: actualArgs.map(arg =>
+              nir.Type.normalize(arg.ty)
+            ),
             nir.Rt.Object
           ),
           dynMethod,
