@@ -26,32 +26,29 @@
 #include "stackOverflowGuards.h"
 #include <stdatomic.h>
 
-#ifdef ENABLE_GC_STATS
-void CommixGC_FlushStatsSignalSafe(void) {
-    Stats_WriteToFileSignalSafe(heap.stats);
-    int gcThreadCount = heap.gcThreads.count;
-    GCThread *gcThreads = (GCThread *)heap.gcThreads.all;
-    if (gcThreads != NULL) {
-        for (int i = 0; i < gcThreadCount; i++) {
-            Stats_WriteToFileSignalSafe(gcThreads[i].stats);
-        }
-    }
-}
-#endif
-
 void scalanative_afterexit() {
 #ifdef ENABLE_GC_STATS
     Stats_OnExit(heap.stats);
 
     int gcThreadCount = heap.gcThreads.count;
     GCThread *gcThreads = (GCThread *)heap.gcThreads.all;
-    if (gcThreads != NULL) {
-        for (int i = 0; i < gcThreadCount; i++) {
-            Stats_OnExit(gcThreads[i].stats);
-        }
+    for (int i = 0; i < gcThreadCount; i++) {
+        Stats_OnExit(gcThreads[i].stats);
     }
 #endif
 }
+
+#if defined(ENABLE_GC_STATS) && !defined(_WIN32)
+// The files belong to the parent, and its other threads can have been recording
+// or writing at the fork: the child would wait for them for good.
+static void disableStatsAfterFork(void) {
+    heap.stats = NULL;
+    GCThread *gcThreads = (GCThread *)heap.gcThreads.all;
+    for (int i = 0; i < heap.gcThreads.count; i++) {
+        gcThreads[i].stats = NULL;
+    }
+}
+#endif
 
 NOINLINE void scalanative_GC_init() {
     GC_Log_Init();
@@ -72,6 +69,11 @@ NOINLINE void scalanative_GC_init() {
         abort();
 #ifdef ENABLE_GC_STATS
     atexit(scalanative_afterexit);
+#ifndef _WIN32
+    if (heap.stats != NULL &&
+        pthread_atfork(NULL, NULL, disableStatsAfterFork) != 0)
+        abort();
+#endif
 #endif
 }
 

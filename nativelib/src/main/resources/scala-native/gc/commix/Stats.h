@@ -5,10 +5,10 @@
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
-#include <stdio.h>
 #include <time.h>
 #include "shared/Time.h"
 #include "shared/GCConfig.h"
+#include "immix_commix/StatsFile.h"
 
 #define MUTATOR_THREAD_ID -1
 
@@ -49,13 +49,10 @@ typedef enum {
 } eventType;
 
 typedef struct {
-#ifdef _WIN32
-    FILE *outFile;
-#else
-    int outFd;
-#endif
-    atomic_flag lock;
-    uint64_t events;
+    StatsFile file;
+    // Mutators sweeping lazily record events of the same stats. Never held
+    // while writing to the file.
+    atomic_flag recording;
     int8_t gc_thread;
     uint8_t event_types[STATS_MEASUREMENTS];
     uint64_t start_ns[STATS_MEASUREMENTS];
@@ -71,9 +68,10 @@ bool Stats_Init(Stats *stats, const char *statsFile, int8_t gc_thread);
 void Stats_RecordEvent(Stats *stats, eventType eType, uint64_t start_ns,
                        uint64_t end_ns);
 void Stats_OnExit(Stats *stats);
+// A safepoint, see StatsFile_write
 void Stats_WriteToFile(Stats *stats);
-void Stats_WriteToFileSignalSafe(Stats *stats);
-void Stats_InstallSignalHandlers(void (*flushAllSignalSafe)(void));
+// Before a mutator records events in managed code, where it cannot write them
+void Stats_WriteIfHalfFull(Stats *stats);
 
 void Stats_CollectionStarted(Stats *stats);
 
@@ -90,13 +88,9 @@ typedef void *eventType;
 // it is always NULL no need to read the expression
 #define Stats_OrNull(S) NULL
 #define Stats_DefineOrNothing(D, S)
-static inline void Stats_WriteToFile(Stats *stats) { (void)stats; }
-static inline void Stats_WriteToFileSignalSafe(Stats *stats) { (void)stats; }
-static inline void
-Stats_InstallSignalHandlers(void (*flushAllSignalSafe)(void)) {
-    (void)flushAllSignalSafe;
-}
-static inline void Stats_CollectionStarted(Stats *stats) { (void)stats; }
+static inline void Stats_WriteToFile(Stats *stats) {}
+#define Stats_WriteIfHalfFull(S)
+static inline void Stats_CollectionStarted(Stats *stats) {}
 
 #endif // ENABLE_GC_STATS
 

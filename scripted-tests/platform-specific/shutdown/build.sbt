@@ -242,3 +242,95 @@ runTestSignalShutdown := {
     }
   }
 }
+
+val runTestGCStats = taskKey[Unit](
+  "test GC stats keep shutdown hooks, forks and collections working"
+)
+runTestGCStats := {
+  if (isWindows)
+    System.err.println("Not testing GC stats with signals and forks on Windows")
+  else {
+    implicit val conv: xsbti.FileConverter = Keys.fileConverter.value
+    val cmd = nativeExecutable((Compile / nativeLink).value).toString
+    val dir = Files.createTempDirectory("gc-stats")
+
+    def start(mode: String, stats: java.nio.file.Path): Process = {
+      val builder = new ProcessBuilder(cmd, mode)
+        .redirectError(ProcessBuilder.Redirect.INHERIT)
+      builder.environment().put("GC_STATS_FILE", stats.toString)
+      builder.environment().put("SCALANATIVE_GC_SYNC_TIMEOUT_MS", "2000")
+      builder.start()
+    }
+    def stdoutOf(proc: Process) = new java.io.BufferedReader(
+      new java.io.InputStreamReader(proc.getInputStream())
+    )
+    def awaitExit(mode: String, proc: Process, expected: Int): Unit = {
+      assert(proc.waitFor(30, TimeUnit.SECONDS), s"$mode: hung")
+      assert(proc.exitValue == expected, s"$mode: exit ${proc.exitValue}")
+    }
+    def checkRows(mode: String, content: String): Unit = {
+      assert(content.endsWith("\n"), s"$mode: incomplete row")
+      val lines = content.split("\n").toList
+      assert(lines.size > 1, s"$mode: no rows")
+      val columns = lines.head.count(_ == ',')
+      assert(columns == 3, s"$mode: header ${lines.head}")
+      lines.tail
+        .find(!_.matches("([a-z_]+,-?[0-9]+|[0-9]+,[0-9]+),[0-9]+,[0-9]+"))
+        .foreach(line => throw new AssertionError(s"$mode: broken row $line"))
+    }
+    def read(path: java.nio.file.Path) = new String(Files.readAllBytes(path))
+
+    // The stats of the first collection must not take the signal over
+    for ((name, number) <- Seq("INT" -> 2, "TERM" -> 15)) {
+      val stats = dir.resolve(name)
+      val proc = start("signal", stats)
+      try {
+        val out = stdoutOf(proc)
+        assert(out.readLine() == "ready", s"SIG$name: not ready")
+        // Already written while the program runs
+        checkRows("running", read(stats))
+        val kill =
+          new ProcessBuilder("kill", s"-$name", proc.pid().toString)
+        assert(kill.start().waitFor() == 0)
+        awaitExit(s"SIG$name", proc, 128 + number)
+        assert(out.readLine() == "hook", s"SIG$name: hook did not run")
+        checkRows(s"SIG$name", read(stats))
+      } finally if (proc.isAlive()) proc.destroyForcibly().waitFor()
+    }
+
+    // The children must not wait for a writer that only the parent has
+    locally {
+      val stats = dir.resolve("fork")
+      val proc = start("fork", stats)
+      try {
+        assert(stdoutOf(proc).readLine() == "done", "fork: a child failed")
+        awaitExit("fork", proc, 0)
+        checkRows("fork", read(stats))
+      } finally if (proc.isAlive()) proc.destroyForcibly().waitFor()
+    }
+
+    // Nobody reads the pipe: its writer stalls, the other threads go on
+    locally {
+      val pipe = dir.resolve("pipe")
+      assert(new ProcessBuilder("mkfifo", pipe.toString).start().waitFor() == 0)
+      val proc = start("stalled", pipe)
+      try {
+        val in = Files.newInputStream(pipe)
+        try {
+          assert(stdoutOf(proc).readLine() == "done", "stalled: aborted")
+          val content = new java.io.ByteArrayOutputStream()
+          val buffer = new Array[Byte](8192)
+          Iterator
+            .continually(in.read(buffer))
+            .takeWhile(_ >= 0)
+            .foreach(content.write(buffer, 0, _))
+          awaitExit("stalled", proc, 0)
+          checkRows(
+            "stalled",
+            content.toString("UTF-8").replaceAll("\n+", "\n")
+          )
+        } finally in.close()
+      } finally if (proc.isAlive()) proc.destroyForcibly().waitFor()
+    }
+  }
+}

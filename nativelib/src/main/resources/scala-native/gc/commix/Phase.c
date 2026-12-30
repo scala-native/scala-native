@@ -190,10 +190,6 @@ void Phase_SweepDone(Heap *heap, Stats *stats) {
         if (heap->stats != NULL) {
             Stats_RecordEvent(stats, event_collection,
                               heap->stats->collection_start_ns, end_ns);
-            Stats_WriteToFile(stats);
-            if (stats != Stats_OrNull(heap->stats)) {
-                Stats_WriteToFile(Stats_OrNull(heap->stats));
-            }
         }
 
         jmx_stats_record_collection(heap->gcCollectionStart_ns,

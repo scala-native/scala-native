@@ -23,11 +23,13 @@
 #include "nativeThreadTLS.h"
 #include <assert.h>
 
-void ImmixGC_FlushStatsSignalSafe(void) {
-    Stats_WriteToFileSignalSafe(heap.stats);
-}
-
 void scalanative_afterexit() { Stats_OnExit(heap.stats); }
+
+#ifndef _WIN32
+// The file belongs to the parent, and another thread of it can have been
+// writing at the fork: the child would wait for that thread for good.
+static void disableStatsAfterFork(void) { heap.stats = NULL; }
+#endif
 
 NOINLINE void scalanative_GC_init() {
     GC_Log_Init();
@@ -49,6 +51,11 @@ NOINLINE void scalanative_GC_init() {
     if (customRoots == NULL)
         abort();
     atexit(scalanative_afterexit);
+#ifndef _WIN32
+    if (heap.stats != NULL &&
+        pthread_atfork(NULL, NULL, disableStatsAfterFork) != 0)
+        abort();
+#endif
 }
 
 GC_ALLOC_INLINE void *scalanative_GC_alloc_small(Rtti *info, size_t size) {

@@ -157,6 +157,8 @@ void *GCThread_loop(void *arg) {
             // The next collection does not have to wait for the write
             thread->active = false;
             Stats_WriteToFile(stats);
+            // The sweeps of the mutators
+            Stats_WriteToFile(Stats_OrNull(heap->stats));
             break;
         }
         // hard fence before proceeding with the next phase
@@ -199,6 +201,8 @@ void *GCThread_loopMaster(void *arg) {
             // The next collection does not have to wait for the write
             thread->active = false;
             Stats_WriteToFile(stats);
+            // The sweeps of the mutators
+            Stats_WriteToFile(Stats_OrNull(heap->stats));
             break;
         }
         // hard fence before proceeding with the next phase
