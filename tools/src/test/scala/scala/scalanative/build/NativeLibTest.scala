@@ -51,6 +51,11 @@ class NativeLibTest {
     target.toFile.setWritable(false)
     try replace(target, "b.c")
     finally target.toFile.setWritable(true)
+    // The new hash is written only after a complete cleanup
+    assumeFalse(
+      "Permissions do not prevent deletion",
+      IO.readFully(target.resolve("hash")).contains("b.c")
+    )
 
     assertTrue("reverted sources", replace(target, "a.c"))
     assertTrue(Files.exists(target.resolve("src/a.c")))
