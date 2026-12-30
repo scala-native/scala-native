@@ -1066,19 +1066,23 @@ void __continuation_resume_impl(void *tail, Continuation *continuation,
 #undef jmpbuf_fix
 }
 
-/* Resumes the continuation right below this frame and stores what it returns.
- * If its frames would be misaligned there, only tells how many bytes lower they
- * have to be. The frame has a fixed size: registers other than the stack and
- * frame pointers are lost when the fragment returns, and a base pointer could
- * be one of them. */
-NO_SANITIZE __noinline static size_t
-resume_below(Continuation *continuation, void *out, void **resume_result) {
+/* Returned by `resume_below` when it does not resume. */
+static char misaligned_frames;
+
+/* Resumes the continuation right below this frame, or returns
+ * `misaligned_frames` if its frames would be misaligned there.
+ *
+ * This frame and the ones of its callers can be captured and moved while the
+ * continuation runs. They must not keep addresses of the stack, except for
+ * handlers, or have a dynamic size, which needs a frame pointer: only builds
+ * with frame records update it. */
+NO_SANITIZE __noinline static void *resume_below(Continuation *continuation,
+                                                 void *out) {
 #if !defined(__i386__)
-    size_t misaligned = fragment_misalignment(
-        continuation, (uintptr_t)_lh_get_sp() - RESUME_ENTRY_FRAME -
-                          (uintptr_t)continuation->size);
-    if (misaligned != 0)
-        return misaligned;
+    uintptr_t target = (uintptr_t)_lh_get_sp() - RESUME_ENTRY_FRAME -
+                       (uintptr_t)continuation->size;
+    if (fragment_misalignment(continuation, target) != 0)
+        return &misaligned_frames;
 #endif
     /*
      * Why we need a setjmp/longjmp.
@@ -1111,8 +1115,7 @@ resume_below(Continuation *continuation, void *out, void **resume_result) {
         }
         scalanative_continuation_exception_handler_set(
             previous_exception_handler);
-        *resume_result = scalanative_continuation_exception_to_failure(caught);
-        return 0;
+        return scalanative_continuation_exception_to_failure(caught);
     }
 #if defined(SCALANATIVE_USING_CPP_EXCEPTIONS) || defined(_WIN32)
     scalanative_terminate_handler_install();
@@ -1138,27 +1141,45 @@ resume_below(Continuation *continuation, void *out, void **resume_result) {
         result = _lh_resume_entry(reserved, continuation, (void *)resume_out);
         handler_head_longjmp(1, label);
     }
-    handlers_store((Handler *)saved_handlers);
+    // Not `saved_handlers`: when this frame was captured and moved, only the
+    // links between handlers were updated.
+    handlers_store(h.next);
     resume_handler_pushed = 0;
     scalanative_continuation_exception_handler_set(
         previous_exception_handler); /* normal return path */
 
-    *resume_result = (void *)result;
-    return 0;
+    return (void *)result;
 }
+
+/* Calls `resume_below` from a frame that is larger by `SIZE`. The frames differ
+ * by 16 bytes, so one of the four is right for any alignment. */
+#define RESUME_PADDED(SIZE)                                                    \
+    __attribute__((disable_tail_calls)) NO_SANITIZE __noinline static void *   \
+    resume_padded_##SIZE(Continuation *continuation, void *out) {              \
+        char padding[SIZE];                                                    \
+        /* Keeps the whole array */                                            \
+        __asm__ volatile("" : : "r"(padding) : "memory");                      \
+        return resume_below(continuation, out);                                \
+    }
+RESUME_PADDED(16)
+RESUME_PADDED(32)
+RESUME_PADDED(48)
+RESUME_PADDED(64)
+#undef RESUME_PADDED
 
 void *scalanative_continuation_multishot_resume(Continuation *continuation,
                                                 void *out) {
-    void *result = NULL;
-    size_t misaligned = resume_below(continuation, out, &result);
-    if (misaligned != 0) {
-        // The write keeps the allocation, which moves the frame of the callee
-        *(volatile char *)__builtin_alloca(misaligned) = 0;
-        misaligned = resume_below(continuation, out, &result);
-        if (misaligned != 0)
-            DELIMCC_ERROR_ABORT("continuation_resume: misaligned by %lu\n",
-                                (unsigned long)misaligned);
-    }
+    void *result = resume_below(continuation, out);
+    if (result == &misaligned_frames)
+        result = resume_padded_16(continuation, out);
+    if (result == &misaligned_frames)
+        result = resume_padded_32(continuation, out);
+    if (result == &misaligned_frames)
+        result = resume_padded_48(continuation, out);
+    if (result == &misaligned_frames)
+        result = resume_padded_64(continuation, out);
+    if (result == &misaligned_frames)
+        DELIMCC_ERROR_ABORT("continuation_resume: misaligned frames\n");
     return result;
 }
 

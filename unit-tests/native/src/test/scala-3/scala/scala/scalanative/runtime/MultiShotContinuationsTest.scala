@@ -66,6 +66,11 @@ class MultiShotContinuationsTest extends ContinuationsApiTest:
       assertEquals(depth + 1, result)
       assertEquals(depth + 2, Continuations.single.boundary[Int](resume(2)))
 
+  @noinline @nooptimize
+  private def resumeAt(depth: Int, resume: Int => Int, arg: Int): Int =
+    if depth == 0 then resume(arg)
+    else resumeAt(depth - 1, resume, arg + 1) - 1
+
   /** Resumes with the stack pointer at different distances from the place where
    *  the continuation was captured.
    */
@@ -74,11 +79,6 @@ class MultiShotContinuationsTest extends ContinuationsApiTest:
         Int
       ] ?=> Int
   ): Unit =
-    @noinline @nooptimize
-    def resumeAt(depth: Int, resume: Int => Int, arg: Int): Int =
-      if depth == 0 then resume(arg)
-      else resumeAt(depth - 1, resume, arg + 1) - 1
-
     val values = scala.Array.tabulate(16)(_ * 3)
     var resume: Int => Int = null
     assertEquals(-1, boundary[Int](suspended(values, resume = _)))
@@ -92,6 +92,24 @@ class MultiShotContinuationsTest extends ContinuationsApiTest:
           expected + 7,
           onThread(stackSize * 1024)(resumeAt(3, resume, 7))
         )
+
+  // The frames that resumed the inner continuation are moved with the outer one
+  @Test def movesFramesOfResumedContinuations(): Unit =
+    if isMultiShotContinuationsSupported then
+      var outerLabel: Option[BoundaryLabel[Int]] = None
+      var inner, outer: Int => Int = null
+      boundary[Int] {
+        val x = suspend[Int, Int] { k => inner = k; 0 }
+        val y = suspend[Int, Int] { k => outer = k; -1 }(using outerLabel.get)
+        x + y
+      }
+      for innerDepth <- 0 until 4 do
+        val result = boundary[Int] { label ?=>
+          outerLabel = Some(label)
+          resumeAt(innerDepth, inner, 10) + 100
+        }
+        assertEquals(-1, result)
+        for depth <- 0 until 8 do assertEquals(115, resumeAt(depth, outer, 5))
 
   // Functions that spill vectors align their frames to at most 64 bytes
   @Test def keepsAlignmentOfFrames(): Unit =
