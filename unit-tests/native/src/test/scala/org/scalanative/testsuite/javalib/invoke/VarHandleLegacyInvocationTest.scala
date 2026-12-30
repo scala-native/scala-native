@@ -5,10 +5,7 @@ import java.lang.invoke.{MethodHandles, VarHandle}
 import org.junit.Assert._
 import org.junit.Test
 
-/** Native also lowers ordinary varargs calls from older Scala 3 compilers. The
- *  same calls are not executable on the JVM without signature-polymorphic
- *  typing.
- */
+/** Accesses with casted or discarded results */
 class VarHandleLegacyInvocationTest {
   private class Box {
     var value: Int = 7

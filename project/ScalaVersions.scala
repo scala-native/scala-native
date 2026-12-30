@@ -23,9 +23,6 @@ object ScalaVersions {
   val crossScala3 = List(
     extraCrossScalaVersion("3.").toList,
     scala3RCVersions,
-    // windowslib fails to compile with 3.1.{0-1}
-    crossScalaVersions("3.1", 2 to 3),
-    crossScalaVersions("3.2", 0 to 2),
     crossScalaVersions("3.3", 0 to 9), // LTS
     crossScalaVersions("3.4", 0 to 3),
     crossScalaVersions("3.5", 0 to 2),
@@ -46,7 +43,7 @@ object ScalaVersions {
   val scala3: String = crossScala3.last
 
   // The latest version of minimal Scala 3 minor version used to publish artifacts
-  val scala3PublishVersion = "3.1.3"
+  val scala3PublishVersion = "3.3.9"
 
   val sbt10Version: String = "1.12.14"
   val sbt10ScalaVersion: String = scala212

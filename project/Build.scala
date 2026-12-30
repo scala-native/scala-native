@@ -594,10 +594,8 @@ object Build {
       commonJavalibSettings
     )
     .mapBinaryVersions {
-      // Scaladoc in Scala 3 fails to generate documentation in javalib
-      // https://github.com/lampepfl/dotty/issues/16709
-      case "3" => _.settings(disabledDocsSettings)
-      case _   => _.settings(docsSettings)
+      case "3" => _.settings(javalibScala3DocsSettings, javalibDocsSkipInternals)
+      case _   => _.settings(docsSettings, javalibDocsSkipInternals)
     }
     .dependsOn(posixlib, windowslib, clib)
     .withNativeCompilerPlugin
@@ -1162,15 +1160,19 @@ object Build {
       )
 
   lazy val scalaPartest =
-    MultiScalaProject("scalaPartest", base = "scala-partest")
+    MultiScalaProject(
+      "scalaPartest",
+      base = Some(file("scala-partest")),
+      crossVersions = Some(MultiScalaProject.scalaCrossVersions.removed("2.12"))
+    )
       .settings(
+        noPublishSettings,
+        partestSettings,
         scalacOptions --= Seq(
           "-Werror"
         ),
         // Sources of the Scala 3 integration depend on the fetched compiler tests
         bspEnabled := ideScalaVersion.startsWith("2."),
-        noPublishSettings,
-        shouldPartestSetting,
         resolvers += Resolver.typesafeIvyRepo("releases"),
         fetchScalaSource / artifactPath := fileConverter.value.toVirtualFile(
           baseDirectory.value.getParentFile.toPath() / "fetchedSources" / scalaVersion.value
@@ -1178,6 +1180,11 @@ object Build {
         fetchScalaSource := Def.uncached {
           val s = streams.value
           val ver = scalaVersion.value
+          if (shouldPartest.value) {
+            val configs = (ThisBuild / baseDirectory).value / "scala-partest-tests" / "src" / "test" / "resources" /
+              "scala" / "tools" / "partest" / "scalanative"
+            checkPartestScalaVersion(configs / scalaBinaryVersion.value, ver)
+          }
           val trgDir = fileConverter.value.toPath((fetchScalaSource / artifactPath).value).toFile
 
           val (repoURL, ref) = CrossVersion
@@ -1190,10 +1197,6 @@ object Build {
 
           checkoutScalaUpstreamSources(s.log, trgDir, repoURL, ref)
           trgDir
-        },
-        Compile / unmanagedSourceDirectories ++= {
-          if (!shouldPartest.value || scalaBinaryVersion.value == "3") Nil
-          else Seq(sourceDirectory.value / "main" / "new-partest")
         },
         libraryDependencies ++= {
           if (!shouldPartest.value) Nil
@@ -1211,10 +1214,14 @@ object Build {
       .dependsOn(nscPlugin, toolsJVM)
 
   lazy val scalaPartestTests =
-    MultiScalaProject("scalaPartestTests", base = "scala-partest-tests")
+    MultiScalaProject(
+      "scalaPartestTests",
+      base = Some(file("scala-partest-tests")),
+      crossVersions = Some(MultiScalaProject.scalaCrossVersions.removed("2.12"))
+    )
       .settings(
         noPublishSettings,
-        shouldPartestSetting,
+        partestSettings,
         bspEnabled := false,
         Test / fork := true,
         // Override the dependency of partest - see Scala.js issue #1889
@@ -1395,13 +1402,17 @@ object Build {
   )
 
   lazy val scalaPartestRuntime =
-    MultiScalaProject("scalaPartestRuntime", base = "scala-partest-runtime")
-      .settings(noPublishSettings)
+    MultiScalaProject(
+      "scalaPartestRuntime",
+      base = Some(file("scala-partest-runtime")),
+      crossVersions = Some(MultiScalaProject.scalaCrossVersions.removed("2.12"))
+    )
+      .settings(noPublishSettings, partestSettings)
       .zippedSettings(Seq("scalaPartest", "junitRuntime")) {
         case Seq(scalaPartest, junitRuntime) =>
           Def.settings(
             Compile / unmanagedSources ++= {
-              if (!(scalaPartest / shouldPartest).value) Nil
+              if (!shouldPartest.value) Nil
               else {
                 val upstreamDir = (scalaPartest / fetchScalaSource).value
                 CrossVersion
@@ -1421,7 +1432,7 @@ object Build {
               }
             },
             Compile / unmanagedSourceDirectories ++= {
-              if (!(scalaPartest / shouldPartest).value) Nil
+              if (!shouldPartest.value) Nil
               else
                 Seq(
                   (junitRuntime / Compile / scalaSource).value / "org"
@@ -1434,10 +1445,12 @@ object Build {
 
   lazy val scalaPartestJunitTests = MultiScalaProject(
     "scalaPartestJunitTests",
-    base = "scala-partest-junit-tests"
+    base = Some(file("scala-partest-junit-tests")),
+    crossVersions = Some(MultiScalaProject.scalaCrossVersions.removed("2.12"))
   )
     .settings(
       noPublishSettings,
+      partestSettings,
       bspEnabled := false,
       scalacOptions ++= Seq(
         "-language:higherKinds"
@@ -1452,10 +1465,7 @@ object Build {
       ),
       // No control over sources
       nativeConfig ~= { _.withCheckFeatures(false) },
-      testOptions += Tests.Argument(TestFrameworks.JUnit, "-a", "-s"),
-      shouldPartest := {
-        (Test / resourceDirectory).value / scalaVersion.value
-      }.exists()
+      testOptions += Tests.Argument(TestFrameworks.JUnit, "-a", "-s")
     )
     .zippedSettings(scalaPartest) { scalaPartest =>
       Def.settings(
@@ -1464,13 +1474,11 @@ object Build {
           else {
             val upstreamDir = (scalaPartest / fetchScalaSource).value
             CrossVersion.partialVersion(scalaVersion.value) match {
-              case Some((2, 12)) => Seq.empty[File]
-              case Some((3, _))  =>
+              case Some((3, _)) =>
                 Seq(upstreamDir / "library/test/tools/AssertUtil.scala")
               case _ =>
-                Seq(
-                  upstreamDir / "src/testkit/scala/tools/testkit/AssertUtil.scala"
-                )
+                val testkit = upstreamDir / "src/testkit/scala/tools/testkit"
+                Seq("AssertUtil.scala", "ReflectUtil.scala", "TempDir.scala").map(testkit / _)
             }
           }
         },
@@ -1479,7 +1487,7 @@ object Build {
           else {
             val denylist: Set[String] = {
               val versionTestsDir =
-                (Test / resourceDirectory).value / scalaVersion.value
+                (Test / resourceDirectory).value / scalaBinaryVersion.value
               val base =
                 denylistedFromFile(versionTestsDir / "DenylistedTests.txt")
               val requiringMultithreading =

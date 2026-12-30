@@ -14,10 +14,9 @@ import PartestOptions.Selection
  *  repository, e.g. `run/hello.scala` or `run/directory`.
  */
 object TestsSelection {
-  private val resourcesDir =
-    s"/scala/tools/partest/scalanative/${PartestOptions.scalaVersion}"
+  private val resourcesDir = "/scala/tools/partest/scalanative/3"
 
-  /** Tests which cannot succeed, `DenylistedTests.txt` of the tested version */
+  /** Tests which cannot succeed, listed in `DenylistedTests.txt` */
   val denylisted: Set[String] = {
     val path = s"$resourcesDir/DenylistedTests.txt"
     val content = readResource(path).getOrElse(
