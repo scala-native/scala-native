@@ -34,6 +34,26 @@ private[junit] final class JUnitTask(
       bootstrapper: Bootstrapper,
       reporter: Reporter
   ): Unit = {
+    val classMetadata = bootstrapper.testClassMetadata()
+    val allTests = bootstrapper.tests().toList
+    val fqcn = taskDef().fullyQualifiedName()
+    val selectors = taskDef().selectors()
+
+    val selectedTests =
+      if (classMetadata.ignored) Nil
+      else {
+        val globMatched =
+          allTests.filter(t => runSettings.matchesGlob(fqcn, t.name))
+        runSettings.methodFilter(fqcn, allTests.map(_.name), selectors) match {
+          case None                => globMatched
+          case Some(matchesFilter) =>
+            val (matched, rejected) =
+              globMatched.partition(t => matchesFilter(t.name))
+            rejected.foreach(t => reporter.reportIgnored(Some(t.name)))
+            matched
+        }
+      }
+
     reporter.reportRunStarted()
 
     var failed = 0
@@ -41,41 +61,43 @@ private[junit] final class JUnitTask(
     var total = 0
 
     @tailrec
-    def runTests(
-        tests: List[TestMetadata],
-        testClass: TestClassMetadata
-    ): Try[Unit] = {
+    def runTests(tests: List[TestMetadata]): Try[Unit] = {
       val (nextIgnored, other) = tests.span(_.ignored)
 
-      if (testClass.ignored) {
-        reporter.reportIgnored(None)
-        ignored += 1
-        Success(())
-      } else {
-        nextIgnored.foreach(t => reporter.reportIgnored(Some(t.name)))
-        ignored += nextIgnored.size
+      nextIgnored.foreach(t => reporter.reportIgnored(Some(t.name)))
+      ignored += nextIgnored.size
 
-        other match {
-          case t :: ts =>
-            total += 1
+      other match {
+        case t :: ts =>
+          total += 1
 
-            val fc = executeTestMethod(bootstrapper, t, reporter)
-            failed += fc
-            runTests(ts, testClass)
+          val fc = executeTestMethod(bootstrapper, t, reporter)
+          failed += fc
+          runTests(ts)
 
-          case Nil =>
-            Success(())
-        }
+        case Nil =>
+          Success(())
       }
     }
 
-    val result = runTestLifecycle {
-      Success(())
-    } { _ => catchAll(bootstrapper.beforeClass()) } { _ =>
-      runTests(bootstrapper.tests().toList, bootstrapper.testClassMetadata())
-    } { _ => catchAll(bootstrapper.afterClass()) }
+    // Like on JVM, a glob can only match an ignored class by the class name
+    if (classMetadata.ignored && runSettings.matchesGlob(fqcn)) {
+      reporter.reportIgnored(None)
+      ignored += 1
+    }
 
-    val (errors, timeInSeconds) = result
+    // Like on JVM, @BeforeClass and @AfterClass only run if a test runs
+    val (errors, timeInSeconds) =
+      if (selectedTests.forall(_.ignored)) {
+        runTests(selectedTests)
+        (Nil, 0.0)
+      } else {
+        runTestLifecycle {
+          Success(())
+        } { _ => catchAll(bootstrapper.beforeClass()) } { _ =>
+          runTests(selectedTests)
+        } { _ => catchAll(bootstrapper.afterClass()) }
+      }
 
     errors match {
       case e :: Nil if isAssumptionViolation(e) =>

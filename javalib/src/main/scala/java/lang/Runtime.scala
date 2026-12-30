@@ -170,15 +170,12 @@ class Runtime private () {
         CFuncPtr.fromPtr[CFuncPtr1[CInt, Unit]](
           SignalDispatcher.init(pipe.writeFd)
         )
-      val dispatcher = new Thread(
-        null,
-        () => dispatchSignals(readFd),
-        "Signal Dispatcher",
-        0L,
-        false
-      )
-      dispatcher.setDaemon(true)
-      dispatcher.startInternal()
+      Thread
+        .ofPlatform()
+        .name("Signal Dispatcher")
+        .daemon()
+        .inheritInheritableThreadLocals(false)
+        .startInternal(() => dispatchSignals(readFd))
       handler
     } catch {
       case _: RuntimeException =>

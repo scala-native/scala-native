@@ -52,12 +52,7 @@ private[java] object DefaultVirtualThreadScheduler extends VirtualThreadSchedule
       val executor: ScheduledThreadPoolExecutor =
         new ScheduledThreadPoolExecutor(
           1,
-          task => {
-            val t = new Thread(task)
-            t.setName("VirtualThread-unparker")
-            t.setDaemon(true)
-            t
-          }
+          Thread.ofPlatform().name("VirtualThread-unparker").daemon().factory()
         )
       executor.setRemoveOnCancelPolicy(true)
       executor

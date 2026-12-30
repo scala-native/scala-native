@@ -55,10 +55,10 @@ A Linux example on system with 4 CPUs:
 
     $ # on command line, with project root as current working directory.
     $ find sandbox/.3/target -name "*.ll"
-    sandbox/.3/target/scala-3.1.3/native/3.ll
-    sandbox/.3/target/scala-3.1.3/native/2.ll
-    sandbox/.3/target/scala-3.1.3/native/1.ll
-    sandbox/.3/target/scala-3.1.3/native/0.ll
+    sandbox/.3/target/scala-3.3.9/native/3.ll
+    sandbox/.3/target/scala-3.3.9/native/2.ll
+    sandbox/.3/target/scala-3.3.9/native/1.ll
+    sandbox/.3/target/scala-3.3.9/native/0.ll
 
 Any method, including the `main` method, might be defined in any of
 these files. [Appendix A](./appendices.md#appendix-a-finding-main-methods-in-ll-files) will help

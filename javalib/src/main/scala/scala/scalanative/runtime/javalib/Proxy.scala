@@ -69,4 +69,7 @@ object Proxy {
   }
 
   def ensureMonitorsLoaded(): Unit = monitor.BasicMonitor.ensureLoaded()
+
+  def installBuiltinIOPoller(): Unit =
+    IOPoller.builtin = scala.scalanative.runtime.io.BuiltinIOPoller
 }

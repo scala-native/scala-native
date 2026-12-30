@@ -39,7 +39,7 @@ object Settings {
   )
 
   lazy val shouldPartest = settingKey[Boolean](
-    "Whether we should partest the current scala version (or skip if we can't)"
+    "Whether we should partest the current scala version: the latest one in its binary version"
   )
 
   lazy val javaVersion = settingKey[Int](
@@ -214,20 +214,6 @@ object Settings {
       exportJars := true, // required so ScalaDoc linking works
       // Don't fail on Scaladoc warnings (e.g., unresolved links to Java classes)
       Compile / doc / scalacOptions --= Seq("-Werror"),
-      Compile / doc / scalacOptions --= scalaVersionsDependendent(
-        scalaVersion.value
-      )(Seq.empty[String]) {
-        case (3, 0 | 1) =>
-          val prev = (Compile / doc / scalacOptions).value
-          val version = scalaVersion.value
-          // Remove all plugins as they lead to throwing exceptions by the compiler
-          // Bug was fixes in 3.1.1
-          if (version.startsWith("3.1.") &&
-              version.stripPrefix("3.1.").takeWhile(_.isDigit).toInt < 1)
-            prev.filter(_.contains("-Xplugin"))
-          else Seq.empty
-        case (3, _) => Seq.empty
-      },
       // Add Java Scaladoc mapping
       apiMappings ++= Def.uncached {
         val optRTJar = {
@@ -277,6 +263,81 @@ object Settings {
 
   lazy val disabledDocsSettings = Def.settings(
     Compile / doc / sources := Nil
+  )
+
+  /** Scaladoc 3 prefers JDK classes over the ones defined in javalib and fails
+   *  on members missing in the JDK, so it is run by a dedicated launcher, see
+   *  https://github.com/scala/scala3/issues/16709
+   *
+   *  Generated only for the published artifacts. The launcher does not work
+   *  since Scala 3.8.2, which always reads the classes of the running JDK
+   *  first.
+   */
+  lazy val javalibScala3DocsSettings: Seq[Setting[_]] = Def.settings(
+    Compile / doc / sources := {
+      val prev = (Compile / doc / sources).value
+      if (scalaVersion.value == ScalaVersions.scala3PublishVersion) prev
+      else Nil
+    },
+    Compile / doc := Def.uncached {
+      val log = streams.value.log
+      val converter = fileConverter.value
+      val out = (Compile / doc / target).value
+      val hasSources = (Compile / doc / sources).value.nonEmpty
+      val launcher =
+        (ThisBuild / baseDirectory).value / "project" / "scaladoc" / "JavalibScaladoc.scala"
+      val scaladocJars = (Compile / doc / scalaInstance).value.allJars.toSeq
+      val classpath = (Compile / dependencyClasspath).value
+        .map(entry => converter.toPath(entry.data).toFile)
+      val classes = (Compile / classDirectory).value
+      val _ = (Compile / compile).value
+      val apiOptions = Opts.doc.externalAPIScala3(
+        (Compile / doc / apiMappings).value.map {
+          case (ref, api) => converter.toPath(ref).toFile -> api
+        }
+      )
+      // Not used when reading TASTy
+      val ignoredOptions = Seq("-Xplugin", "-P:", "-Wconf")
+      val options = (Compile / doc / scalacOptions).value
+        .filterNot(opt => ignoredOptions.exists(opt.startsWith(_)))
+
+      IO.delete(out)
+      IO.createDirectory(out)
+      if (hasSources) IO.withTemporaryDirectory { tmp =>
+        val exitCode = Fork.java(
+          ForkOptions()
+            .withOutputStrategy(LoggedOutput(log))
+            .withRunJVMOptions(
+              Vector("-Xmx2G", "-Xss4M", "-cp", Path.makeString(scaladocJars))
+            ),
+          Seq(
+            "dotty.tools.scripting.Main",
+            "-usejavacp",
+            "-script",
+            launcher.getAbsolutePath,
+            classes.getAbsolutePath,
+            (tmp / "java.base.jar").getAbsolutePath,
+            "-d",
+            out.getAbsolutePath,
+            "-classpath",
+            Path.makeString(classpath)
+          ) ++ options ++ apiOptions
+        )
+        if (exitCode != 0)
+          sys.error(s"Scaladoc for javalib failed with exit code $exitCode")
+      }
+      out
+    }
+  )
+
+  /** Leaves out javalib packages that are not a part of the JDK API */
+  lazy val javalibDocsSkipInternals: Seq[Setting[_]] = Def.settings(
+    Compile / doc / scalacOptions ++= {
+      if (scalaVersion.value.startsWith("3."))
+        // -skip-by-id does not skip nested packages
+        Seq("-skip-by-regex:(niocharset|scala\\.scalanative)(\\..*)?")
+      else Seq("-skip-packages", "niocharset:scala.scalanative")
+    }
   )
 
   // MiMa
@@ -570,13 +631,11 @@ object Settings {
       val sharedTestsDir = testsRootDir / "shared/src/test"
       val `sources 2.12+` = Seq(sharedTestsDir / "scala-2.12+")
       val `sources 2.13+` = `sources 2.12+` :+ sharedTestsDir / "scala-2.13+"
-      val `sources 3.2+` = `sources 2.13+` :+ sharedTestsDir / "scala-3.2"
       val extraSharedDirectories =
         scalaVersionsDependendent(scalaVersion.value)(Seq.empty[File]) {
           case (2, 12) => `sources 2.12+`
           case (2, 13) => `sources 2.13+`
-          case (3, 1)  => `sources 2.13+`
-          case (3, _)  => `sources 3.2+`
+          case (3, _)  => `sources 2.13+`
         }
       val sharedScalaSources =
         scalaVersionDirectories(sharedTestsDir, "scala", scalaVersion.value)
@@ -1041,8 +1100,8 @@ object Settings {
       // Scala.js always uses the same version of sources as used in the runtime
       // In Scala Native to 0.4.x we don't make a full cross version of Scala standard library
       // This means we need to have only 1 version of scalalib to not break current build tools
-      // We cannot publish artifacts with 3.2.x, becouse it would not be usable from 3.1.x projects
-      // Becouse of that we compile Scala 3.2.x or newer sources with 3.1.3 compiler
+      // We cannot publish artifacts with 3.4.x or newer, because it would not be usable from 3.3.x projects
+      // Because of that we compile Scala 3.4.x or newer sources with the 3.3.x compiler
       // In theory we can enforce usage of latest version of Scala for compiling only scalalib module,
       // as we don't store .tasty or .class files. This solution however might be more complicated and usnafe
       fetchScalaSource := Def.uncached {
@@ -1367,13 +1426,24 @@ object Settings {
   )
 
 // Partests
-  def shouldPartestSetting: Seq[Def.Setting[_]] = {
-    Def.settings(
-      shouldPartest := {
-        baseDirectory.value.getParentFile.getParentFile / "scala-partest-tests" / "src" / "test" / "resources" /
-          "scala" / "tools" / "partest" / "scalanative" / scalaVersion.value
-      }.exists()
-    )
+  def partestSettings: Seq[Def.Setting[_]] = Def.settings(
+    shouldPartest := MultiScalaProject.scalaVersions
+      .get(scalaBinaryVersion.value)
+      .contains(scalaVersion.value)
+  )
+
+  /** Lists of disabled tests match a single version of Scala, recorded in the
+   *  `scala-version.txt` file
+   */
+  def checkPartestScalaVersion(configDir: File, scalaVersion: String): Unit = {
+    val versionFile = configDir / "scala-version.txt"
+    val expected = IO.read(versionFile).trim
+    if (expected != scalaVersion)
+      throw new MessageOnlyException(
+        s"""|Partests are configured for Scala $expected, but the build uses Scala $scalaVersion.
+            |Set the version in $versionFile and review the disabled tests
+            |and expected outputs of scalaPartestTests and scalaPartestJunitTests""".stripMargin
+      )
   }
 
   def scalaNativeCompilerOptions(options: String*): Seq[String] = {
