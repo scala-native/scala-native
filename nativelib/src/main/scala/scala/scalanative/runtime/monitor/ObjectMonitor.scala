@@ -551,9 +551,10 @@ private[monitor] class ObjectMonitor(obj: Object)
     // ownership while unmounted (a carrier task or pinned VT arriving later on
     // a single-carrier pool would deadlock waiting for the unmounted owner) and
     // instead use release-based onExit guarded by a bounded anti-barge lease.
-    @alwaysinline def handOffToStarving(): Boolean = {
+    @alwaysinline def handOffToStarving(): Int = {
       val starving = starvingThread
-      starving != null && {
+      if (starving == null) HandOff.None
+      else {
         // From the oldest one: it was woken first, so it is most likely starving
         var found = linkEntryList()
         while (found != null &&
@@ -564,7 +565,7 @@ private[monitor] class ObjectMonitor(obj: Object)
         if (found == null) {
           starvingLeaseStartNanos = 0L
           starvingThread = null
-          false
+          HandOff.None
         } else {
           starving match {
             case _: VirtualThread if !found.pinnedVirtualThread =>
@@ -578,8 +579,11 @@ private[monitor] class ObjectMonitor(obj: Object)
                 lastLeaseStartNanos = now
                 starvingLeaseStartNanos = now
               }
-              if (!alreadyWoken) onExit(found)
-              !alreadyWoken
+              if (alreadyWoken) HandOff.AlreadyWoken
+              else {
+                onExit(found)
+                HandOff.Done
+              }
             case _
                 if !found.casState(
                   WaiterNode.InEnterQueue,
@@ -588,7 +592,7 @@ private[monitor] class ObjectMonitor(obj: Object)
               // Failed to enter in the meantime
               starvingLeaseStartNanos = 0L
               starvingThread = null
-              false
+              HandOff.None
             case _ =>
               starvingLeaseStartNanos = 0L
               starvingThread = null
@@ -596,7 +600,7 @@ private[monitor] class ObjectMonitor(obj: Object)
               ownerThread.atomic.store(starving, MemoryOrder.Release)
               Fence.thread()
               wakePlatformWaiter(starving)
-              true
+              HandOff.Done
           }
         }
       }
@@ -604,8 +608,13 @@ private[monitor] class ObjectMonitor(obj: Object)
 
     var looping = true
     while (looping) {
-      if (handOffToStarving()) looping = false
-      else if (successorThread == null) {
+      val handOff = handOffToStarving()
+      if (handOff == HandOff.Done) looping = false
+      // The starving one can take back its nomination at any time, to look at
+      // the monitor once more and then sleep. Nobody else must be woken in its
+      // place: the lease would keep that one out, and all would sleep. Whether
+      // it still is the successor is checked after the release below.
+      else if (handOff == HandOff.None && successorThread == null) {
         val oldest = findOldestEntrant()
         if (oldest != null) {
           onExit(oldest)
@@ -1001,6 +1010,9 @@ private[monitor] class ObjectMonitor(obj: Object)
     // by the last one that rejected the wake, not by their position.
     var rejected: WaiterNode = null
     var done = false
+    // The starving one might not be about to run: no lease may keep out the
+    // entrant woken instead.
+    starvingLeaseStartNanos = 0L
     Fence.thread()
     while (!done && !isDeflated && (ownerThread eq null) &&
         (successorThread eq null)) {
@@ -1228,6 +1240,13 @@ private object ObjectMonitor {
    */
   @volatile var KeptAfterContentionNanos = 50000000L
   final val ExitsPerClockRead = 16
+
+  /** What an exiting owner did for the starving thread */
+  private object HandOff {
+    final val None = 0 // No starving thread, wake the oldest one
+    final val AlreadyWoken = 1 // Not run yet since it was woken before
+    final val Done = 2 // Woken, the monitor is released
+  }
 
   final class ResumeSlot(val resume: () => Unit, val generation: Long)
 
