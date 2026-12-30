@@ -636,10 +636,12 @@ void *scalanative_continuation_multishot_suspend(ContinuationBoundaryLabel b,
 // which Windows frames with exception handlers always use. The saved ones
 // that point into the fragment are moved with it. The unwind info tells where
 // each frame saved them, starting from the point of suspend in `buf`, up to
-// the bottom frame, which returns to `stop`. It does not tell their types: as
-// in jmpbuf_fix, an integer equal to an address of the fragment moves too.
+// the end of the fragment. The return address of the bottom frame does not tell
+// where that is: continuations resumed within the fragment return to the same.
+// The unwind info does not tell their types: as in jmpbuf_fix, an integer equal
+// to an address of the fragment moves too.
 static void rebase_saved_registers(lh_jmp_buf buf, void *old_top,
-                                   ptrdiff_t size, void *new_top, void *stop) {
+                                   ptrdiff_t size, void *new_top) {
     uintptr_t old_lo = (uintptr_t)old_top, old_hi = old_lo + size;
     uintptr_t new_lo = (uintptr_t)new_top, new_hi = new_lo + size;
     CONTEXT ctx = {0};
@@ -674,8 +676,7 @@ static void rebase_saved_registers(lh_jmp_buf buf, void *old_top,
 #define saved_slot(ptrs, i) ((&(ptrs).X19)[i])
 #define saved_reg(ctx, i) ((&(ctx).X[19])[i])
 #endif
-    while (pc_of(ctx) != (DWORD64)stop && sp_of(ctx) >= new_lo &&
-           sp_of(ctx) < new_hi) {
+    while (sp_of(ctx) >= new_lo && sp_of(ctx) < new_hi) {
         DWORD64 image;
         PRUNTIME_FUNCTION fn = RtlLookupFunctionEntry(pc_of(ctx), &image, NULL);
         if (fn == NULL)
@@ -1055,7 +1056,7 @@ void __continuation_resume_impl(void *tail, Continuation *continuation,
 #endif
 #ifdef _WIN32
     rebase_saved_registers(return_buf, continuation->stack_top,
-                           continuation->size, target, ret_addr);
+                           continuation->size, target);
 #endif
     _lh_longjmp(return_buf, 1);
 #undef fixed_addr
@@ -1154,12 +1155,13 @@ NO_SANITIZE __noinline static void *resume_below(Continuation *continuation,
 /* Calls `resume_below` from a frame that is larger by `SIZE`. The frames differ
  * by 16 bytes, so one of the four is right for any alignment. */
 #define RESUME_PADDED(SIZE)                                                    \
-    __attribute__((disable_tail_calls)) NO_SANITIZE __noinline static void *   \
-    resume_padded_##SIZE(Continuation *continuation, void *out) {              \
+    NO_SANITIZE __noinline static void *resume_padded_##SIZE(                  \
+        Continuation *continuation, void *out) {                               \
         char padding[SIZE];                                                    \
-        /* Keeps the whole array */                                            \
+        void *result = resume_below(continuation, out);                        \
+        /* Keeps the whole array and this frame during the call */             \
         __asm__ volatile("" : : "r"(padding) : "memory");                      \
-        return resume_below(continuation, out);                                \
+        return result;                                                         \
     }
 RESUME_PADDED(16)
 RESUME_PADDED(32)
