@@ -25,7 +25,12 @@ def main(
 
   val partestTestsDir = pwd / "scala-partest-tests" /
     RelPath("src/test/resources") /
-    RelPath("scala/tools/partest/scalanative") / scalaVersion
+    RelPath("scala/tools/partest/scalanative/2.13")
+  val configVersion = read(partestTestsDir / "scala-version.txt").trim
+  require(
+    scalaVersion == configVersion,
+    s"Only results of Scala 2.13 partests, configured for $configVersion, can be processed, got $scalaVersion"
+  )
 
   val partestSourcesDir =
     pwd / "scala-partest" / "fetchedSources" / scalaVersion

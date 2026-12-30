@@ -6,6 +6,8 @@ import java.io.File
 import os._
 
 val partestSourcesDirs = pwd / "scala-partest" / "fetchedSources"
+val partestConfigDirs = pwd / "scala-partest-tests" /
+  RelPath("src/test/resources/scala/tools/partest/scalanative")
 
 /** Tool used to check integrity of files defined in partest tests and thoose
  *  actually defined in Scala (partest) repository. It allows to check which
@@ -14,16 +16,13 @@ val partestSourcesDirs = pwd / "scala-partest" / "fetchedSources"
  */
 @main def checkAllFiles() =
   os
-    .list(partestSourcesDirs)
-    .ensuring(_.nonEmpty, "Not found any Scala sources directories")
-    .map(_.last)
+    .list(partestConfigDirs)
+    .ensuring(_.nonEmpty, "Not found any partest config directories")
     .foreach(checkFiles)
 
-def checkFiles(scalaVersion: String): Unit = {
+def checkFiles(partestTestsDir: os.Path): Unit = {
+  val scalaVersion = read(partestTestsDir / "scala-version.txt").trim
   println(s"Checking $scalaVersion")
-  val partestTestsDir = pwd / "scala-partest-tests" /
-    RelPath("src/test/resources") /
-    RelPath("scala/tools/partest/scalanative") / scalaVersion
 
   val partestSourcesDir = partestSourcesDirs / scalaVersion
   val testFiles =

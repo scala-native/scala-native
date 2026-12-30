@@ -39,7 +39,7 @@ object Settings {
   )
 
   lazy val shouldPartest = settingKey[Boolean](
-    "Whether we should partest the current scala version (or skip if we can't)"
+    "Whether we should partest the current scala version: the latest one in its binary version"
   )
 
   lazy val javaVersion = settingKey[Int](
@@ -1426,13 +1426,24 @@ object Settings {
   )
 
 // Partests
-  def shouldPartestSetting: Seq[Def.Setting[_]] = {
-    Def.settings(
-      shouldPartest := {
-        baseDirectory.value.getParentFile.getParentFile / "scala-partest-tests" / "src" / "test" / "resources" /
-          "scala" / "tools" / "partest" / "scalanative" / scalaVersion.value
-      }.exists()
-    )
+  def partestSettings: Seq[Def.Setting[_]] = Def.settings(
+    shouldPartest := MultiScalaProject.scalaVersions
+      .get(scalaBinaryVersion.value)
+      .contains(scalaVersion.value)
+  )
+
+  /** Lists of disabled tests match a single version of Scala, recorded in the
+   *  `scala-version.txt` file
+   */
+  def checkPartestScalaVersion(configDir: File, scalaVersion: String): Unit = {
+    val versionFile = configDir / "scala-version.txt"
+    val expected = IO.read(versionFile).trim
+    if (expected != scalaVersion)
+      throw new MessageOnlyException(
+        s"""|Partests are configured for Scala $expected, but the build uses Scala $scalaVersion.
+            |Set the version in $versionFile and review the disabled tests
+            |and expected outputs of scalaPartestTests and scalaPartestJunitTests""".stripMargin
+      )
   }
 
   def scalaNativeCompilerOptions(options: String*): Seq[String] = {
