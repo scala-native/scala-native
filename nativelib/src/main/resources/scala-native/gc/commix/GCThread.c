@@ -10,8 +10,8 @@
 #include <errno.h>
 #include <stdlib.h>
 #include "State.h"
+#include "signalMask.h"
 #ifndef _WIN32
-#include <signal.h>
 #include <pthread.h>
 #endif
 
@@ -112,19 +112,7 @@ static inline void GCThread_sweepMaster(GCThread *thread, Heap *heap,
     Stats_RecordEvent(stats, event_concurrent_sweep, start_ns, end_ns);
 }
 
-// Shutdown signal handlers run managed code, never on a GC thread
-static void GCThread_blockShutdownSignals(void) {
-#ifndef _WIN32
-    sigset_t signals;
-    sigemptyset(&signals);
-    sigaddset(&signals, SIGINT);
-    sigaddset(&signals, SIGTERM);
-    pthread_sigmask(SIG_BLOCK, &signals, NULL);
-#endif
-}
-
 void *GCThread_loop(void *arg) {
-    GCThread_blockShutdownSignals();
     GCThread *thread = (GCThread *)arg;
     Heap *heap = thread->heap;
     semaphore_t start = heap->gcThreads.startWorkers;
@@ -166,7 +154,6 @@ void *GCThread_loop(void *arg) {
 }
 
 void *GCThread_loopMaster(void *arg) {
-    GCThread_blockShutdownSignals();
     GCThread *thread = (GCThread *)arg;
     Heap *heap = thread->heap;
     semaphore_t start = heap->gcThreads.startMaster;
@@ -215,11 +202,19 @@ void GCThread_Init(GCThread *thread, int id, Heap *heap, Stats *stats) {
     // we do not use the thread handle
     thread_t self;
 
+#ifndef _WIN32
+    // Signal handlers can run managed code, never on a GC thread
+    sigset_t signalMask;
+    scalanative_blockSignals(&signalMask);
+#endif
     if (id == 0) {
         thread_create(&self, GCThread_loopMaster, (void *)thread);
     } else {
         thread_create(&self, GCThread_loop, (void *)thread);
     }
+#ifndef _WIN32
+    pthread_sigmask(SIG_SETMASK, &signalMask, NULL);
+#endif
 }
 
 bool GCThread_AnyActive(Heap *heap) {

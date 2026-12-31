@@ -414,10 +414,29 @@ object NativeThread {
 
   def threadRoutine: ThreadStartRoutine = NativeThreadStart.fn()
 
+  /** `GC.pthread_create` of the thread routine, with signals blocked in the new
+   *  thread until it is set up. Not available on Windows.
+   */
+  def createPosixThread(
+      thread: Ptr[CUnsignedLongInt],
+      attr: Ptr[CUnsignedLongLong],
+      nativeThread: NativeThread
+  ): CInt = NativeThreadStart.create(thread, attr, nativeThread)
+
   @extern
   private[scalanative] object NativeThreadStart {
     @name("scalanative_NativeThread_start_fn")
     def fn(): ThreadStartRoutine = extern
+
+    @name("scalanative_NativeThread_create")
+    def create(
+        thread: Ptr[CUnsignedLongInt],
+        attr: Ptr[CUnsignedLongLong],
+        nativeThread: NativeThread
+    ): CInt = extern
+
+    @name("scalanative_NativeThread_restoreSignals")
+    def restoreSignals(): Unit = extern
   }
 
   @noinline
@@ -440,6 +459,8 @@ object NativeThread {
     Fence.thread()
     TLS.currentThreadInfo().isInitialized = true
     try {
+      if (isMultithreadingEnabled && !isWindows)
+        NativeThreadStart.restoreSignals()
       // Ensure Java Thread already assigned the Native Thread instance
       // Otherwise park/unpark events might be lost
       while (thread.getState() == Thread.State.NEW) onSpinWait()
