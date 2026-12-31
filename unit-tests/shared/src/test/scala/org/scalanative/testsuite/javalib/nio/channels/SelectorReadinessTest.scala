@@ -62,6 +62,23 @@ class SelectorReadinessTest {
       }
   }
 
+  @Test def peerHalfCloseIsNotWriteReadiness(): Unit = withNonBlockingPair {
+    (a, b) =>
+      withSelector { sel =>
+        val key = a.register(sel, OP_WRITE)
+        val chunk = ByteBuffer.allocate(64 * 1024)
+        // Fill the buffers until the socket stays unwritable.
+        while (sel.select(SettleMillis) > 0) {
+          sel.selectedKeys().clear()
+          while ({ chunk.clear(); a.write(chunk) > 0 }) ()
+        }
+        key.interestOps(OP_READ | OP_WRITE)
+        b.shutdownOutput()
+        assertEquals(1, sel.select(Bound))
+        assertEquals(OP_READ, key.readyOps())
+      }
+  }
+
   @Test def connectReadiness(): Unit = withServer { server =>
     withSelector { sel =>
       val ch = SocketChannel.open()

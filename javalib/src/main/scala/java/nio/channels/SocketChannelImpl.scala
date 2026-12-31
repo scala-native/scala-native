@@ -309,8 +309,9 @@ private[channels] final class SocketChannelImpl private (
   }
 
   /* While a connect is pending, write readiness, an error or a hangup
-   * complete it (OP_CONNECT). Once connected, an error or hangup makes every
-   * operation ready, so the next call reports it.
+   * complete it (OP_CONNECT). Once connected, an error makes every operation
+   * ready, so the next call reports it. A hangup that is also readable may be
+   * the peer's half-close, which says nothing about writing.
    */
   private[channels] def readyOps(flags: EventQueue.Readiness): Int = {
     import SelectionKey._
@@ -319,10 +320,10 @@ private[channels] final class SocketChannelImpl private (
       case State.Pending =>
         if ((flags & (Writable | Error | HangUp)) != 0) OP_CONNECT else 0
       case State.Connected =>
-        if ((flags & (Error | HangUp)) != 0) OP_READ | OP_WRITE
-        else
-          (if ((flags & Readable) != 0) OP_READ else 0) |
-            (if ((flags & Writable) != 0) OP_WRITE else 0)
+        val canWrite = (flags & (Writable | Error)) != 0 ||
+          (flags & (Readable | HangUp)) == HangUp
+        (if ((flags & (Readable | Error | HangUp)) != 0) OP_READ else 0) |
+          (if (canWrite) OP_WRITE else 0)
       case _ => 0
     }
   }
