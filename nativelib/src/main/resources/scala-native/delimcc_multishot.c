@@ -783,7 +783,7 @@ static inline size_t fragment_misalignment(const Continuation *continuation,
 #elif defined(_WIN32) && defined(__aarch64__)
 #define RESUME_ENTRY_FRAME 160
 #else
-#define RESUME_ENTRY_FRAME 0
+#define RESUME_ENTRY_FRAME 16
 #endif
 
 /* Extra bytes below the copied fragment when using heap fallback, so the
