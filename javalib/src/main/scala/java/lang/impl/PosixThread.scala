@@ -3,6 +3,7 @@ package java.lang.impl
 import java.lang.invoke.VarHandle
 import java.nio.charset.StandardCharsets
 import java.util.Arrays
+import java.util.concurrent.TimeUnit
 import java.{lang => jl}
 
 import scala.annotation._
@@ -301,14 +302,18 @@ private[java] class PosixThread(
 
   override def sleep(millis: Long): Unit =
     if (isMultithreadingEnabled) sleepInterruptible(millis)
-    else sleepNonInterruptible(millis, 0)
+    else sleepNonInterruptible(TimeUnit.MILLISECONDS.toNanos(millis))
 
-  private def sleepInterruptible(_millis: Long): Unit = {
+  // The clock used by poll and nanosleep can run faster than System.nanoTime,
+  // e.g. when NTP adjusts it, so both sleeps repeat until the deadline.
+
+  private def sleepInterruptible(millis: Long): Unit = {
     import scala.scalanative.posix.pollOps._
 
-    var millis = _millis
     if (millis <= 0) return
-    val deadline = System.currentTimeMillis() + millis
+    val nanos = TimeUnit.MILLISECONDS.toNanos(millis)
+    // Wraps for huge sleeps, the difference stays correct
+    val deadline = System.nanoTime() + nanos
 
     type PipeFDs = CArray[CInt, Nat._2]
     val pipefd = stackalloc[PipeFDs](1)
@@ -323,11 +328,13 @@ private[java] class PosixThread(
 
       try
         withState(State.ParkedWaitingTimed) {
-          while (millis > 0) {
-            poll(fds, 1.toUInt, (millis min Int.MaxValue).toInt)
+          var remaining = nanos
+          while (remaining > 0) {
+            val timeout = Math.ceilDiv(remaining, NanosInMillisecond)
+            poll(fds, 1.toUInt, Math.min(timeout, Int.MaxValue).toInt)
             if (Thread.interrupted()) throw new InterruptedException()
 
-            millis = deadline - System.currentTimeMillis()
+            remaining = deadline - System.nanoTime()
           }
         }
       finally this.sleepInterruptEvent = UnsetEvent
@@ -337,23 +344,22 @@ private[java] class PosixThread(
     }
   }
 
-  private def sleepNonInterruptible(
-      millis: scala.Long,
-      nanos: scala.Int
-  ): Unit = {
-    @tailrec def doSleep(requestedTime: Ptr[timespec]): Unit = {
-      val remaining = stackalloc[timespec]()
-      val status = nanosleep(requestedTime, remaining)
-      if (!thread.isInterrupted()) {
-        if (status == -1 && errno == EINTR)
-          doSleep(remaining)
+  private def sleepNonInterruptible(nanos: scala.Long): Unit = {
+    val deadline = System.nanoTime() + nanos
+    val requestedTime = stackalloc[timespec]()
+
+    withState(State.ParkedWaitingTimed) {
+      var remaining = nanos
+      while (remaining > 0 && !thread.isInterrupted()) {
+        storeTimespec(
+          toRawPtr(requestedTime),
+          Math.min(remaining / NanosInSecond, Int.MaxValue),
+          remaining % NanosInSecond
+        )
+        nanosleep(requestedTime, null)
+        remaining = deadline - System.nanoTime()
       }
     }
-
-    val requestedTime = stackalloc[timespec]()
-    fillTimespec(toRawPtr(requestedTime), millis, nanos)
-
-    withState(State.ParkedWaitingTimed)(doSleep(requestedTime))
   }
 
   override def sleepNanos(nanos: Int): Unit = {
@@ -361,7 +367,7 @@ private[java] class PosixThread(
     val remainingNanos = nanos % NanosInMillisecond
     if (millis > 0) sleepInterruptible(millis)
     if (!thread.isInterrupted() && remainingNanos > 0) {
-      sleepNonInterruptible(0, nanos)
+      sleepNonInterruptible(remainingNanos)
     }
   }
 
@@ -424,7 +430,7 @@ private[java] class PosixThread(
 
   private def fillTimespec(
       ts: RawPtr,
-      millis: Long, // Only two callers; each guarantees >= 0
+      millis: Long, // The only caller guarantees >= 0
       nanos: Long // pre-condition: in range [0, NanosInSecond)
   ) = storeTimespec(
     ts,
