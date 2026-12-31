@@ -25,10 +25,6 @@ object SocketHelpers {
     WinSocketApiOps.init()
   }
 
-  private[net] def checkBufferSize(size: Int): Unit =
-    if (size <= 0)
-      throw new IllegalArgumentException(s"Invalid buffer size: $size")
-
   // scripted-tests/platform-specific/java-net-socket uses this method.
   def isReachableByEcho(ip: String, timeout: Int, port: Int): Boolean = {
     val s = new java.net.Socket()
@@ -106,7 +102,7 @@ object SocketHelpers {
    * IPv4-mapped addresses. Some systems disable it by default (FreeBSD,
    * NetBSD: net.inet6.ip6.v6only=1) or do not support it at all (OpenBSD).
    */
-  private[net] def setDualStack(fd: CInt): Boolean = {
+  private def setDualStack(fd: CInt): Boolean = {
     val v6Only = stackalloc[CInt]()
     !v6Only = 0
     setsockopt(

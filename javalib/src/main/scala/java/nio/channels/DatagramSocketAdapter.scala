@@ -4,7 +4,7 @@ import java.io.{IOException, UncheckedIOException}
 import java.lang.impl.Interruptible
 import java.net._
 import java.nio.channels.spi.SelectorProvider
-import java.util.{ArrayList, Set => JSet}
+import java.util.{Set => JSet}
 
 import scala.scalanative.nio.net.{Net, NetOptions}
 
@@ -23,25 +23,17 @@ private[java] object DatagramSocketAdapters {
       ch.setOption(StandardSocketOptions.SO_BROADCAST, java.lang.Boolean.TRUE)
     } catch {
       case e: Throwable =>
-        ch.close()
+        Socket.closeAfter(e, ch)
         throw e
     }
     new DatagramSocketAdapter(ch, channelRules = false)
   }
 }
 
-/* A DatagramSocket over a DatagramChannelImpl. Two uses:
- *   - DatagramChannel.socket() (`channelRules`): channel rules apply. An
- *     interrupt closes the channel and the operation throws
- *     ClosedByInterruptException; a channel in non-blocking mode makes send
- *     and receive throw IllegalBlockingModeException.
- *   - the system-default delegate of java.net.DatagramSocket and
- *     MulticastSocket: on a virtual thread, an interrupt closes the socket
- *     and the operation throws SocketException with the interrupt status
- *     kept; interrupts of other threads are ignored, so the channel's own
- *     interrupt handling (begin/end) is never used.
- * Every public method is overridden; other channel exceptions become the
- * java.net ones the DatagramSocket javadoc names.
+/* A DatagramSocket over a DatagramChannelImpl: DatagramChannel.socket()
+ * (`channelRules`: channel interrupt and blocking-mode rules), or the default
+ * delegate of java.net.DatagramSocket (java.net rules: only a virtual thread's
+ * interrupt closes the socket). Channel exceptions become java.net ones.
  */
 private[channels] final class DatagramSocketAdapter(
     ch: DatagramChannelImpl,
@@ -51,8 +43,6 @@ private[channels] final class DatagramSocketAdapter(
 
   @volatile private var timeout = 0
   @volatile private var closedByInterrupt = false
-  // Memberships made through joinGroup; guarded by itself.
-  private val memberships = new ArrayList[MembershipKey]()
 
   // ---------------------------------------------------------------------------
   // Exceptions and interrupts
@@ -219,16 +209,7 @@ private[channels] final class DatagramSocketAdapter(
   override def receive(p: DatagramPacket): Unit = {
     ensureOpen()
     p.synchronized {
-      val r = io(
-        ch.socketReceive(
-          p.getData(),
-          p.getOffset(),
-          p.receiveLength(),
-          timeout,
-          channelRules
-        )
-      )
-      p.setReceived(r.count, r.source.asInstanceOf[InetSocketAddress])
+      io(ch.socketReceive(p, p.receiveLength(), timeout, channelRules))
     }
   }
 
@@ -331,33 +312,15 @@ private[channels] final class DatagramSocketAdapter(
   private def interfaceFor(netIf: NetworkInterface): NetworkInterface =
     if (netIf != null) netIf else ch.multicastInterface
 
-  private def findMembership(
-      g: InetAddress,
-      ni: NetworkInterface
-  ): MembershipKey = {
-    var i = 0
-    var found: MembershipKey = null
-    while (found == null && i < memberships.size()) {
-      val k = memberships.get(i)
-      if (k.group() == g && k.networkInterface() == ni) found = k
-      i += 1
-    }
-    found
-  }
-
   override def joinGroup(
       mcastaddr: SocketAddress,
       netIf: NetworkInterface
   ): Unit = {
     val g = groupOf(mcastaddr)
     val ni = interfaceFor(netIf)
-    memberships.synchronized {
-      val existing = findMembership(g, ni)
-      if (existing != null && existing.isValid())
-        throw new SocketException("Already a member of the group")
-      if (existing != null) memberships.remove(existing)
-      memberships.add(mapped(ch.socketJoin(g, ni)))
-    }
+    if (ch.socketMembership(g, ni) != null)
+      throw new SocketException("Already a member of the group")
+    mapped(ch.socketJoin(g, ni))
   }
 
   override def leaveGroup(
@@ -366,13 +329,9 @@ private[channels] final class DatagramSocketAdapter(
   ): Unit = {
     val g = groupOf(mcastaddr)
     val ni = interfaceFor(netIf)
-    memberships.synchronized {
-      val k = findMembership(g, ni)
-      if (k == null || !k.isValid())
-        throw new SocketException("Not a member of the group")
-      memberships.remove(k)
-      k.drop()
-    }
+    val k = ch.socketMembership(g, ni)
+    if (k == null) throw new SocketException("Not a member of the group")
+    k.drop()
   }
 
   // ---------------------------------------------------------------------------
