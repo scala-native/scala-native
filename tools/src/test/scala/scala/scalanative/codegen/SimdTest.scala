@@ -304,16 +304,20 @@ class SimdTest extends CodeGenSpec {
       "try v + Int32x4.load(ptr) catch { case _: Exception => v }"
     )
 
-  @Test def callersOfNoinlineConstructorsWithVectorsAreNotInlined(): Unit = {
-    val ir = llvmIR(RiscV)(
-      callerOfHelper(
-        """|class Holder @noinline() (v: Int32x4, ptr: Ptr[Int]) {
-           |    v.store(ptr)
-           |  }""".stripMargin,
-        "{ new Holder(Int32x4.load(ptr), ptr); Int32x4.load(ptr) }"
+  @Test def callersOfConstructorsWithVectorsAreNotInlined(): Unit = {
+    def check(annotation: String, stores: Int) = {
+      val body = "v.store(ptr); " * stores
+      val ir = llvmIR(RiscV)(
+        callerOfHelper(
+          s"class Holder $annotation(v: Int32x4, ptr: Ptr[Int]) { $body }",
+          "{ new Holder(Int32x4.load(ptr), ptr); Int32x4.load(ptr) }"
+        )
       )
-    )
-    assertContains(functionLines(ir, "5Test$D8featured"), "D6helper")
+      assertContains(functionLines(ir, "5Test$D8featured"), "D6helper")
+    }
+    check("@noinline() ", stores = 1)
+    // Too big to be inlined
+    check("", stores = 300)
   }
 
   @Test def callersOfRecursiveMethodsWithVectorsAreNotInlined(): Unit =

@@ -88,7 +88,7 @@ private[interflow] trait Inline { self: Interflow =>
         def throwsToHandler = state.inTryRegion && throwsPreallocated(defn)
         val shall = mode match {
           case build.Mode.Debug =>
-            shallInlineInDebug(defn)
+            alwaysInline || isCtor
           case build.Mode.ReleaseFast =>
             alwaysInline || hintInline || isSmall || isCtor ||
               hasVirtualLambdaArgs || throwsToHandler
@@ -150,11 +150,6 @@ private[interflow] trait Inline { self: Interflow =>
       }
   }
 
-  /** Whether debug builds inline a method, unless a limit forbids it. */
-  private def shallInlineInDebug(defn: nir.Defn.Define): Boolean =
-    defn.name.sig.isCtor || defn.name.sig.isTraitInit ||
-      defn.attrs.inlineHint == nir.Attr.AlwaysInline
-
   /** Whether a method, when inlined, leaves calls that pass vectors in a way
    *  that depends on the features of the caller.
    */
@@ -182,11 +177,12 @@ private[interflow] trait Inline { self: Interflow =>
         // Assumes that lambdas passed to the callee, not known yet, are the same
         def isRecursive = inlined.contains(callee.name) ||
           inliningBacktrace.contains(callee.name)
-        // Even a constructor
-        def noInline = callee.attrs.inlineHint == nir.Attr.NoInline
-        def stays =
-          !shallInlineInDebug(callee) || noInline || callee.hasUnwind ||
-            isRecursive || hasCalls(callee, inlined)
+        // Constructors are inlined too, but only within limits on the size of
+        // the caller, not known yet
+        def mayStay = callee.attrs.inlineHint != nir.Attr.AlwaysInline ||
+          callee.attrs.isExtern || callee.hasUnwind ||
+          isDenylisted(callee.name)
+        def stays = mayStay || isRecursive || hasCalls(callee, inlined)
         val leavesCalls = !inlinable.contains(callee.name) && stays
         if (!leavesCalls) inlinable += callee.name
         leavesCalls
