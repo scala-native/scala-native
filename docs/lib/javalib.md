@@ -140,9 +140,10 @@ Some notes on the implementation:
 ## Embedding Resources
 
 In Scala Native, resources are implemented via embedding a resource in a
-resulting binary file. Only `getClass().getResourceAsInputStream()` is
-implemented. For that to work, you have to specify an additional
-NativeConfig option:
+resulting binary file. They are available with
+`Class.getResourceAsStream` and with `getResource`, `getResources` and
+`getResourceAsStream` of `ClassLoader`. For that to work, you have to
+specify an additional NativeConfig option:
 
 ``` scala
 nativeConfig ~= {
@@ -185,17 +186,46 @@ please consider using a different file extension for embedding. Files
 found in the `resources/scala-native` directory will not be embedded as
 well. It is recommended to add the ".c" and ".h" files there.
 
-Reasoning for the lack of `getResource()` and `getResources()`:
+The binary does not contain the original files or jars, so the URLs of
+resources are different than on the JVM: `resource:/path.ext` instead of
+`file:` or `jar:file:`.
 
-In Scala Native, the outputted file that can be run is a binary, unlike
-JVM's classfiles and jars. For that reason, if `getResources()` URI
-methods would be implemented, a new URI format using a separate
-FileSystem would have to be added (e.g. instead of obtaining
-`jar:file:path.ext` you would obtain `embedded:path.ext`). As this still
-would provide a meaningful inconsistency between JVM's javalib API and
-Scala Native's reimplementation, this remains not implemented for now.
-The added `getClass().getResourceAsInputStream()` however is able to be
-consistent between the platforms.
+### Resources with the same path
+
+Multiple classpath entries, for example two libraries, may contain a
+resource with the same path. By default all copies are embedded and used
+like on the JVM: `ClassLoader.getResources` returns all of them, while
+`getResource` and `getResourceAsStream` use the first one on the
+classpath.
+
+This can be changed with a list of rules, each being a glob pattern and a
+merge strategy. The first rule matching the path of the resource is used:
+
+``` scala
+import scala.scalanative.build._
+
+nativeConfig ~= {
+  _.withEmbedResources(true)
+    .withResourceMergeStrategies(
+      Seq(
+        "reference.conf" -> ResourceMergeStrategy.concat,
+        "version.txt" -> ResourceMergeStrategy.first,
+        "**" -> ResourceMergeStrategy.deduplicate
+      )
+    )
+}
+```
+
+| Strategy      | Embedded resource                                              |
+| ------------- | -------------------------------------------------------------- |
+| `keepAll`     | every copy (default)                                           |
+| `first`       | the first copy on the classpath                                |
+| `last`        | the last copy on the classpath                                 |
+| `concat`      | one resource with the content of all copies in classpath order |
+| `deduplicate` | one copy, the build fails if the contents are different        |
+
+Use `concat` for libraries that merge a resource of every jar on the JVM,
+such as `reference.conf`, but read only a single resource on Scala Native.
 
 ## Internet Protocol Version 6 (IPv6) Networking
 
