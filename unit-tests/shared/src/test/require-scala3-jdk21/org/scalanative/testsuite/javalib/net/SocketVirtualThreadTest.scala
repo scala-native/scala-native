@@ -10,6 +10,7 @@ import org.junit.{BeforeClass, Test}
 import org.scalanative.testsuite.javalib.nio.channels.{
   NetChannelTestUtils, SocketChannelVirtualThreadTest
 }
+import org.scalanative.testsuite.utils.Platform
 
 import scala.scalanative.junit.utils.AssumesHelper
 
@@ -132,7 +133,8 @@ class SocketVirtualThreadTest {
         s"expected a timeout: ${r.failure}",
         r.failure.isInstanceOf[SocketTimeoutException]
       )
-      assertTrue(s.isClosed())
+      // Closed on failure since JDK 24.
+      if (!Platform.executingInJVMOnLowerThanJDK(24)) assertTrue(s.isClosed())
     } finally s.close()
   }
 }
