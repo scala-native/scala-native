@@ -120,9 +120,4 @@ abstract class SocketImpl extends SocketOptions {
     getOption(name)
   private[net] final def implSupportedOptions(): JSet[SocketOption[_]] =
     supportedOptions()
-  private[net] final def implSetPerformancePreferences(
-      connectionTime: Int,
-      latency: Int,
-      bandwidth: Int
-  ): Unit = setPerformancePreferences(connectionTime, latency, bandwidth)
 }

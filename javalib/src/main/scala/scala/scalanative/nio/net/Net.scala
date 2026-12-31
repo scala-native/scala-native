@@ -711,6 +711,15 @@ object Net {
   def write(nfd: NetFd, buf: Ptr[Byte], len: Int, blocking: Boolean): Int =
     writeLoop(nfd, buf, len, blocking, isSocket = true)
 
+  /** Blocking [[write]] that throws an error after some bytes too, instead of
+   *  returning a short count: it recurs on the next attempt.
+   */
+  def writeFully(nfd: NetFd, buf: Ptr[Byte], len: Int): Unit = {
+    var done = 0
+    while (done < len)
+      done += write(nfd, buf + done, len - done, blocking = true)
+  }
+
   /** [[write]] for a descriptor that is not a socket (a pipe), with `write(2)`;
    *  it raises no SIGPIPE (see [[FdIO]]).
    */
@@ -990,7 +999,7 @@ object Net {
   /** `MSG_DONTWAIT`: one non-blocking call on an fd in blocking mode; 0 when
    *  unavailable.
    */
-  private lazy val dontWait: CInt =
+  @inline private def dontWait: CInt =
     if (isWindows) 0 else NetFlags.msgDontWait()
 
   @extern

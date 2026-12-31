@@ -2,70 +2,24 @@ package org.scalanative.testsuite.javalib.net
 
 import java.io.{IOException, InputStream, OutputStream}
 import java.net._
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
-import java.util.concurrent.{CountDownLatch, TimeUnit}
 
 import org.junit.Assert._
 import org.junit.Assume._
 import org.junit.Test
 
+import org.scalanative.testsuite.javalib.nio.channels.NetChannelTestUtils
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 import org.scalanative.testsuite.utils.Platform
 
-/* Socket and ServerSocket behaviour from the Java SE javadoc: timeouts (J1),
- * close from another thread (J2), streams (J4), options (J6), constructors
- * and user SocketImpls (J7). Runs on the JVM as well.
+import scala.scalanative.junit.utils.AssumesHelper.assumeMultithreadingIsEnabled
+
+/* Socket and ServerSocket behaviour from the Java SE javadoc. Runs on the JVM
+ * as well.
  */
-object SocketBehaviourTest {
-  final val Bound = 20000L
-  final val SettleMillis = 200L
-
-  def loopback: InetAddress = InetAddress.getLoopbackAddress()
-
-  /** A connected (client, accepted) pair. */
-  def withPair[T](body: (Socket, Socket) => T): T = {
-    val server = new ServerSocket(0, 50, loopback)
-    try {
-      val client = new Socket(loopback, server.getLocalPort())
-      val accepted = server.accept()
-      try body(client, accepted)
-      finally { client.close(); accepted.close() }
-    } finally server.close()
-  }
-
-  /** Runs `op` on a new platform thread and records how it ended. */
-  final class Blocked(op: => Unit) {
-    @volatile var failure: Throwable = _
-    @volatile var done = false
-    private val started = new CountDownLatch(1)
-    val thread = new Thread(() =>
-      try { started.countDown(); op }
-      catch { case e: Throwable => failure = e }
-      finally done = true
-    )
-    thread.setDaemon(true)
-    thread.start()
-    assertTrue(started.await(Bound, TimeUnit.MILLISECONDS))
-
-    def awaitFailure(cls: Class[_]): Throwable = {
-      thread.join(Bound)
-      assertFalse("operation still blocked", thread.isAlive())
-      assertNotNull("operation completed normally", failure)
-      if (!cls.isInstance(failure))
-        throw new AssertionError(
-          s"expected ${cls.getName}, got $failure",
-          failure
-        )
-      failure
-    }
-  }
-
-  def requireThreads(): Unit =
-    assumeTrue("requires multithreading", Platform.isMultithreadingEnabled)
-}
-
 class SocketBehaviourTest {
-  import SocketBehaviourTest._
+  import NetChannelTestUtils._
 
   @Test def implAcceptIntoConfiguredSocket(): Unit = {
     // An option set before the accept creates the target's descriptor.
@@ -87,9 +41,9 @@ class SocketBehaviourTest {
     } finally server.close()
   }
 
-  // J1: timeouts
+  // Timeouts
 
-  @Test def readTimeoutLeavesSocketUsable(): Unit = withPair { (c, s) =>
+  @Test def readTimeoutLeavesSocketUsable(): Unit = withSocketPair { (c, s) =>
     s.setSoTimeout(100)
     val in = s.getInputStream()
     val start = System.nanoTime()
@@ -115,17 +69,18 @@ class SocketBehaviourTest {
     } finally server.close()
   }
 
-  @Test def failedConnectClosesSocket(): Unit = {
-    val server = new ServerSocket(0, 50, loopback)
-    val port = server.getLocalPort()
-    server.close()
+  @Test def failedConnectClosesSocket(): Unit = withRefusedAddress { addr =>
     val s = new Socket()
-    assertThrows(
-      classOf[ConnectException],
-      s.connect(new InetSocketAddress(loopback, port))
-    )
-    // Closed on failure since JDK 24.
-    if (!Platform.executingInJVMOnLowerThanJDK(24)) assertTrue(s.isClosed())
+    try {
+      s.connect(addr)
+      false
+    } catch {
+      case _: ConnectException =>
+        // Closed on failure since JDK 24.
+        if (!Platform.executingInJVMOnLowerThanJDK(24))
+          assertTrue(s.isClosed())
+        true
+    } finally s.close()
   }
 
   @Test def unresolvedConnectClosesSocket(): Unit = {
@@ -149,56 +104,54 @@ class SocketBehaviourTest {
     } finally s.close()
   }
 
-  // J2: close from another thread
+  // Close from another thread
 
   @Test def closeReleasesBlockedRead(): Unit = {
-    requireThreads()
-    withPair { (c, s) =>
+    assumeMultithreadingIsEnabled()
+    withSocketPair { (c, s) =>
       val in = s.getInputStream()
-      val b = new Blocked(in.read())
+      val b = new Blocked("reader")(in.read())
       Thread.sleep(SettleMillis)
       s.close()
-      b.awaitFailure(classOf[SocketException])
+      b.assertFailedWith(classOf[SocketException])
       assertTrue(s.isClosed())
     }
   }
 
   @Test def closeReleasesBlockedAccept(): Unit = {
-    requireThreads()
+    assumeMultithreadingIsEnabled()
     val server = new ServerSocket(0, 50, loopback)
-    val b = new Blocked(server.accept())
+    val b = new Blocked("acceptor")(server.accept())
     Thread.sleep(SettleMillis)
     server.close()
-    b.awaitFailure(classOf[SocketException])
+    b.assertFailedWith(classOf[SocketException])
   }
 
   @Test def closeReleasesBlockedWrite(): Unit = {
-    requireThreads()
-    withPair { (c, s) =>
+    assumeMultithreadingIsEnabled()
+    withSocketPair { (c, s) =>
       val out = c.getOutputStream()
       val chunk = new Array[Byte](64 * 1024)
       // The peer never reads, so the send buffer fills and write blocks.
-      val b = new Blocked(while (true) out.write(chunk))
+      val b = new Blocked("writer")(while (true) out.write(chunk))
       Thread.sleep(SettleMillis * 3)
       assertFalse("write never blocked", b.done)
       c.close()
-      b.awaitFailure(classOf[SocketException])
+      b.assertFailedWith(classOf[SocketException])
     }
   }
 
   @Test def shutdownInputReleasesBlockedRead(): Unit = {
-    requireThreads()
+    assumeMultithreadingIsEnabled()
     // Winsock does not end a blocked recv on shutdown(SD_RECEIVE).
     assumeFalse("blocked reads ignore shutdownInput", Platform.isWindows)
-    withPair { (c, s) =>
+    withSocketPair { (c, s) =>
       val in = s.getInputStream()
       val result = new AtomicReference[Integer]()
-      val b = new Blocked(result.set(in.read()))
+      val b = new Blocked("reader")(result.set(in.read()))
       Thread.sleep(SettleMillis)
       s.shutdownInput()
-      b.thread.join(Bound)
-      assertFalse("read still blocked", b.thread.isAlive())
-      assertNull(b.failure)
+      b.assertSucceeded()
       assertEquals(-1, result.get().intValue())
       assertFalse(s.isClosed())
     }
@@ -206,20 +159,18 @@ class SocketBehaviourTest {
 
   // A timed read must not leave a later untimed read unable to block.
   @Test def untimedReadBlocksAfterTimedRead(): Unit = {
-    requireThreads()
-    withPair { (c, s) =>
+    assumeMultithreadingIsEnabled()
+    withSocketPair { (c, s) =>
       val in = s.getInputStream()
       s.setSoTimeout(50)
       assertThrows(classOf[SocketTimeoutException], in.read())
       s.setSoTimeout(0)
       val result = new AtomicReference[Integer]()
-      val b = new Blocked(result.set(in.read()))
+      val b = new Blocked("reader")(result.set(in.read()))
       Thread.sleep(SettleMillis)
       assertFalse("untimed read returned early", b.done)
       c.getOutputStream().write(42)
-      b.thread.join(Bound)
-      assertFalse("read still blocked", b.thread.isAlive())
-      assertNull(b.failure)
+      b.assertSucceeded()
       assertEquals(42, result.get().intValue())
       // And a timed read still times out afterwards.
       s.setSoTimeout(50)
@@ -227,7 +178,7 @@ class SocketBehaviourTest {
     }
   }
 
-  @Test def operationsOnClosedSocket(): Unit = withPair { (c, s) =>
+  @Test def operationsOnClosedSocket(): Unit = withSocketPair { (c, s) =>
     val in = s.getInputStream()
     s.close()
     assertThrows(classOf[SocketException], in.read())
@@ -244,9 +195,9 @@ class SocketBehaviourTest {
     s.close() // idempotent
   }
 
-  // J4: streams
+  // Streams
 
-  @Test def availableReportsBufferedBytes(): Unit = withPair { (c, s) =>
+  @Test def availableReportsBufferedBytes(): Unit = withSocketPair { (c, s) =>
     c.getOutputStream().write(Array[Byte](1, 2, 3))
     val in = s.getInputStream()
     val deadline = System.currentTimeMillis() + Bound
@@ -257,7 +208,7 @@ class SocketBehaviourTest {
     assertEquals(2, in.available())
   }
 
-  @Test def shutdownInputGivesEndOfStream(): Unit = withPair { (c, s) =>
+  @Test def shutdownInputGivesEndOfStream(): Unit = withSocketPair { (c, s) =>
     val in = s.getInputStream()
     s.shutdownInput()
     assertTrue(s.isInputShutdown())
@@ -268,7 +219,7 @@ class SocketBehaviourTest {
     assertFalse(s.isClosed())
   }
 
-  @Test def shutdownOutputMakesWritesFail(): Unit = withPair { (c, s) =>
+  @Test def shutdownOutputMakesWritesFail(): Unit = withSocketPair { (c, s) =>
     val out = c.getOutputStream()
     c.shutdownOutput()
     assertTrue(c.isOutputShutdown())
@@ -277,22 +228,22 @@ class SocketBehaviourTest {
     assertFalse(c.isClosed())
   }
 
-  @Test def closingInputStreamClosesSocket(): Unit = withPair { (c, s) =>
+  @Test def closingInputStreamClosesSocket(): Unit = withSocketPair { (c, s) =>
     s.getInputStream().close()
     assertTrue(s.isClosed())
   }
 
-  @Test def closingOutputStreamClosesSocket(): Unit = withPair { (c, s) =>
+  @Test def closingOutputStreamClosesSocket(): Unit = withSocketPair { (c, s) =>
     s.getOutputStream().close()
     assertTrue(s.isClosed())
   }
 
   @Test def largeTransfer(): Unit = {
-    requireThreads()
-    withPair { (c, s) =>
+    assumeMultithreadingIsEnabled()
+    withSocketPair { (c, s) =>
       val size = 4 * 1024 * 1024
       val data = Array.tabulate[Byte](size)(i => (i * 31).toByte)
-      val writer = new Blocked(c.getOutputStream().write(data))
+      val writer = new Blocked("writer")(c.getOutputStream().write(data))
       val got = new Array[Byte](size)
       val in = s.getInputStream()
       var n = 0
@@ -301,15 +252,14 @@ class SocketBehaviourTest {
         assertTrue(r > 0)
         n += r
       }
-      writer.thread.join(Bound)
-      assertNull(writer.failure)
+      writer.assertSucceeded()
       assertArrayEquals(data, got)
     }
   }
 
-  // J5: no channel for plain sockets
+  // No channel for plain sockets
 
-  @Test def plainSocketsHaveNoChannel(): Unit = withPair { (c, s) =>
+  @Test def plainSocketsHaveNoChannel(): Unit = withSocketPair { (c, s) =>
     assertNull(c.getChannel())
     assertNull(s.getChannel())
     val server = new ServerSocket()
@@ -317,7 +267,7 @@ class SocketBehaviourTest {
     finally server.close()
   }
 
-  // J6: options
+  // Options
 
   @Test def optionsValidateValues(): Unit = {
     val s = new Socket()
@@ -386,7 +336,7 @@ class SocketBehaviourTest {
     assertThrows(classOf[SocketException], server.getReuseAddress())
   }
 
-  // J7: constructors and user SocketImpls
+  // Constructors and user SocketImpls
 
   @Test def noProxySocket(): Unit = {
     val server = new ServerSocket(0, 50, loopback)
@@ -432,7 +382,7 @@ class SocketBehaviourTest {
     } finally server.close()
   }
 
-  @Test def connectedState(): Unit = withPair { (c, s) =>
+  @Test def connectedState(): Unit = withSocketPair { (c, s) =>
     assertEquals(s.getLocalPort(), c.getPort())
     assertEquals(c.getLocalPort(), s.getPort())
     assertEquals(

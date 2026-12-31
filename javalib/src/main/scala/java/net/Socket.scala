@@ -6,10 +6,9 @@ import java.util.concurrent.locks.ReentrantLock
 import java.util.{Collections, Objects, Set => JSet}
 
 /* A client socket over a SocketImpl: the system default (NetSocketImpl), one
- * from the factory, or a user's through the protected constructor. This class keeps the java.net state
- * (created, bound, connected, closed, shut down) and checks arguments; the
- * impl does the IO. Sockets of channels are a subclass in java.nio.channels
- * that overrides every public method.
+ * from the factory, or a user's. This class keeps the java.net state and
+ * checks arguments; the impl does the IO. Sockets of channels are a subclass
+ * in java.nio.channels that overrides the public methods.
  *
  * `lock` guards state changes and is never held across a blocking call, so
  * close() never waits for a blocked operation.
@@ -61,12 +60,12 @@ class Socket protected[net] (private[net] val impl: SocketImpl)
   }
 
   def this(host: String, port: Int, stream: Boolean) = {
-    this(Socket.newImpl(Socket.checkStream(stream)))
+    this(Socket.newStreamImpl(stream))
     initConnect(InetAddress.getByName(host), port, null, 0)
   }
 
   def this(host: InetAddress, port: Int, stream: Boolean) = {
-    this(Socket.newImpl(Socket.checkStream(stream)))
+    this(Socket.newStreamImpl(stream))
     initConnect(Objects.requireNonNull(host), port, null, 0)
   }
 
@@ -84,8 +83,7 @@ class Socket protected[net] (private[net] val impl: SocketImpl)
       connect(new InetSocketAddress(address, port))
     } catch {
       case e: Throwable =>
-        try close()
-        catch { case c: IOException => e.addSuppressed(c) }
+        Socket.closeAfter(e, this)
         throw e
     }
   }
@@ -110,16 +108,26 @@ class Socket protected[net] (private[net] val impl: SocketImpl)
     impl
   }
 
+  private def ensureConnected(): Unit = {
+    if (isClosed()) throw new SocketException("Socket is closed")
+    if (!connected) throw new SocketException("Socket is not connected")
+  }
+
+  // Under `lock`; the flags last, as they are read without it.
+  private def recordConnection(): Unit = {
+    remoteAddr = impl.implAddress()
+    remotePort = impl.implPort()
+    localPort = impl.implLocalPort()
+    bound = true
+    connected = true
+  }
+
   /** Called by ServerSocket once `impl` holds an accepted connection. */
   private[net] def postAccept(): Unit = {
     val closedFirst = locked {
       if (!closed) {
         created = true
-        remoteAddr = impl.implAddress()
-        remotePort = impl.implPort()
-        localPort = impl.implLocalPort()
-        bound = true
-        connected = true
+        recordConnection()
       }
       closed
     }
@@ -159,17 +167,10 @@ class Socket protected[net] (private[net] val impl: SocketImpl)
     try i.implConnect(isa, timeout)
     catch {
       case e: IOException =>
-        try close()
-        catch { case c: IOException => e.addSuppressed(c) }
+        Socket.closeAfter(e, this)
         throw e
     }
-    locked {
-      remoteAddr = i.implAddress()
-      remotePort = i.implPort()
-      localPort = i.implLocalPort()
-      bound = true
-      connected = true
-    }
+    locked(recordConnection())
   }
 
   def bind(bindpoint: SocketAddress): Unit = {
@@ -220,8 +221,7 @@ class Socket protected[net] (private[net] val impl: SocketImpl)
   // Streams
 
   def getInputStream(): InputStream = {
-    if (isClosed()) throw new SocketException("Socket is closed")
-    if (!connected) throw new SocketException("Socket is not connected")
+    ensureConnected()
     if (inputShut) throw new SocketException("Socket input is shutdown")
     locked {
       if (in == null) in = new Socket.Input(this, impl.implInputStream())
@@ -230,8 +230,7 @@ class Socket protected[net] (private[net] val impl: SocketImpl)
   }
 
   def getOutputStream(): OutputStream = {
-    if (isClosed()) throw new SocketException("Socket is closed")
-    if (!connected) throw new SocketException("Socket is not connected")
+    ensureConnected()
     if (outputShut) throw new SocketException("Socket output is shutdown")
     locked {
       if (out == null) out = new Socket.Output(this, impl.implOutputStream())
@@ -350,16 +349,14 @@ class Socket protected[net] (private[net] val impl: SocketImpl)
   // Shutdown and close
 
   def shutdownInput(): Unit = {
-    if (isClosed()) throw new SocketException("Socket is closed")
-    if (!connected) throw new SocketException("Socket is not connected")
+    ensureConnected()
     if (inputShut) throw new SocketException("Socket input is already shutdown")
     impl.implShutdownInput()
     inputShut = true
   }
 
   def shutdownOutput(): Unit = {
-    if (isClosed()) throw new SocketException("Socket is closed")
-    if (!connected) throw new SocketException("Socket is not connected")
+    ensureConnected()
     if (outputShut)
       throw new SocketException("Socket output is already shutdown")
     impl.implShutdownOutput()
@@ -384,13 +381,7 @@ class Socket protected[net] (private[net] val impl: SocketImpl)
 
   def isBound(): Boolean = bound
 
-  /* An interrupt of a virtual thread closes a system-default impl without
-   * going through close().
-   */
-  def isClosed(): Boolean = closed || (impl match {
-    case n: NetSocketImpl => n.isClosed
-    case _                => false
-  })
+  def isClosed(): Boolean = closed || NetSocketImpl.isClosed(impl)
 
   def isInputShutdown(): Boolean = inputShut
 
@@ -413,20 +404,22 @@ object Socket {
   /** The system-default client impl. */
   private[net] def defaultImpl(): SocketImpl = new NetSocketImpl(server = false)
 
-  private def newImpl(): SocketImpl = {
+  private[net] def newImpl(): SocketImpl = {
     val f = factory
     if (f != null) f.createSocketImpl() else defaultImpl()
   }
 
-  private def newImpl(unit: Unit): SocketImpl = newImpl()
-
-  private[net] def newImplForAccept(): SocketImpl = newImpl()
-
-  private def checkStream(stream: Boolean): Unit =
+  private def newStreamImpl(stream: Boolean): SocketImpl =
     if (!stream)
       throw new IllegalArgumentException(
         "Socket does not support datagrams; use DatagramSocket"
       )
+    else newImpl()
+
+  /** Closes `c` because of `e`, which takes any failure as suppressed. */
+  private[net] def closeAfter(e: Throwable, c: Closeable): Unit =
+    try c.close()
+    catch { case s: IOException => e.addSuppressed(s) }
 
   private def implFor(proxy: Proxy): SocketImpl = {
     if (proxy == null) throw new IllegalArgumentException("Invalid Proxy")
@@ -446,10 +439,10 @@ object Socket {
     InetAddress.getByAddress("0.0.0.0", new Array[Byte](4))
 
   /** The wildcard address as java.net reports it: the IPv4 one. */
-  private[net] def anyLocal(): InetAddress = wildcard
+  private[java] def anyLocal(): InetAddress = wildcard
 
   /** The IPv6 wildcard of a dual-stack socket is shown as the IPv4 one. */
-  private[net] def displayAddress(a: InetAddress): InetAddress =
+  private[java] def displayAddress(a: InetAddress): InetAddress =
     if (a.isAnyLocalAddress()) anyLocal() else a
 
   /* The streams returned by getInputStream/getOutputStream: closing one

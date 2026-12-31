@@ -5,11 +5,9 @@ import java.net._
 import java.util.{Objects, Set => JSet}
 
 /* The java.net views returned by SocketChannel.socket() and
- * ServerSocketChannel.socket(). Every operation goes to the channel, so
- * channel rules apply: an interrupt closes the channel and the operation
- * throws ClosedByInterruptException, and a channel in non-blocking mode makes
- * blocking operations throw IllegalBlockingModeException. Other channel
- * exceptions become the java.net ones the Socket javadoc names.
+ * ServerSocketChannel.socket(). Every operation goes to the channel and
+ * follows its rules for interrupts and non-blocking mode; its other
+ * exceptions become the java.net ones.
  */
 private[channels] object SocketAdapters {
 
@@ -45,15 +43,6 @@ private[channels] object SocketAdapters {
       new IllegalArgumentException("Unsupported address type")
     case _ => e
   }
-
-  private lazy val wildcard: InetAddress =
-    InetAddress.getByAddress("0.0.0.0", new Array[Byte](4))
-
-  def anyLocal(): InetAddress = wildcard
-
-  /** The IPv6 wildcard of a dual-stack socket is shown as the IPv4 one. */
-  def display(a: InetAddress): InetAddress =
-    if (a.isAnyLocalAddress()) anyLocal() else a
 }
 
 private[channels] final class SocketAdapter(ch: SocketChannelImpl)
@@ -65,9 +54,12 @@ private[channels] final class SocketAdapter(ch: SocketChannelImpl)
   private def ensureOpen(): Unit =
     if (!ch.isOpen()) throw new SocketException("Socket is closed")
 
-  override def getChannel(): SocketChannel = ch
+  private def ensureConnected(): Unit = {
+    ensureOpen()
+    if (!ch.isConnected()) throw new SocketException("Socket is not connected")
+  }
 
-  override def connect(endpoint: SocketAddress): Unit = connect(endpoint, 0)
+  override def getChannel(): SocketChannel = ch
 
   override def connect(endpoint: SocketAddress, timeout: Int): Unit = {
     if (endpoint == null)
@@ -99,15 +91,11 @@ private[channels] final class SocketAdapter(ch: SocketChannelImpl)
 
   // Addresses, kept after close as for other sockets.
 
-  override def getInetAddress(): InetAddress = {
-    val r = ch.remote
-    if (r == null || !ch.wasConnected) null else r.getAddress
-  }
+  override def getInetAddress(): InetAddress =
+    if (ch.wasConnected) ch.remote.getAddress else null
 
-  override def getPort(): Int = {
-    val r = ch.remote
-    if (r == null || !ch.wasConnected) 0 else r.getPort
-  }
+  override def getPort(): Int =
+    if (ch.wasConnected) ch.remote.getPort else 0
 
   override def getLocalPort(): Int = {
     val l = ch.local
@@ -116,7 +104,8 @@ private[channels] final class SocketAdapter(ch: SocketChannelImpl)
 
   override def getLocalAddress(): InetAddress = {
     val l = ch.local
-    if (l == null || !ch.isOpen()) anyLocal() else display(l.getAddress)
+    if (l == null || !ch.isOpen()) Socket.anyLocal()
+    else Socket.displayAddress(l.getAddress)
   }
 
   override def getRemoteSocketAddress(): SocketAddress =
@@ -154,15 +143,13 @@ private[channels] final class SocketAdapter(ch: SocketChannelImpl)
   }
 
   override def getInputStream(): InputStream = {
-    ensureOpen()
-    if (!ch.isConnected()) throw new SocketException("Socket is not connected")
+    ensureConnected()
     if (ch.isInputShut) throw new SocketException("Socket input is shutdown")
     in
   }
 
   override def getOutputStream(): OutputStream = {
-    ensureOpen()
-    if (!ch.isConnected()) throw new SocketException("Socket is not connected")
+    ensureConnected()
     if (ch.isOutputShut) throw new SocketException("Socket output is shutdown")
     out
   }
@@ -265,25 +252,17 @@ private[channels] final class SocketAdapter(ch: SocketChannelImpl)
   override def supportedOptions(): JSet[SocketOption[_]] =
     ch.supportedOptions()
 
-  override def setPerformancePreferences(
-      connectionTime: Int,
-      latency: Int,
-      bandwidth: Int
-  ): Unit = ()
-
   // Shutdown and close
 
   override def shutdownInput(): Unit = {
-    ensureOpen()
-    if (!ch.isConnected()) throw new SocketException("Socket is not connected")
+    ensureConnected()
     if (ch.isInputShut)
       throw new SocketException("Socket input is already shutdown")
     mapped(ch.shutdownInput())
   }
 
   override def shutdownOutput(): Unit = {
-    ensureOpen()
-    if (!ch.isConnected()) throw new SocketException("Socket is not connected")
+    ensureConnected()
     if (ch.isOutputShut)
       throw new SocketException("Socket output is already shutdown")
     mapped(ch.shutdownOutput())
@@ -319,15 +298,13 @@ private[channels] final class ServerSocketAdapter(ch: ServerSocketChannelImpl)
 
   override def getChannel(): ServerSocketChannel = ch
 
-  override def bind(endpoint: SocketAddress): Unit = bind(endpoint, 50)
-
   override def bind(endpoint: SocketAddress, backlog: Int): Unit = {
     ensureOpen()
     endpoint match {
       case null | _: InetSocketAddress => ()
       case _ => throw new IllegalArgumentException("Unsupported address type")
     }
-    mapped(ch.bind(endpoint, if (backlog < 1) 50 else backlog))
+    mapped(ch.bind(endpoint, backlog))
   }
 
   override def accept(): Socket = {
@@ -353,7 +330,7 @@ private[channels] final class ServerSocketAdapter(ch: ServerSocketChannelImpl)
 
   override def getInetAddress(): InetAddress = {
     val l = ch.local
-    if (l == null) null else display(l.getAddress)
+    if (l == null) null else Socket.displayAddress(l.getAddress)
   }
 
   override def getLocalPort(): Int = {
@@ -364,7 +341,7 @@ private[channels] final class ServerSocketAdapter(ch: ServerSocketChannelImpl)
   override def getLocalSocketAddress(): SocketAddress = {
     val l = ch.local
     if (l == null) null
-    else new InetSocketAddress(display(l.getAddress), l.getPort)
+    else new InetSocketAddress(Socket.displayAddress(l.getAddress), l.getPort)
   }
 
   override def isBound(): Boolean = ch.local != null
@@ -377,7 +354,7 @@ private[channels] final class ServerSocketAdapter(ch: ServerSocketChannelImpl)
     val l = ch.local
     if (l == null) "ServerSocket[unbound]"
     else
-      s"ServerSocket[addr=${display(l.getAddress)},localport=${l.getPort}]"
+      s"ServerSocket[addr=${Socket.displayAddress(l.getAddress)},localport=${l.getPort}]"
   }
 
   override def setSoTimeout(timeout: Int): Unit = {
@@ -426,10 +403,4 @@ private[channels] final class ServerSocketAdapter(ch: ServerSocketChannelImpl)
 
   override def supportedOptions(): JSet[SocketOption[_]] =
     ch.supportedOptions()
-
-  override def setPerformancePreferences(
-      connectionTime: Int,
-      latency: Int,
-      bandwidth: Int
-  ): Unit = ()
 }

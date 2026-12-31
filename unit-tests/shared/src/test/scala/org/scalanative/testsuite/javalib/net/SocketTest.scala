@@ -6,6 +6,7 @@ import org.junit.Assert._
 import org.junit.Assume._
 import org.junit.{Ignore, Test}
 
+import org.scalanative.testsuite.javalib.nio.channels.NetChannelTestUtils
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 import org.scalanative.testsuite.utils.Platform
 
@@ -404,21 +405,12 @@ class SocketTest {
     } finally server.close()
   }
 
-  private def withConnectedPair(body: (Socket, Socket) => Unit): Unit = {
-    val loopback = InetAddress.getLoopbackAddress
-    val server = new ServerSocket(0, 1, loopback)
-    try {
-      val client = new Socket(loopback, server.getLocalPort)
-      try {
-        val peer = server.accept()
-        try {
-          client.setSoTimeout(2000)
-          peer.setSoTimeout(2000)
-          body(client, peer)
-        } finally peer.close()
-      } finally client.close()
-    } finally server.close()
-  }
+  private def withConnectedPair(body: (Socket, Socket) => Unit): Unit =
+    NetChannelTestUtils.withSocketPair { (client, peer) =>
+      client.setSoTimeout(2000)
+      peer.setSoTimeout(2000)
+      body(client, peer)
+    }
 
   @Test def shutdownOutputSendsEof(): Unit = withConnectedPair {
     (client, peer) =>

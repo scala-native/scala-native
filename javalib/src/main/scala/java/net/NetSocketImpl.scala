@@ -10,24 +10,16 @@ import java.nio.channels.{
 import java.util.Objects
 import java.util.concurrent.locks.ReentrantLock
 
-import scala.scalanative.meta.LinktimeInfo.isWindows
 import scala.scalanative.nio.net.{Net, NetFd, NetOptions}
 import scala.scalanative.posix.sys.socket
 import scala.scalanative.runtime.ByteArray
-import scala.scalanative.runtime.io.IOWait
 
-/* The system-default SocketImpl: a non-blocking descriptor owned by a NetFd,
- * with blocking operations waiting through the net core.
+/* The system-default SocketImpl, over a NetFd. One thread reads (or accepts)
+ * and one writes at a time; connect excludes both. close() takes neither
+ * lock: closing the NetFd releases every waiter.
  *
- * Concurrency: at most one thread reads, one writes and one accepts at a
- * time (each direction has a single waiter in NetFd); connect excludes
- * readers and writers. close() never takes these locks: it closes the NetFd,
- * which releases every waiter.
- *
- * Interrupts: on a virtual thread a blocking operation registers this impl as
- * the thread's Interruptible, so Thread.interrupt() closes the socket and the
- * operation fails with SocketException, keeping the interrupt status. Other
- * threads are not interruptible here.
+ * An interrupt of a virtual thread in a blocking operation closes the socket;
+ * other threads are not interruptible here.
  */
 private[net] final class NetSocketImpl(server: Boolean)
     extends SocketImpl
@@ -39,13 +31,9 @@ private[net] final class NetSocketImpl(server: Boolean)
   @volatile private var closed = false
   @volatile private var closedByInterrupt = false
   @volatile private var inputShut = false
-  @volatile private var outputShut = false
-  private var in: InputStream = _
-  private var out: OutputStream = _
 
   private val readLock = new ReentrantLock()
   private val writeLock = new ReentrantLock()
-  private val acceptLock = new ReentrantLock()
 
   // ---------------------------------------------------------------------------
   // Lifecycle
@@ -76,8 +64,6 @@ private[net] final class NetSocketImpl(server: Boolean)
     closedByInterrupt = true
     close()
   }
-
-  private[net] def isClosed: Boolean = closed
 
   private def ensureOpen(): NetFd = {
     val n = nfd
@@ -126,31 +112,17 @@ private[net] final class NetSocketImpl(server: Boolean)
   // ---------------------------------------------------------------------------
   // Addresses
 
-  /* An address of the socket's family: IPv4 addresses on an IPv6 socket
-   * become mapped ones in Net.encode; IPv6 ones on an IPv4 socket fail.
-   */
-  private def checkFamily(addr: InetAddress): Unit =
-    if (!ipv6 && addr.isInstanceOf[Inet6Address])
-      throw new SocketException("Protocol family unavailable")
-
   protected def bind(host: InetAddress, port: Int): Unit = nonBlocking {
     val n = ensureOpen()
     val isa =
       if (host == null || host.isAnyLocalAddress()) Net.anyAddress(ipv6, port)
-      else {
-        checkFamily(host)
-        new InetSocketAddress(host, port)
-      }
+      else Net.checkAddress(new InetSocketAddress(host, port), ipv6)
     Net.bind(n, ipv6, isa)
     localport = Net.localAddress(n).getPort
   }
 
   protected def listen(backlog: Int): Unit = nonBlocking {
-    Net.listen(ensureOpen(), if (backlog < 1) 50 else backlog)
-  }
-
-  private[net] def localAddress(): InetAddress = nonBlocking {
-    Net.localAddress(ensureOpen()).getAddress
+    Net.listen(ensureOpen(), backlog)
   }
 
   // ---------------------------------------------------------------------------
@@ -171,7 +143,7 @@ private[net] final class NetSocketImpl(server: Boolean)
     val target = Net.connectTarget(isa)
     blocking {
       val n = ensureOpen()
-      checkFamily(target.getAddress)
+      Net.checkAddress(target, ipv6)
       locked(readLock) {
         locked(writeLock) {
           val deadline = Net.deadline(timeout)
@@ -180,7 +152,8 @@ private[net] final class NetSocketImpl(server: Boolean)
           this.address = target.getAddress
           this.port = target.getPort
           this.localport = Net.localAddress(n).getPort
-          useBlockingModeIfPlatform(n)
+          // Most likely this kind of thread also reads and writes (see NetFd).
+          n.enterBlockingMode()
         }
       }
     }
@@ -200,14 +173,18 @@ private[net] final class NetSocketImpl(server: Boolean)
     }
     blocking {
       val n = ensureOpen()
-      locked(acceptLock) {
+      locked(readLock) {
         val a = Net.accept(n, blocking = true, Net.deadline(timeout))
-        target.installAccepted(a, ipv6)
+        target.installAccepted(a, ipv6, localport)
       }
     }
   }
 
-  private def installAccepted(a: Net.Accepted, v6: Boolean): Unit = {
+  private def installAccepted(
+      a: Net.Accepted,
+      v6: Boolean,
+      serverPort: Int
+  ): Unit = {
     if (closed) {
       Net.closeFd(a.fd)
       throw new SocketException("Socket is closed")
@@ -215,21 +192,11 @@ private[net] final class NetSocketImpl(server: Boolean)
     val old = nfd
     if (old != null) old.close()
     install(a.fd, v6)
-    useBlockingModeIfPlatform(nfd)
+    nfd.enterBlockingMode()
     address = a.remote.getAddress
     port = a.remote.getPort
-    localport =
-      try Net.localAddress(nfd).getPort
-      catch { case _: IOException => 0 }
+    localport = serverPort
   }
-
-  /* A socket connected or accepted by a platform thread is likely used by
-   * one: its fd goes to blocking mode (see NetFd), so a read or write is one
-   * blocking call. A timed read polls instead, and the first virtual thread
-   * to use the fd switches it back to non-blocking for good.
-   */
-  private def useBlockingModeIfPlatform(n: NetFd): Unit =
-    if (IOWait.threadMayBlock()) n.enterBlockingMode()
 
   // ---------------------------------------------------------------------------
   // IO
@@ -256,12 +223,9 @@ private[net] final class NetSocketImpl(server: Boolean)
       blocking {
         val n = ensureOpen()
         locked(writeLock) {
-          if (outputShut) throw new SocketException("Socket output is shutdown")
-          // A short count is an error after some bytes; it recurs here.
-          val ptr = b.asInstanceOf[ByteArray].at(off)
-          var done = 0
-          while (done < len)
-            done += Net.write(n, ptr + done, len - done, blocking = true)
+          if (n.isOutputShut)
+            throw new SocketException("Socket output is shutdown")
+          Net.writeFully(n, b.asInstanceOf[ByteArray].at(off), len)
         }
       }
   }
@@ -271,28 +235,21 @@ private[net] final class NetSocketImpl(server: Boolean)
     if (inputShut) 0 else Net.available(n)
   }
 
-  protected def getInputStream(): InputStream = synchronized {
-    if (in == null) in = new NetSocketImpl.Input(this)
-    in
-  }
+  // Socket keeps the streams and closes itself when one is closed.
 
-  protected def getOutputStream(): OutputStream = synchronized {
-    if (out == null) out = new NetSocketImpl.Output(this)
-    out
-  }
+  protected def getInputStream(): InputStream = new NetSocketImpl.Input(this)
 
-  private[net] def closeFromStream(): Unit = close()
+  protected def getOutputStream(): OutputStream = new NetSocketImpl.Output(this)
 
   private[net] def availableFromStream(): Int = available()
 
   override protected def shutdownInput(): Unit = nonBlocking {
-    Net.shutdown(ensureOpen(), Net.SHUT_RD)
+    Net.shutdown(ensureOpen(), socket.SHUT_RD)
     inputShut = true
   }
 
   override protected def shutdownOutput(): Unit = nonBlocking {
-    Net.shutdown(ensureOpen(), Net.SHUT_WR)
-    outputShut = true
+    Net.shutdown(ensureOpen(), socket.SHUT_WR)
   }
 
   override protected def supportsUrgentData(): Boolean = true
@@ -305,50 +262,44 @@ private[net] final class NetSocketImpl(server: Boolean)
   // ---------------------------------------------------------------------------
   // Options: the SocketOptions int IDs used by Socket and ServerSocket
 
+  private def standardOption(optID: Int): SocketOption[_] = optID match {
+    case SocketOptions.TCP_NODELAY  => SSO.TCP_NODELAY
+    case SocketOptions.SO_KEEPALIVE => SSO.SO_KEEPALIVE
+    case SocketOptions.SO_REUSEADDR => SSO.SO_REUSEADDR
+    case SocketOptions.SO_SNDBUF    => SSO.SO_SNDBUF
+    case SocketOptions.SO_RCVBUF    => SSO.SO_RCVBUF
+    case SocketOptions.IP_TOS       => SSO.IP_TOS
+    case _ => throw new SocketException(s"Unsupported option $optID")
+  }
+
+  private def badValue(optID: Int): Nothing =
+    throw new SocketException(s"Bad value for option $optID")
+
   def setOption(optID: Int, value: Object): Unit = nonBlocking {
     val n = ensureOpen()
-    def bool = value match {
-      case b: java.lang.Boolean => b
-      case _ => throw new SocketException(s"Bad value for option $optID")
-    }
-    def int = value match {
-      case i: Integer => i
-      case _ => throw new SocketException(s"Bad value for option $optID")
-    }
     optID match {
       case SocketOptions.SO_TIMEOUT =>
-        val t = int.intValue()
-        if (t < 0) throw new IllegalArgumentException("timeout < 0")
-        timeout = t
+        value match {
+          case i: Integer if i.intValue() >= 0 => timeout = i.intValue()
+          case _: Integer => throw new IllegalArgumentException("timeout < 0")
+          case _          => badValue(optID)
+        }
       case SocketOptions.SO_LINGER =>
         val v = value match {
           case b: java.lang.Boolean if !b.booleanValue() => Integer.valueOf(-1)
           case i: Integer => Integer.valueOf(Math.max(i.intValue(), 0))
-          case _ => throw new SocketException("Bad value for SO_LINGER")
+          case _          => badValue(optID)
         }
         NetOptions.set(n, ipv6, SSO.SO_LINGER, v)
-      case SocketOptions.TCP_NODELAY =>
-        NetOptions.set(n, ipv6, SSO.TCP_NODELAY, bool)
-      case SocketOptions.SO_KEEPALIVE =>
-        NetOptions.set(n, ipv6, SSO.SO_KEEPALIVE, bool)
-      case SocketOptions.SO_REUSEADDR =>
-        NetOptions.set(n, ipv6, SSO.SO_REUSEADDR, bool)
-      case SocketOptions.SO_SNDBUF =>
-        NetOptions.set(n, ipv6, SSO.SO_SNDBUF, int)
-      case SocketOptions.SO_RCVBUF =>
-        NetOptions.set(n, ipv6, SSO.SO_RCVBUF, int)
-      case SocketOptions.IP_TOS =>
-        NetOptions.set(n, ipv6, SSO.IP_TOS, int)
       case SocketOptions.SO_OOBINLINE =>
-        val on = if (bool.booleanValue()) 1 else 0
-        n.use { fd =>
-          if (!Net.setIntOption(fd, socket.SOL_SOCKET, socket.SO_OOBINLINE, on))
-            throw Net.socketException(
-              "setsockopt(SO_OOBINLINE)",
-              Net.lastError()
-            )
+        value match {
+          case b: java.lang.Boolean => NetOptions.setOOBInline(n, b)
+          case _                    => badValue(optID)
         }
-      case _ => throw new SocketException(s"Unsupported option $optID")
+      case _ =>
+        val opt = standardOption(optID)
+        if (!opt.`type`.isInstance(value)) badValue(optID)
+        NetOptions.set(n, ipv6, opt, value)
     }
   }
 
@@ -360,23 +311,10 @@ private[net] final class NetSocketImpl(server: Boolean)
       case SocketOptions.SO_LINGER   =>
         val v = NetOptions.get(n, ipv6, SSO.SO_LINGER).asInstanceOf[Integer]
         if (v.intValue() < 0) java.lang.Boolean.FALSE else v
-      case SocketOptions.TCP_NODELAY =>
-        NetOptions.get(n, ipv6, SSO.TCP_NODELAY).asInstanceOf[Object]
-      case SocketOptions.SO_KEEPALIVE =>
-        NetOptions.get(n, ipv6, SSO.SO_KEEPALIVE).asInstanceOf[Object]
-      case SocketOptions.SO_REUSEADDR =>
-        NetOptions.get(n, ipv6, SSO.SO_REUSEADDR).asInstanceOf[Object]
-      case SocketOptions.SO_SNDBUF =>
-        NetOptions.get(n, ipv6, SSO.SO_SNDBUF).asInstanceOf[Object]
-      case SocketOptions.SO_RCVBUF =>
-        NetOptions.get(n, ipv6, SSO.SO_RCVBUF).asInstanceOf[Object]
-      case SocketOptions.IP_TOS =>
-        NetOptions.get(n, ipv6, SSO.IP_TOS).asInstanceOf[Object]
       case SocketOptions.SO_OOBINLINE =>
-        val v =
-          n.use(fd => Net.intOption(fd, socket.SOL_SOCKET, socket.SO_OOBINLINE))
-        java.lang.Boolean.valueOf(v != 0)
-      case _ => throw new SocketException(s"Unsupported option $optID")
+        java.lang.Boolean.valueOf(NetOptions.oobInline(n))
+      case _ =>
+        NetOptions.get(n, ipv6, standardOption(optID)).asInstanceOf[Object]
     }
   }
 
@@ -400,6 +338,14 @@ private[net] final class NetSocketImpl(server: Boolean)
 
 private[net] object NetSocketImpl {
 
+  /** An interrupt of a virtual thread closes a system-default impl without
+   *  going through `Socket.close()`.
+   */
+  def isClosed(impl: SocketImpl): Boolean = impl match {
+    case n: NetSocketImpl => n.closed
+    case _                => false
+  }
+
   final class Input(impl: NetSocketImpl) extends InputStream {
     @volatile private var eof = false
 
@@ -420,8 +366,6 @@ private[net] object NetSocketImpl {
     }
 
     override def available(): Int = if (eof) 0 else impl.availableFromStream()
-
-    override def close(): Unit = impl.closeFromStream()
   }
 
   final class Output(impl: NetSocketImpl) extends OutputStream {
@@ -430,7 +374,5 @@ private[net] object NetSocketImpl {
 
     override def write(b: Array[Byte], off: Int, len: Int): Unit =
       impl.write(b, off, len)
-
-    override def close(): Unit = impl.closeFromStream()
   }
 }

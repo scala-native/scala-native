@@ -5,7 +5,7 @@
 #include <sys/socket.h>
 
 /* MSG_DONTWAIT makes one call non-blocking on a descriptor in blocking mode
- * (Net.attempt); 0 where the platform lacks it.
+ * (Net.startAttempt); 0 where the platform lacks it.
  */
 int scalanative_net_msg_dontwait(void) {
 #ifdef MSG_DONTWAIT

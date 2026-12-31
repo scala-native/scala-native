@@ -31,15 +31,14 @@ class ServerSocket private[java] (
     try bind(new InetSocketAddress(bindAddr, port), backlog)
     catch {
       case e: Throwable =>
-        try close()
-        catch { case c: IOException => e.addSuppressed(c) }
+        Socket.closeAfter(e, this)
         throw e
     }
   }
 
   def this(port: Int, backlog: Int) = this(port, backlog, null)
 
-  def this(port: Int) = this(port, 50, null)
+  def this(port: Int) = this(port, ServerSocket.DefaultBacklog, null)
 
   @inline private def locked[T](body: => T): T = {
     lock.lock()
@@ -56,10 +55,16 @@ class ServerSocket private[java] (
     impl
   }
 
+  private def ensureBound(): Unit = {
+    if (isClosed()) throw new SocketException("Socket is closed")
+    if (!bound) throw new SocketException("Socket is not bound yet")
+  }
+
   // ---------------------------------------------------------------------------
   // Bind and accept
 
-  def bind(endpoint: SocketAddress): Unit = bind(endpoint, 50)
+  def bind(endpoint: SocketAddress): Unit =
+    bind(endpoint, ServerSocket.DefaultBacklog)
 
   def bind(endpoint: SocketAddress, backlog: Int): Unit = {
     val isa = endpoint match {
@@ -71,7 +76,7 @@ class ServerSocket private[java] (
     if (bound) throw new SocketException("Already bound")
     if (isa.isUnresolved) throw new SocketException("Unresolved address")
     i.implBind(isa.getAddress, isa.getPort)
-    i.implListen(if (backlog < 1) 50 else backlog)
+    i.implListen(if (backlog < 1) ServerSocket.DefaultBacklog else backlog)
     val addr =
       try
         i.getOption(SocketOptions.SO_BINDADDR) match {
@@ -89,23 +94,20 @@ class ServerSocket private[java] (
   }
 
   def accept(): Socket = {
-    if (isClosed()) throw new SocketException("Socket is closed")
-    if (!bound) throw new SocketException("Socket is not bound yet")
+    ensureBound()
     val s = new Socket(ServerSocket.acceptImplFor(impl))
     implAccept(s)
     s
   }
 
-  protected final def implAccept(s: Socket): Unit = {
+  protected final def implAccept(s: Socket): Unit =
     scalanativeAcceptInto(s)
-  }
 
   /* Channel sockets override this; implAccept itself is final. The name
    * avoids a clash with a public method of a user subclass.
    */
   private[java] def scalanativeAcceptInto(s: Socket): Unit = {
-    if (isClosed()) throw new SocketException("Socket is closed")
-    if (!bound) throw new SocketException("Socket is not bound yet")
+    ensureBound()
     if (s == null || !s.isUnconnectedForAccept)
       throw new SocketException("Socket is not newly created and unbound")
     impl.implAccept(s.impl)
@@ -126,13 +128,7 @@ class ServerSocket private[java] (
 
   def isBound(): Boolean = bound
 
-  /* An interrupt of a virtual thread closes a system-default impl without
-   * going through close().
-   */
-  def isClosed(): Boolean = closed || (impl match {
-    case n: NetSocketImpl => n.isClosed
-    case _                => false
-  })
+  def isClosed(): Boolean = closed || NetSocketImpl.isClosed(impl)
 
   def close(): Unit = {
     val wasCreated = locked {
@@ -213,6 +209,8 @@ class ServerSocket private[java] (
 }
 
 object ServerSocket {
+  private final val DefaultBacklog = 50
+
   @volatile private var factory: SocketImplFactory = null
 
   def setSocketFactory(fac: SocketImplFactory): Unit = synchronized {
@@ -231,5 +229,5 @@ object ServerSocket {
    */
   private def acceptImplFor(server: SocketImpl): SocketImpl =
     if (server.isInstanceOf[NetSocketImpl]) new NetSocketImpl(server = false)
-    else Socket.newImplForAccept()
+    else Socket.newImpl()
 }

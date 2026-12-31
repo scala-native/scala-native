@@ -72,33 +72,29 @@ private[channels] final class ServerSocketChannelImpl private (
     ensureOpen()
     if (localAddr == null) throw new NotYetBoundException()
     if (!isBlocking()) throw new IllegalBlockingModeException()
-    // Owned here until a channel holds it, also when blockingOp throws.
-    var a: Net.Accepted = null
-    try {
-      blockingOp(acceptLock) {
-        a = Net.accept(nfd, blocking = true, Net.deadline(timeoutMillis))
-      }
-      val ch =
-        SocketChannelImpl.accepted(selectorProvider, a.fd, ipv6, a.remote)
-      a = null
-      ch
-    } finally if (a != null) Net.closeFd(a.fd)
+    accept(blocking = true, timeoutMillis)
   }
 
   def accept(): SocketChannel = {
     ensureOpen()
     if (localAddr == null) throw new NotYetBoundException()
+    accept(isBlocking(), 0)
+  }
+
+  private def accept(blocking: Boolean, timeoutMillis: Int): SocketChannel = {
     // Owned here until a channel holds it, also when blockingOp throws.
     var a: Net.Accepted = null
     try {
-      blockingOp(acceptLock) { a = Net.accept(nfd, isBlocking()) }
+      blockingOp(acceptLock) {
+        a = Net.accept(nfd, blocking, Net.deadline(timeoutMillis))
+      }
       if (a == null) null
       else {
         val ch =
           SocketChannelImpl.accepted(selectorProvider, a.fd, ipv6, a.remote)
         a = null
         // A non-blocking listener's connections usually become so too.
-        if (isBlocking()) ch.useBlockingModeIfPlatform()
+        if (blocking) ch.useBlockingModeIfPlatform()
         ch
       }
     } finally if (a != null) Net.closeFd(a.fd)

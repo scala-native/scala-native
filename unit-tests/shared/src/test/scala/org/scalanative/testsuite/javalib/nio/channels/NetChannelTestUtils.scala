@@ -1,8 +1,9 @@
 package org.scalanative.testsuite.javalib.nio.channels
 
-import java.net.{InetAddress, InetSocketAddress}
+import java.net.{InetAddress, InetSocketAddress, ServerSocket, Socket}
 import java.nio.ByteBuffer
 import java.nio.channels._
+import java.util.concurrent.{CountDownLatch, TimeUnit}
 
 import org.junit.Assert._
 
@@ -67,6 +68,19 @@ object NetChannelTestUtils {
       try body(a, b)
       finally { a.close(); b.close() }
     }
+
+  /** A connected (client, accepted) pair of java.net sockets. */
+  def withSocketPair[T](body: (Socket, Socket) => T): T = {
+    val server = new ServerSocket(0, 50, loopback)
+    try {
+      val client = new Socket(loopback, server.getLocalPort())
+      try {
+        val accepted = server.accept()
+        try body(client, accepted)
+        finally accepted.close()
+      } finally client.close()
+    } finally server.close()
+  }
 
   def withNonBlockingPair[T](body: (SocketChannel, SocketChannel) => T): T =
     withPair { (a, b) =>
@@ -150,7 +164,8 @@ object NetChannelTestUtils {
   }
 
   /** Runs `op` on a new thread, by default a platform one, and records its
-   *  outcome: the exception it threw, or `null` after a normal return.
+   *  outcome: the exception it threw, or `null` after a normal return. The
+   *  thread has started `op` when the constructor returns.
    */
   final class Blocked(
       name: String,
@@ -159,9 +174,11 @@ object NetChannelTestUtils {
     @volatile var done = false
     @volatile var failure: Throwable = _
     @volatile var interruptedAtEnd = false
+    private val started = new CountDownLatch(1)
     val thread: Thread = start(
       name,
       () => {
+        started.countDown()
         try op
         catch { case e: Throwable => failure = e }
         finally {
@@ -169,6 +186,10 @@ object NetChannelTestUtils {
           done = true
         }
       }
+    )
+    assertTrue(
+      s"$name did not start",
+      started.await(Bound, TimeUnit.MILLISECONDS)
     )
 
     def awaitDone(): Unit = {

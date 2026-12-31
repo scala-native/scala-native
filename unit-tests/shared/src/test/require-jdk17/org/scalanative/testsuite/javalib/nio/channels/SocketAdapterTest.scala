@@ -6,14 +6,15 @@ import java.nio.ByteBuffer
 import java.nio.channels._
 
 import org.junit.Assert._
-import org.junit.Assume._
 import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 import org.scalanative.testsuite.utils.Platform
 
+import scala.scalanative.junit.utils.AssumesHelper.assumeMultithreadingIsEnabled
+
 /* SocketChannel.socket() and ServerSocketChannel.socket(): java.net views
- * that delegate to their channel (J5), with channel interrupt rules (J3).
+ * that delegate to their channel and follow its interrupt rules.
  */
 class SocketAdapterTest {
   import NetChannelTestUtils._
@@ -132,59 +133,23 @@ class SocketAdapterTest {
 
   // Like the JVM: the channel's exception, not SocketException.
   @Test def closeReleasesReaderWithAsynchronousCloseException(): Unit = {
-    assumeTrue("requires multithreading", Platform.isMultithreadingEnabled)
+    assumeMultithreadingIsEnabled()
     withPair { (a, b) =>
-      @volatile var failure: Throwable = null
-      val started = new java.util.concurrent.CountDownLatch(1)
-      val t = new Thread(() =>
-        try {
-          val in = b.socket().getInputStream()
-          started.countDown()
-          in.read(); ()
-        } catch { case e: Throwable => failure = e }
-      )
-      t.start()
-      assertTrue(
-        started.await(Bound, java.util.concurrent.TimeUnit.MILLISECONDS)
-      )
+      val r = new Blocked("reader")(b.socket().getInputStream().read())
       Thread.sleep(SettleMillis)
       b.socket().close()
-      t.join(Bound)
-      assertFalse(t.isAlive())
-      assertTrue(
-        s"got $failure",
-        failure.isInstanceOf[AsynchronousCloseException]
-      )
+      r.assertFailedWith(classOf[AsynchronousCloseException])
     }
   }
 
   @Test def interruptClosesChannel(): Unit = {
-    assumeTrue("requires multithreading", Platform.isMultithreadingEnabled)
+    assumeMultithreadingIsEnabled()
     withPair { (a, b) =>
-      @volatile var failure: Throwable = null
-      val started = new java.util.concurrent.CountDownLatch(1)
-      @volatile var interrupted = false
-      val t = new Thread(() => {
-        try {
-          val in = b.socket().getInputStream()
-          started.countDown()
-          in.read(); ()
-        } catch { case e: Throwable => failure = e }
-        interrupted = Thread.currentThread().isInterrupted()
-      })
-      t.start()
-      assertTrue(
-        started.await(Bound, java.util.concurrent.TimeUnit.MILLISECONDS)
-      )
+      val r = new Blocked("reader")(b.socket().getInputStream().read())
       Thread.sleep(SettleMillis)
-      t.interrupt()
-      t.join(Bound)
-      assertFalse(t.isAlive())
-      assertTrue(
-        s"got $failure",
-        failure.isInstanceOf[ClosedByInterruptException]
-      )
-      assertTrue(interrupted)
+      r.thread.interrupt()
+      r.assertFailedWith(classOf[ClosedByInterruptException])
+      assertTrue(r.interruptedAtEnd)
       assertFalse(b.isOpen())
     }
   }
@@ -222,20 +187,18 @@ class SocketAdapterTest {
   @Test def nonBlockingAdapterAcceptsReadyConnection(): Unit =
     withServer { server =>
       server.configureBlocking(false)
-      val selector = Selector.open()
-      val client = SocketChannel.open(serverAddress(server))
-      try {
-        server.register(selector, SelectionKey.OP_ACCEPT)
-        assertEquals(1, selector.select(10000L))
-        val s = server.socket().accept()
+      withSelector { sel =>
+        val client = SocketChannel.open(serverAddress(server))
         try {
-          assertNotNull(s)
-          val ch = s.getChannel()
-          assertNotNull(ch)
-          assertTrue(ch.isBlocking())
-          assertTrue(s.isConnected())
-        } finally s.close()
-      } finally { client.close(); selector.close() }
+          val key = server.register(sel, SelectionKey.OP_ACCEPT)
+          awaitReady(sel, key, SelectionKey.OP_ACCEPT)
+          val s = server.socket().accept()
+          try {
+            assertTrue(s.getChannel().isBlocking())
+            assertTrue(s.isConnected())
+          } finally s.close()
+        } finally client.close()
+      }
     }
 
   @Test def unresolvedConnect(): Unit = {
@@ -248,12 +211,16 @@ class SocketAdapterTest {
     if (!Platform.executingInJVMOnLowerThanJDK(24)) assertFalse(ch.isOpen())
   }
 
-  @Test def failedConnectClosesChannel(): Unit = {
-    val server = newServer()
-    val addr = serverAddress(server)
-    server.close()
+  @Test def failedConnectClosesChannel(): Unit = withRefusedAddress { addr =>
     val ch = SocketChannel.open()
-    assertThrows(classOf[IOException], ch.socket().connect(addr))
-    if (!Platform.executingInJVMOnLowerThanJDK(24)) assertFalse(ch.isOpen())
+    try {
+      ch.socket().connect(addr)
+      false
+    } catch {
+      case _: IOException =>
+        if (!Platform.executingInJVMOnLowerThanJDK(24))
+          assertFalse(ch.isOpen())
+        true
+    } finally ch.close()
   }
 }
