@@ -182,9 +182,11 @@ private[interflow] trait Inline { self: Interflow =>
         // Assumes that lambdas passed to the callee, not known yet, are the same
         def isRecursive = inlined.contains(callee.name) ||
           inliningBacktrace.contains(callee.name)
+        // Even a constructor
+        def noInline = callee.attrs.inlineHint == nir.Attr.NoInline
         def stays =
-          !shallInlineInDebug(callee) || callee.hasUnwind || isRecursive ||
-            hasCalls(callee, inlined)
+          !shallInlineInDebug(callee) || noInline || callee.hasUnwind ||
+            isRecursive || hasCalls(callee, inlined)
         val leavesCalls = !inlinable.contains(callee.name) && stays
         if (!leavesCalls) inlinable += callee.name
         leavesCalls

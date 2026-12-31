@@ -298,7 +298,7 @@ class TargetFeaturesTest extends CodeGenSpec {
     // LLVM 15 is supported too
     val addedIn16Or17 =
       Set("avxifma", "avxneconvert", "avxvnniint8", "cmpccxadd") ++
-        Set("prefetchi", "cssc", "sme2") ++
+        Set("prefetchi", "cssc", "sme2", "sme-f64f64", "sme-i16i64") ++
         Set("avxvnniint16", "sha512", "sm3", "sm4")
     for {
       (arch, triples) <- Seq(
