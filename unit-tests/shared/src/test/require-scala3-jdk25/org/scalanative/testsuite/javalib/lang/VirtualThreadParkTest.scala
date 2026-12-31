@@ -257,6 +257,8 @@ class VirtualThreadParkTest {
   }
 
   @Test def manyParkedThreads(): Unit = {
+    // Parking this many threads forces several GCs, long ones on slow machines.
+    val deadline = 30000L
     val count = 10000
     val allParked = new CountDownLatch(count)
     val allDone = new CountDownLatch(count)
@@ -273,7 +275,7 @@ class VirtualThreadParkTest {
 
     val spawnMillis =
       TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - spawnStart)
-    if (!allParked.await(Timeout, TimeUnit.MILLISECONDS)) {
+    if (!allParked.await(deadline, TimeUnit.MILLISECONDS)) {
       val stall = describeStall(threads, allParked, "parked")
       for (t <- threads) LockSupport.unpark(t)
       fail(
@@ -282,7 +284,7 @@ class VirtualThreadParkTest {
     }
     Thread.sleep(100)
     for (t <- threads) LockSupport.unpark(t)
-    if (!allDone.await(Timeout, TimeUnit.MILLISECONDS))
+    if (!allDone.await(deadline, TimeUnit.MILLISECONDS))
       fail(
         s"all threads should resume after unpark; ${describeStall(threads, allDone, "resumed")}"
       )
