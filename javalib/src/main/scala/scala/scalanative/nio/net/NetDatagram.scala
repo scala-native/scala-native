@@ -3,10 +3,9 @@ package scala.scalanative.nio.net
 import java.io.IOException
 import java.net._
 import java.net.{StandardSocketOptions => SSO}
-import java.nio.channels.UnsupportedAddressTypeException
 import java.util.{Collections, HashSet, Set => JSet}
 
-import scala.scalanative.libc.string.memset
+import scala.scalanative.libc.string.{memcpy, memset}
 import scala.scalanative.meta.LinktimeInfo.{isLinux, isWindows}
 import scala.scalanative.posix.errno._
 import scala.scalanative.posix.netinet.in
@@ -18,26 +17,17 @@ import scala.scalanative.posix.sys.uio.iovec
 import scala.scalanative.posix.sys.uioOps._
 import scala.scalanative.posix.sys.{socket, uio}
 import scala.scalanative.posix.unistd
-import scala.scalanative.runtime.Intrinsics.castLongToRawPtr
+import scala.scalanative.runtime.IOPoller
 import scala.scalanative.runtime.io.IOWait
-import scala.scalanative.runtime.{IOPoller, fromRawPtr}
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 
 /** Datagram sockets on the net core: creation, one-datagram IO loops,
  *  disconnect, multicast options and memberships.
  *
- *  Every IO call is a single syscall per datagram: a datagram is sent whole or
- *  not at all, and an empty datagram is a datagram (a zero count is never end
- *  of stream). Waits follow [[NetFd]]'s owner contract: only after `EAGAIN`,
- *  with `EINTR` retried at once. `ECONNREFUSED` (an ICMP port-unreachable
- *  reported on a connected socket) becomes `PortUnreachableException`.
- *
- *  On an fd in [[NetFd]]'s blocking mode, a blocking operation by a thread that
- *  may block makes one blocking (`@blocking`) call, between
- *  [[NetFd.beginDirect]] and [[NetFd.endDirect]]; any other call first sets the
- *  fd non-blocking for good. The per-datagram calls run in one loop without
- *  closures, which would box their `Ptr` arguments.
+ *  One syscall per datagram; an empty datagram is a datagram, never end of
+ *  stream. `ECONNREFUSED` (ICMP port unreachable) becomes
+ *  `PortUnreachableException`.
  */
 object NetDatagram {
   import IOPoller.Interest.{Read, Write}
@@ -46,7 +36,7 @@ object NetDatagram {
   /** A new non-blocking, close-on-exec UDP socket of net-core `family`
    *  (`Family.Inet` or `Family.Inet6`; IPv6 sockets are dual stack).
    */
-  def open(family: Int): Int = {
+  def open(family: Net.Family): Int = {
     val af = if (family == Net.Family.Inet6) socket.AF_INET6 else socket.AF_INET
     val fd =
       if (isWindows) WinSock.socket(af, socket.SOCK_DGRAM)
@@ -96,135 +86,55 @@ object NetDatagram {
   // ---------------------------------------------------------------------------
   // IO
 
-  /** [[attempt]]'s result when non-blocking and the call would block. */
+  /** A result when non-blocking and the call would block. */
   final val WouldBlock = -2L
+  private final val Retry = Long.MinValue // interrupted, or waited after EAGAIN
 
   private def StorageSize: Int = sizeof[sockaddr_storage].toInt
 
-  /** Runs `op(fd, mayBlock)` until it returns a count, retrying `EINTR`; after
-   *  `EAGAIN` waits in blocking mode, or returns [[WouldBlock]]. The caller
-   *  holds a lease. `op` must use a `@blocking` call when `mayBlock`.
+  /* The protocol of Net's stream calls, one datagram call at a time: before
+   * the call, whether it may block (and so is direct); after it, its count,
+   * WouldBlock or Retry. Each operation is a loop over the two, without a
+   * closure, which would box its Ptr arguments.
    */
-  @inline private def attempt(
+  private def startCall(
       nfd: NetFd,
       events: IOPoller.Interest,
       blocking: Boolean
-  )(
-      op: (Int, Boolean) => Long
-  ): Long = {
-    var result = Long.MinValue
-    while (result == Long.MinValue) {
-      nfd.checkNotClosed()
-      var rc = 0L
-      var err = 0
-      if (direct(nfd, blocking)) {
-        nfd.beginDirect(events)
-        try {
-          rc = op(nfd.fd, true)
-          if (rc < 0) err = Net.lastError()
-        } finally nfd.endDirect(events)
-        // close ends the call early: EINTR, ENOTSOCK, or EOF (readv)
-        if (rc <= 0) nfd.checkNotClosed()
-      } else {
-        rc = op(nfd.fd, false)
-        if (rc < 0) err = Net.lastError()
-      }
-      if (rc >= 0) result = rc
-      else if (!retryAfter(nfd, events, blocking, err)) result = WouldBlock
-    }
-    result
-  }
-
-  /* Whether a call may block in the syscall: a blocking operation, by a thread
-   * that may block (not an unpinned virtual thread), on an fd in blocking
-   * mode. Any other call sets such an fd non-blocking for good first.
-   */
-  @inline private def direct(nfd: NetFd, blocking: Boolean): Boolean =
-    nfd.inBlockingMode && {
-      val keep = blocking && IOWait.currentPoller() == null
+  ): Boolean = {
+    nfd.checkNotClosed()
+    val direct = nfd.inBlockingMode && {
+      val keep = blocking && IOWait.threadMayBlock()
       if (!keep) nfd.leaveBlockingMode()
       keep
     }
+    if (direct) nfd.beginDirect(events)
+    direct
+  }
 
-  /* After a call failed with `err`: `true` to try again after a wait or
-   * EINTR, `false` when non-blocking and the call would block.
-   */
-  private def retryAfter(
+  /** The result of a call, with -1 replaced by the negated errno. */
+  @inline private def orError(rc: Long): Long =
+    if (rc < 0) -Net.lastError().toLong else rc
+
+  private def endCall(
       nfd: NetFd,
       events: IOPoller.Interest,
       blocking: Boolean,
-      err: Int
-  ): Boolean =
-    if (err == EAGAIN || err == EWOULDBLOCK) {
-      if (blocking) { nfd.await(events, NoDeadline); true }
-      else false
-    } else if (err == EINTR) true
-    else throw ioException(err)
-
-  // The per-datagram calls of ioLoop.
-  private final val OpRecvFrom = 0
-  private final val OpRecv = 1
-  private final val OpSend = 2 // to `target`, or to the peer when null
-
-  /* [[attempt]] for one per-datagram call, without a closure. */
-  private def ioLoop(
-      nfd: NetFd,
-      op: Int,
-      buf: Ptr[Byte],
-      len: Int,
-      blocking: Boolean,
-      out: Received,
-      target: InetSocketAddress,
-      family: Int,
-      targets: Targets
+      rc: Long
   ): Long = {
-    val events = if (op == OpSend) Write else Read
-    var result = Long.MinValue
-    while (result == Long.MinValue) {
-      nfd.checkNotClosed()
-      var rc = 0L
-      var err = 0
-      if (direct(nfd, blocking)) {
-        nfd.beginDirect(events)
-        try {
-          rc = once(op, nfd.fd, true, buf, len, out, target, family, targets)
-          if (rc < 0) err = Net.lastError()
-        } finally nfd.endDirect(events)
-        // close ends the call early: EINTR, ENOTSOCK, or EOF (readv)
-        if (rc <= 0) nfd.checkNotClosed()
-      } else {
-        rc = once(op, nfd.fd, false, buf, len, out, target, family, targets)
-        if (rc < 0) err = Net.lastError()
-      }
-      if (rc >= 0) result = rc
-      else if (!retryAfter(nfd, events, blocking, err)) result = WouldBlock
+    if (rc <= 0) nfd.checkNotClosed() // a close ends calls early
+    if (rc >= 0) rc
+    else {
+      val err = (-rc).toInt
+      if (err == EAGAIN || err == EWOULDBLOCK) {
+        if (blocking) { nfd.await(events, NoDeadline); Retry }
+        else WouldBlock
+      } else if (err == EINTR) Retry
+      else throw ioException(err)
     }
-    result
   }
 
-  private def once(
-      op: Int,
-      fd: Int,
-      mayBlock: Boolean,
-      buf: Ptr[Byte],
-      len: Int,
-      out: Received,
-      target: InetSocketAddress,
-      family: Int,
-      targets: Targets
-  ): Long =
-    if (op == OpRecvFrom) receiveOnce(fd, buf, len, out, mayBlock)
-    else if (op == OpRecv) {
-      val n =
-        if (mayBlock) Net.ssize(socket.recv(fd, buf, len.toUSize, 0))
-        else Net.ssize(Calls.recv(fd, buf, len.toUSize, 0))
-      if (truncated(n)) len.toLong else n
-    } else if (target != null)
-      sendToOnce(fd, buf, len, target, family, targets, mayBlock)
-    else if (mayBlock) Net.ssize(socket.send(fd, buf, len.toUSize, 0))
-    else Net.ssize(Calls.send(fd, buf, len.toUSize, 0))
-
-  def ioException(err: Int): IOException =
+  private def ioException(err: Int): IOException =
     if (err == ECONNREFUSED || (if (isWindows) err == ECONNRESET else false))
       new PortUnreachableException("ICMP Port Unreachable")
     else if (err == EMSGSIZE) new SocketException("Message too long")
@@ -242,21 +152,9 @@ object NetDatagram {
     private[NetDatagram] var lastLen = 0
   }
 
-  /** Receives one datagram into `buf` (`len` may be 0: the datagram is then
-   *  consumed and dropped). `null` when non-blocking and none is queued.
-   */
-  def receive(
-      nfd: NetFd,
-      buf: Ptr[Byte],
-      len: Int,
-      blocking: Boolean
-  ): Received = {
-    val out = new Received(0, null)
-    if (receive(nfd, buf, len, blocking, out)) out else null
-  }
-
-  /** [[receive]] into `out`, which may be reused across calls; `false` when
-   *  non-blocking and none is queued.
+  /** Receives one datagram into `buf` and `out`, which may be reused across
+   *  calls (`len` may be 0: the datagram is then consumed and dropped). `false`
+   *  when non-blocking and none is queued.
    */
   def receive(
       nfd: NetFd,
@@ -267,7 +165,14 @@ object NetDatagram {
   ): Boolean = {
     nfd.acquire()
     try {
-      val rc = ioLoop(nfd, OpRecvFrom, buf, len, blocking, out, null, 0, null)
+      var rc = Retry
+      while (rc == Retry) {
+        val direct = startCall(nfd, Read, blocking)
+        val res =
+          try orError(receiveOnce(nfd.fd, buf, len, out, direct))
+          finally if (direct) nfd.endDirect(Read)
+        rc = endCall(nfd, Read, blocking, res)
+      }
       if (rc == WouldBlock) false
       else { out.count = rc.toInt; true }
     } finally nfd.release()
@@ -343,9 +248,23 @@ object NetDatagram {
   def read(nfd: NetFd, buf: Ptr[Byte], len: Int, blocking: Boolean): Int = {
     nfd.acquire()
     try {
-      val rc = ioLoop(nfd, OpRecv, buf, len, blocking, null, null, 0, null)
+      var rc = Retry
+      while (rc == Retry) {
+        val direct = startCall(nfd, Read, blocking)
+        val res =
+          try orError(recvOnce(nfd.fd, buf, len, direct))
+          finally if (direct) nfd.endDirect(Read)
+        rc = endCall(nfd, Read, blocking, res)
+      }
       if (rc == WouldBlock) 0 else rc.toInt
     } finally nfd.release()
+  }
+
+  private def recvOnce(fd: Int, buf: Ptr[Byte], len: Int, mayBlock: Boolean) = {
+    val n =
+      if (mayBlock) Net.ssize(socket.recv(fd, buf, len.toUSize, 0))
+      else Net.ssize(Calls.recv(fd, buf, len.toUSize, 0))
+    if (truncated(n)) len.toLong else n
   }
 
   /** Scatter read of one datagram into `count` (address, length) pairs. */
@@ -358,10 +277,14 @@ object NetDatagram {
   ): Long = {
     nfd.acquire()
     try {
-      val rc =
-        attempt(nfd, Read, blocking) { (fd, mayBlock) =>
-          readvOnce(fd, addrs, lens, count, mayBlock)
-        }
+      var rc = Retry
+      while (rc == Retry) {
+        val direct = startCall(nfd, Read, blocking)
+        val res =
+          try orError(readvOnce(nfd.fd, addrs, lens, count, direct))
+          finally if (direct) nfd.endDirect(Read)
+        rc = endCall(nfd, Read, blocking, res)
+      }
       if (rc == WouldBlock) 0L else rc
     } finally nfd.release()
   }
@@ -417,21 +340,39 @@ object NetDatagram {
       buf: Ptr[Byte],
       len: Int,
       target: InetSocketAddress,
-      family: Int,
+      family: Net.Family,
       blocking: Boolean,
       targets: Targets = null
   ): Long = {
     nfd.acquire()
-    try ioLoop(nfd, OpSend, buf, len, blocking, null, target, family, targets)
-    finally nfd.release()
+    try {
+      var rc = Retry
+      while (rc == Retry) {
+        val direct = startCall(nfd, Write, blocking)
+        val res =
+          try
+            orError(
+              if (target != null)
+                sendToOnce(nfd.fd, buf, len, target, family, targets, direct)
+              else sendOnce(nfd.fd, buf, len, direct)
+            )
+          finally if (direct) nfd.endDirect(Write)
+        rc = endCall(nfd, Write, blocking, res)
+      }
+      rc
+    } finally nfd.release()
   }
+
+  private def sendOnce(fd: Int, buf: Ptr[Byte], len: Int, mayBlock: Boolean) =
+    if (mayBlock) Net.ssize(socket.send(fd, buf, len.toUSize, 0))
+    else Net.ssize(Calls.send(fd, buf, len.toUSize, 0))
 
   private def sendToOnce(
       fd: Int,
       buf: Ptr[Byte],
       len: Int,
       target: InetSocketAddress,
-      family: Int,
+      family: Net.Family,
       targets: Targets,
       mayBlock: Boolean
   ): Long = {
@@ -440,13 +381,11 @@ object NetDatagram {
     var salen = 0
     if (targets != null && (targets.last eq target)) {
       salen = targets.len
-      var i = 0
-      while (i < salen) { bytes(i) = targets.raw(i); i += 1 }
+      memcpy(bytes, targets.raw.at(0), salen.toUSize)
     } else {
       salen = Net.encode(target, family == Net.Family.Inet6, sa).toInt
       if (targets != null) {
-        var i = 0
-        while (i < salen) { targets.raw(i) = bytes(i); i += 1 }
+        memcpy(targets.raw.at(0), bytes, salen.toUSize)
         targets.len = salen
         targets.last = target
       }
@@ -466,11 +405,17 @@ object NetDatagram {
       blocking: Boolean
   ): Long = {
     nfd.acquire()
-    try
-      attempt(nfd, Write, blocking) { (fd, mayBlock) =>
-        sendmsgOnce(fd, addrs, lens, count, mayBlock)
+    try {
+      var rc = Retry
+      while (rc == Retry) {
+        val direct = startCall(nfd, Write, blocking)
+        val res =
+          try orError(sendmsgOnce(nfd.fd, addrs, lens, count, direct))
+          finally if (direct) nfd.endDirect(Write)
+        rc = endCall(nfd, Write, blocking, res)
       }
-    finally nfd.release()
+      rc
+    } finally nfd.release()
   }
 
   private def sendmsgOnce(
@@ -502,7 +447,7 @@ object NetDatagram {
   }
 
   /** Connects to `target` (a UDP connect never waits). */
-  def connect(nfd: NetFd, target: InetSocketAddress, family: Int): Unit =
+  def connect(nfd: NetFd, target: InetSocketAddress, family: Net.Family): Unit =
     nfd.use { fd =>
       val sa = stackalloc[sockaddr_storage]()
       val salen = Net.encode(target, family == Net.Family.Inet6, sa)
@@ -518,10 +463,12 @@ object NetDatagram {
    *  disconnect and then report `EAFNOSUPPORT`, which is success here; macOS
    *  reports `EADDRNOTAVAIL` instead for an IPv6 socket with an IPv4 peer.
    */
-  def disconnect(nfd: NetFd, family: Int): Unit = nfd.use { fd =>
+  def disconnect(nfd: NetFd, family: Net.Family): Unit = nfd.use { fd =>
     val sa = stackalloc[sockaddr_storage]()
     memset(sa, 0, sizeof[sockaddr_storage])
-    val len = if (family == Net.Family.Inet6) 28 else 16
+    val len =
+      if (family == Net.Family.Inet6) sizeof[in.sockaddr_in6].toInt
+      else sizeof[in.sockaddr_in].toInt
     val p = sa.asInstanceOf[Ptr[sockaddr]]
     /* Winsock dissolves the association on a connect to the all-zero address
      * of the socket's own family.
@@ -545,9 +492,12 @@ object NetDatagram {
   /** Sets IP_MULTICAST_IF/TTL/LOOP. An IPv6 socket sets the IPv6 option and, on
    *  Linux, the IPv4 one as well (for IPv4 groups over dual stack).
    */
+  private def checkSet(ok: Boolean, name: String): Unit =
+    if (!ok) throw Net.socketException(s"setsockopt($name)", Net.lastError())
+
   def setMulticastOption(
       nfd: NetFd,
-      family: Int,
+      family: Net.Family,
       name: SocketOption[_],
       value: Any
   ): Unit = {
@@ -562,27 +512,22 @@ object NetDatagram {
       val v4 = ipv4Of(ni)
       nfd.use { fd =>
         if (ipv6) {
-          if (!Net.setIntOption(
-                fd,
-                in.IPPROTO_IPV6,
-                C.ipv6MulticastIf,
-                ni.getIndex()
-              ))
-            throw Net.socketException(
-              "setsockopt(IPV6_MULTICAST_IF)",
-              Net.lastError()
-            )
+          checkSet(
+            Net.setIntOption(
+              fd,
+              in.IPPROTO_IPV6,
+              in.IPV6_MULTICAST_IF,
+              ni.getIndex()
+            ),
+            "IPV6_MULTICAST_IF"
+          )
           if (isLinux) { if (v4 != null) setInAddr(fd, v4) }
         } else {
           if (v4 == null)
             throw new SocketException(
               s"Network interface not configured for IPv4: ${ni.getName()}"
             )
-          if (!setInAddr(fd, v4))
-            throw Net.socketException(
-              "setsockopt(IP_MULTICAST_IF)",
-              Net.lastError()
-            )
+          checkSet(setInAddr(fd, v4), "IP_MULTICAST_IF")
         }
       }
     } else if (name == SSO.IP_MULTICAST_TTL) {
@@ -593,17 +538,13 @@ object NetDatagram {
       }
       nfd.use { fd =>
         if (ipv6) {
-          if (!Net.setIntOption(fd, in.IPPROTO_IPV6, C.ipv6MulticastHops, ttl))
-            throw Net.socketException(
-              "setsockopt(IPV6_MULTICAST_HOPS)",
-              Net.lastError()
-            )
-          if (isLinux) setByteOption(fd, C.ipMulticastTtl, ttl)
-        } else if (!setByteOption(fd, C.ipMulticastTtl, ttl))
-          throw Net.socketException(
-            "setsockopt(IP_MULTICAST_TTL)",
-            Net.lastError()
+          checkSet(
+            Net.setIntOption(fd, in.IPPROTO_IPV6, in.IPV6_MULTICAST_HOPS, ttl),
+            "IPV6_MULTICAST_HOPS"
           )
+          if (isLinux) setByteOption(fd, C.ipMulticastTtl, ttl)
+        } else
+          checkSet(setByteOption(fd, C.ipMulticastTtl, ttl), "IP_MULTICAST_TTL")
       }
     } else if (name == SSO.IP_MULTICAST_LOOP) {
       val on = value match {
@@ -612,16 +553,15 @@ object NetDatagram {
       }
       nfd.use { fd =>
         if (ipv6) {
-          if (!Net.setIntOption(fd, in.IPPROTO_IPV6, C.ipv6MulticastLoop, on))
-            throw Net.socketException(
-              "setsockopt(IPV6_MULTICAST_LOOP)",
-              Net.lastError()
-            )
-          if (isLinux) setByteOption(fd, C.ipMulticastLoop, on)
-        } else if (!setByteOption(fd, C.ipMulticastLoop, on))
-          throw Net.socketException(
-            "setsockopt(IP_MULTICAST_LOOP)",
-            Net.lastError()
+          checkSet(
+            Net.setIntOption(fd, in.IPPROTO_IPV6, in.IPV6_MULTICAST_LOOP, on),
+            "IPV6_MULTICAST_LOOP"
+          )
+          if (isLinux) setByteOption(fd, in.IP_MULTICAST_LOOP, on)
+        } else
+          checkSet(
+            setByteOption(fd, in.IP_MULTICAST_LOOP, on),
+            "IP_MULTICAST_LOOP"
           )
       }
     } else throw new UnsupportedOperationException(s"'$name' not supported")
@@ -632,28 +572,28 @@ object NetDatagram {
    */
   def getMulticastOption(
       nfd: NetFd,
-      family: Int,
+      family: Net.Family,
       name: SocketOption[_]
   ): Any = nfd.use { fd =>
     val ipv6 = family == Net.Family.Inet6
     if (name == SSO.IP_MULTICAST_TTL) {
       val v =
-        if (ipv6) Net.intOption(fd, in.IPPROTO_IPV6, C.ipv6MulticastHops)
+        if (ipv6) Net.intOption(fd, in.IPPROTO_IPV6, in.IPV6_MULTICAST_HOPS)
         else byteOption(fd, C.ipMulticastTtl)
       Integer.valueOf(v)
     } else if (name == SSO.IP_MULTICAST_LOOP) {
       val v =
-        if (ipv6) Net.intOption(fd, in.IPPROTO_IPV6, C.ipv6MulticastLoop)
-        else byteOption(fd, C.ipMulticastLoop)
+        if (ipv6) Net.intOption(fd, in.IPPROTO_IPV6, in.IPV6_MULTICAST_LOOP)
+        else byteOption(fd, in.IP_MULTICAST_LOOP)
       java.lang.Boolean.valueOf(v != 0)
     } else throw new UnsupportedOperationException(s"'$name' not supported")
   }
 
   /** The interface IP_MULTICAST_IF names, or null for the system default. */
-  def multicastInterface(nfd: NetFd, family: Int): NetworkInterface = {
+  def multicastInterface(nfd: NetFd, family: Net.Family): NetworkInterface = {
     if (family == Net.Family.Inet6) {
       val idx =
-        nfd.use(fd => Net.intOption(fd, in.IPPROTO_IPV6, C.ipv6MulticastIf))
+        nfd.use(fd => Net.intOption(fd, in.IPPROTO_IPV6, in.IPV6_MULTICAST_IF))
       if (idx == 0) null else NetworkInterface.getByIndex(idx)
     } else {
       val raw = nfd.use(inAddrOption)
@@ -667,7 +607,7 @@ object NetDatagram {
     val p = stackalloc[Byte](4)
     var i = 0
     while (i < 4) { p(i) = raw(i); i += 1 }
-    socket.setsockopt(fd, in.IPPROTO_IP, C.ipMulticastIf, p, 4.toUInt) == 0
+    socket.setsockopt(fd, in.IPPROTO_IP, in.IP_MULTICAST_IF, p, 4.toUInt) == 0
   }
 
   private def inAddrOption(fd: Int): Array[Byte] = {
@@ -675,7 +615,7 @@ object NetDatagram {
     memset(p, 0, 16.toUSize)
     val len = stackalloc[socklen_t]()
     !len = 16.toUInt // Linux may return an ip_mreqn-sized value
-    if (socket.getsockopt(fd, in.IPPROTO_IP, C.ipMulticastIf, p, len) != 0)
+    if (socket.getsockopt(fd, in.IPPROTO_IP, in.IP_MULTICAST_IF, p, len) != 0)
       throw Net.socketException("getsockopt(IP_MULTICAST_IF)", Net.lastError())
     val raw = new Array[Byte](4)
     var i = 0
@@ -710,7 +650,7 @@ object NetDatagram {
     (!p.asInstanceOf[Ptr[Byte]]) & 0xff
   }
 
-  def ipv4Of(ni: NetworkInterface): Inet4Address = {
+  private def ipv4Of(ni: NetworkInterface): Inet4Address = {
     val it = ni.getInetAddresses()
     var found: Inet4Address = null
     while (found == null && it.hasMoreElements()) {
@@ -725,12 +665,19 @@ object NetDatagram {
   // ---------------------------------------------------------------------------
   // Memberships
 
-  final val Join = 1
-  final val Leave = 2
-  final val JoinSource = 3
-  final val LeaveSource = 4
-  final val Block = 5
-  final val Unblock = 6
+  /** Membership operations; the values are datagram.c's `SN_MCAST_*`. */
+  type MembershipOp = Int
+  object MembershipOp {
+    final val Join = 1
+    final val Leave = 2
+    final val JoinSource = 3
+    final val LeaveSource = 4
+    final val Block = 5
+    final val Unblock = 6
+  }
+
+  // datagram.c's SN_MCAST_UNSUPPORTED: no source filtering.
+  private final val McastUnsupported = -2
 
   /** Applies membership operation `op` for `group` on `ni` (and `source`, for
    *  the source operations). Throws `UnsupportedOperationException` when the
@@ -738,8 +685,8 @@ object NetDatagram {
    */
   def membership(
       nfd: NetFd,
-      family: Int,
-      op: Int,
+      family: Net.Family,
+      op: MembershipOp,
       group: InetAddress,
       ni: NetworkInterface,
       source: InetAddress
@@ -748,8 +695,7 @@ object NetDatagram {
      * IPv6 socket; elsewhere the group is given as an IPv4-mapped address.
      */
     val v4group = group.isInstanceOf[Inet4Address]
-    val linux = if (isLinux) true else false
-    val ipv6Level = family == Net.Family.Inet6 && !(v4group && linux)
+    val ipv6Level = family == Net.Family.Inet6 && !(v4group && isLinux)
     val mapped = ipv6Level && v4group
     def raw(a: InetAddress): Array[Byte] =
       if (a == null) null
@@ -768,7 +714,7 @@ object NetDatagram {
     val rc = nfd.use { fd =>
       membershipOnce(fd, ipv6Level, op, g, s, index, ifAddr)
     }
-    if (rc == -2)
+    if (rc == McastUnsupported)
       throw new UnsupportedOperationException("Source filtering not supported")
     if (rc != 0) {
       val err = Net.lastError()
@@ -781,7 +727,7 @@ object NetDatagram {
   private def membershipOnce(
       fd: Int,
       ipv6Level: Boolean,
-      op: Int,
+      op: MembershipOp,
       group: Array[Byte],
       source: Array[Byte],
       index: Int,
@@ -811,34 +757,15 @@ object NetDatagram {
   }
 
   /** Checks an address given to send or connect. */
-  def checkTarget(addr: SocketAddress, family: Int): InetSocketAddress =
-    addr match {
-      case isa: InetSocketAddress =>
-        Net.checkAddress(isa, family == Net.Family.Inet6)
-      case null => throw new NullPointerException()
-      case _    => throw new UnsupportedAddressTypeException()
-    }
+  def checkTarget(addr: SocketAddress, family: Net.Family): InetSocketAddress =
+    Net.checkAddress(addr, family == Net.Family.Inet6)
 
   @extern
   private object C {
-    @define("__SCALANATIVE_JAVALIB_NIO_DATAGRAM")
-    @name("scalanative_nio_ip_multicast_ttl")
+    // Shared with java.net's glue; posixlib has no IP_MULTICAST_TTL.
+    @define("__SCALANATIVE_JAVALIB_NETINET_IP")
+    @name("scalanative_ip_multicast_ttl")
     def ipMulticastTtl: CInt = extern
-    @define("__SCALANATIVE_JAVALIB_NIO_DATAGRAM")
-    @name("scalanative_nio_ip_multicast_if")
-    def ipMulticastIf: CInt = extern
-    @define("__SCALANATIVE_JAVALIB_NIO_DATAGRAM")
-    @name("scalanative_nio_ip_multicast_loop")
-    def ipMulticastLoop: CInt = extern
-    @define("__SCALANATIVE_JAVALIB_NIO_DATAGRAM")
-    @name("scalanative_nio_ipv6_multicast_hops")
-    def ipv6MulticastHops: CInt = extern
-    @define("__SCALANATIVE_JAVALIB_NIO_DATAGRAM")
-    @name("scalanative_nio_ipv6_multicast_if")
-    def ipv6MulticastIf: CInt = extern
-    @define("__SCALANATIVE_JAVALIB_NIO_DATAGRAM")
-    @name("scalanative_nio_ipv6_multicast_loop")
-    def ipv6MulticastLoop: CInt = extern
     @define("__SCALANATIVE_JAVALIB_NIO_DATAGRAM")
     @name("scalanative_nio_mcast")
     def mcast(

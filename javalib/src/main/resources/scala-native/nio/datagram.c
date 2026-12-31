@@ -32,19 +32,7 @@
 #define SN_HAVE_SA_LEN 1
 #endif
 
-int scalanative_nio_ip_multicast_ttl() { return IP_MULTICAST_TTL; }
-
-int scalanative_nio_ip_multicast_if() { return IP_MULTICAST_IF; }
-
-int scalanative_nio_ip_multicast_loop() { return IP_MULTICAST_LOOP; }
-
-int scalanative_nio_ipv6_multicast_hops() { return IPV6_MULTICAST_HOPS; }
-
-int scalanative_nio_ipv6_multicast_if() { return IPV6_MULTICAST_IF; }
-
-int scalanative_nio_ipv6_multicast_loop() { return IPV6_MULTICAST_LOOP; }
-
-/* Operations of scalanative_nio_mcast. */
+/* Operations of scalanative_nio_mcast: NetDatagram.MembershipOp. */
 #define SN_MCAST_JOIN 1
 #define SN_MCAST_LEAVE 2
 #define SN_MCAST_JOIN_SOURCE 3

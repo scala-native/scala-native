@@ -9,7 +9,7 @@ import java.util.concurrent.locks.ReentrantLock
 import scala.scalanative.meta.LinktimeInfo.{isLinux, isMac, isWindows}
 import scala.scalanative.nio.SelectorWait
 import scala.scalanative.nio.net.{Net, NetDatagram, NetFd, NetOptions}
-import scala.scalanative.runtime.io.{EventQueue, IOWait}
+import scala.scalanative.runtime.io.EventQueue
 import scala.scalanative.unsafe.Ptr
 
 /* A UDP channel over the net core (scala.scalanative.nio.net).
@@ -56,10 +56,7 @@ private[channels] final class DatagramChannelImpl private (
         locked(stateLock) {
           ensureOpen()
           if (localAddr != null) throw new AlreadyBoundException()
-          val isa =
-            if (local == null) Net.anyAddress(ipv6, 0)
-            else Net.checkAddress(local, ipv6)
-          bindTo(isa)
+          bindTo(Net.bindTarget(local, ipv6))
         }
       }
     }
@@ -406,7 +403,9 @@ private[channels] final class DatagramChannelImpl private (
       interf: NetworkInterface,
       source: InetAddress
   ): MembershipKeyImpl = {
-    val op = if (source == null) NetDatagram.Join else NetDatagram.JoinSource
+    val op =
+      if (source == null) NetDatagram.MembershipOp.Join
+      else NetDatagram.MembershipOp.JoinSource
     NetDatagram.membership(nfd, family, op, group, interf, source)
     val key = new MembershipKeyImpl(this, group, interf, source)
     memberships.add(key)
@@ -420,8 +419,8 @@ private[channels] final class DatagramChannelImpl private (
         memberships.remove(key)
         if (isOpen()) {
           val op =
-            if (key.sourceAddress() == null) NetDatagram.Leave
-            else NetDatagram.LeaveSource
+            if (key.sourceAddress() == null) NetDatagram.MembershipOp.Leave
+            else NetDatagram.MembershipOp.LeaveSource
           try
             NetDatagram.membership(
               nfd,
@@ -454,7 +453,7 @@ private[channels] final class DatagramChannelImpl private (
         NetDatagram.membership(
           nfd,
           family,
-          NetDatagram.Block,
+          NetDatagram.MembershipOp.Block,
           key.group(),
           key.networkInterface(),
           source
@@ -477,7 +476,7 @@ private[channels] final class DatagramChannelImpl private (
         NetDatagram.membership(
           nfd,
           family,
-          NetDatagram.Unblock,
+          NetDatagram.MembershipOp.Unblock,
           key.group(),
           key.networkInterface(),
           source
@@ -504,7 +503,7 @@ private[channels] final class DatagramChannelImpl private (
     nfd.close()
   }
 
-  // Every mode works on the non-blocking fd; nothing to change.
+  // A blocking channel waits in the poller unless its fd is in blocking mode.
   protected def implConfigureBlocking(block: Boolean): Unit =
     if (!block) nfd.leaveBlockingModeIfOpen()
 
@@ -514,10 +513,9 @@ private[channels] final class DatagramChannelImpl private (
    * non-blocking mode, sets it non-blocking again for good.
    */
   private[channels] def useBlockingModeIfPlatform(): Unit =
-    if (isBlocking() && IOWait.currentPoller() == null)
-      nfd.enterBlockingMode()
+    if (isBlocking()) nfd.enterBlockingMode()
 
-  // Selection (K7): a UDP socket is never hung up, so it is armed in every
+  // Selection: a UDP socket is never hung up, so it is armed in every
   // state.
 
   private[channels] def selectorFd: Int = nfd.fd
