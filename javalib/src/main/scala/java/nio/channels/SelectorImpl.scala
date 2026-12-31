@@ -59,9 +59,8 @@ private[channels] final class SelectorImpl(selProvider: SelectorProvider)
   private val readyKeys = new java.util.ArrayList[SelectionKeyImpl]()
   private var selections = 0L
 
-  private val stopWaiting = new BooleanSupplier {
-    def getAsBoolean(): Boolean = wakeupPending.get() || !isOpen()
-  }
+  private val stopWaiting: BooleanSupplier =
+    () => wakeupPending.get() || !isOpen()
 
   private def ensureOpen(): Unit =
     if (!isOpen()) throw new ClosedSelectorException()

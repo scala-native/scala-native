@@ -191,7 +191,7 @@ class SelectorReadinessTest {
           sel.wakeup()
           b.assertSucceeded()
           // The new registration is seen by the next selection.
-          assertTrue(sel.select(Bound) >= 0)
+          sel.select(Bound)
           assertTrue(sel.selectedKeys().contains(key))
         }
       }
@@ -226,16 +226,13 @@ class SelectorReadinessTest {
           s.configureBlocking(false)
           val kc = c.register(sel, OP_WRITE)
           val ks = s.register(sel, OP_READ)
-          if (round % 2 == 0) {
-            c.close()
-            s.close()
-          } else {
+          if (round % 2 != 0) {
             assertTrue(sel.select(Bound) >= 1)
             assertTrue(kc.isWritable())
             sel.selectedKeys().clear()
-            c.close()
-            s.close()
           }
+          c.close()
+          s.close()
           assertFalse(kc.isValid())
           assertFalse(ks.isValid())
           round += 1

@@ -193,6 +193,6 @@ class SelectorEchoTest {
       serverSel.close()
       server.close()
     }
-    if (serverThread.failure != null) throw serverThread.failure
+    serverThread.assertSucceeded()
   }
 }

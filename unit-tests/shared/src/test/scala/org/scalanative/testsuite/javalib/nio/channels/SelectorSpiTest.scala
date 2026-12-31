@@ -9,6 +9,8 @@ import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 
+import scala.scalanative.junit.utils.AssumesHelper.assumeMultithreadingIsEnabled
+
 /* The spi abstract classes work for user subclasses. */
 object SelectorSpiTest {
 
@@ -199,16 +201,15 @@ class SelectorSpiTest {
   }
 
   @Test def interruptInBeginWakesUserSelector(): Unit = {
+    assumeMultithreadingIsEnabled()
     val sel = new TestSelector(provider)
     try {
-      inThread {
-        val b = new Blocked("user-select")(sel.select())
-        Thread.sleep(SettleMillis)
-        b.thread.interrupt()
-        b.assertSucceeded()
-        assertTrue(sel.wakeups.get() >= 1)
-        assertTrue("interrupt status kept", b.interruptedAtEnd)
-      }
+      val b = new Blocked("user-select")(sel.select())
+      Thread.sleep(SettleMillis)
+      b.thread.interrupt()
+      b.assertSucceeded()
+      assertTrue(sel.wakeups.get() >= 1)
+      assertTrue("interrupt status kept", b.interruptedAtEnd)
     } finally sel.close()
   }
 

@@ -38,19 +38,17 @@ object SelectorWait {
       timeoutNanos: Long,
       stop: BooleanSupplier
   ): Int = {
-    val poller = IOWait.currentPoller()
     val handle = queue.readinessHandle
-    // A thread that may block waits on its own queue (on Windows it has a
-    // poller too, which would add a hop through the poller thread).
-    if (poller != null && handle >= 0 && !IOWait.threadMayBlock()) {
+    if (handle < 0 || IOWait.threadMayBlock()) queue.poll(events, timeoutNanos)
+    else {
       val deadline =
         if (timeoutNanos < 0) IOPoller.NoDeadline
         else System.nanoTime() + timeoutNanos
       val cancel = new IOPoller.Cancellation {
         def isCancelled: Boolean = stop.getAsBoolean()
       }
-      park(queue, events, poller, handle, deadline, cancel)
-    } else queue.poll(events, timeoutNanos)
+      park(queue, events, IOWait.currentPoller(), handle, deadline, cancel)
+    }
   }
 
   @tailrec private def park(

@@ -67,6 +67,8 @@ private[channels] final class ServerSocketChannelImpl private (
         val ch =
           SocketChannelImpl.accepted(selectorProvider, a.fd, ipv6, a.remote)
         a = null
+        // A non-blocking listener's connections usually become so too.
+        if (isBlocking()) ch.useBlockingModeIfPlatform()
         ch
       }
     } finally if (a != null) Net.closeFd(a.fd)

@@ -18,7 +18,7 @@ object SocketChannelVirtualThreadTest {
     AssumesHelper.assumeSupportsVirtualThreads()
   }
 
-  private def vblocked(name: String)(op: => Unit) =
+  private[channels] def vblocked(name: String)(op: => Unit) =
     new NetChannelTestUtils.Blocked(
       name,
       (n, body) => Thread.ofVirtual().name(n).start(body)

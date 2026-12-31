@@ -15,17 +15,11 @@ object SelectorVirtualThreadTest {
   @BeforeClass def checkRuntime(): Unit = {
     AssumesHelper.assumeSupportsVirtualThreads()
   }
-
-  private def vblocked(name: String)(op: => Unit) =
-    new NetChannelTestUtils.Blocked(
-      name,
-      (n, body) => Thread.ofVirtual().name(n).start(body)
-    )(op)
 }
 
 class SelectorVirtualThreadTest {
   import NetChannelTestUtils._
-  import SelectorVirtualThreadTest._
+  import SocketChannelVirtualThreadTest.vblocked
 
   @Test def readinessReleasesVirtualSelect(): Unit = withPair { (a, b) =>
     withSelector { sel =>
@@ -51,19 +45,13 @@ class SelectorVirtualThreadTest {
   }
 
   @Test def timedVirtualSelectTimesOut(): Unit = withSelector { sel =>
-    val took = new java.util.concurrent.atomic.AtomicLong()
-    val vt = vblocked("vselect")({
-      val start = System.nanoTime()
-      sel.select(100)
-      took.set((System.nanoTime() - start) / 1000000)
-    })
-    vt.assertSucceeded()
-    assertTrue(s"select(100) took ${took.get()} ms", took.get() >= 90)
+    vblocked("vselect")(assertSelectWaits(sel, 100)).assertSucceeded()
   }
 
   @Test def interruptReleasesVirtualSelect(): Unit = withSelector { sel =>
     val vt = vblocked("vselect")(sel.select())
     Thread.sleep(SettleMillis)
+    assertFalse(vt.done)
     vt.thread.interrupt()
     vt.assertSucceeded()
     assertTrue("interrupt status kept", vt.interruptedAtEnd)
@@ -74,7 +62,7 @@ class SelectorVirtualThreadTest {
     val vt = vblocked("vselect")(sel.select())
     Thread.sleep(SettleMillis)
     sel.close()
-    assertTrue(joined(vt.thread, Bound))
+    vt.awaitDone()
     if (vt.failure != null)
       assertTrue(vt.failure.isInstanceOf[ClosedSelectorException])
   }

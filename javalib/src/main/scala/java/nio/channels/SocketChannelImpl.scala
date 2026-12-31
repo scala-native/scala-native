@@ -368,9 +368,6 @@ private[channels] object SocketChannelImpl {
       fd: Int,
       ipv6: Boolean,
       remote: InetSocketAddress
-  ): SocketChannelImpl = {
-    val ch = new SocketChannelImpl(provider, new NetFd(fd), ipv6, remote)
-    ch.useBlockingModeIfPlatform()
-    ch
-  }
+  ): SocketChannelImpl =
+    new SocketChannelImpl(provider, new NetFd(fd), ipv6, remote)
 }

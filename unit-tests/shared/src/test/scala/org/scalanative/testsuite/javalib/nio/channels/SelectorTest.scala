@@ -9,6 +9,8 @@ import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 
+import scala.scalanative.junit.utils.AssumesHelper.assumeMultithreadingIsEnabled
+
 /* Selector lifecycle, wakeup, close and interrupt. */
 class SelectorTest {
   import NetChannelTestUtils._
@@ -19,6 +21,7 @@ class SelectorTest {
   private def blockedThenReleased(
       op: => Unit
   )(disturb: Thread => Unit): Blocked = {
+    assumeMultithreadingIsEnabled()
     val b = new Blocked("select")(op)
     Thread.sleep(SettleMillis)
     assertFalse("select returned before it was disturbed", b.done)
@@ -87,23 +90,19 @@ class SelectorTest {
   }
 
   @Test def wakeupReleasesBlockedSelect(): Unit = withSelector { sel =>
-    inThread {
-      blockedThenReleased(sel.select())(_ => sel.wakeup())
-      blockedThenReleased(sel.select(Bound))(_ => sel.wakeup())
-      blockedThenReleased {
-        sel.select(consumer(_ => ()))
-        ()
-      }(_ => sel.wakeup())
-    }
+    blockedThenReleased(sel.select())(_ => sel.wakeup())
+    blockedThenReleased(sel.select(Bound))(_ => sel.wakeup())
+    blockedThenReleased {
+      sel.select(consumer(_ => ()))
+      ()
+    }(_ => sel.wakeup())
   }
 
   @Test def interruptReleasesBlockedSelectAndKeepsStatus(): Unit =
     withSelector { sel =>
-      inThread {
-        val b = blockedThenReleased(sel.select())(_.interrupt())
-        assertTrue("interrupt status kept", b.interruptedAtEnd)
-        assertTrue("selector stays open", sel.isOpen())
-      }
+      val b = blockedThenReleased(sel.select())(_.interrupt())
+      assertTrue("interrupt status kept", b.interruptedAtEnd)
+      assertTrue("selector stays open", sel.isOpen())
     }
 
   @Test def selectWithInterruptStatusSetReturnsAtOnce(): Unit = withSelector {
