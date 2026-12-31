@@ -67,7 +67,7 @@ typedef struct {
 #ifdef SCALANATIVE_GC_USE_YIELDPOINT_TRAPS
     /* Faulting PCs when using deferred safepoint trampoline (POSIX). More than
      * one if a signal handler interrupts the trampoline and faults too. */
-    uintptr_t safepointResumePcs[SAFEPOINT_RESUME_PCS];
+    volatile uintptr_t safepointResumePcs[SAFEPOINT_RESUME_PCS];
     volatile int safepointResumePcsCount;
 #endif
 } MutatorThread;

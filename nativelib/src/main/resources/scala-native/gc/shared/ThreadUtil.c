@@ -1,5 +1,4 @@
 #include "shared/ThreadUtil.h"
-#include "signalMask.h"
 #include <stdio.h>
 #include <limits.h>
 
@@ -10,13 +9,24 @@ bool thread_create(thread_t *ref, routine_fn routine, void *data) {
         CreateThread(NULL, 0, (LPTHREAD_START_ROUTINE)routine, data, 0, NULL);
     return *ref != NULL;
 #else
-    signal_mask_t signalMask;
-    scalanative_blockSignals(&signalMask);
-    bool created = pthread_create(ref, NULL, routine, data) == 0;
-    scalanative_restoreSignals(&signalMask);
-    return created;
+    return thread_createSignalsBlocked(pthread_create, ref, NULL, routine, data,
+                                       NULL) == 0;
 #endif
 }
+
+#ifndef _WIN32
+int thread_createSignalsBlocked(pthread_create_fn create, pthread_t *thread,
+                                const pthread_attr_t *attr, routine_fn routine,
+                                void *data, signal_mask_t *creatorMask) {
+    signal_mask_t signalMask;
+    scalanative_blockSignals(&signalMask);
+    if (creatorMask != NULL)
+        *creatorMask = signalMask;
+    int status = create(thread, attr, routine, data);
+    scalanative_restoreSignals(&signalMask);
+    return status;
+}
+#endif
 
 INLINE thread_id thread_getid() {
 #ifdef _WIN32

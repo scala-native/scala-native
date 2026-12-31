@@ -59,9 +59,7 @@ uintptr_t scalanative_gc_safepoint_load_resume_pc(void) {
     MutatorThread *self = currentMutatorThread;
     if (self == NULL || self->safepointResumePcsCount == 0)
         return 0;
-    volatile uintptr_t *last =
-        &self->safepointResumePcs[self->safepointResumePcsCount - 1];
-    uintptr_t pc = *last;
+    uintptr_t pc = self->safepointResumePcs[self->safepointResumePcsCount - 1];
     // Only now can a signal handler reuse the slot
     self->safepointResumePcsCount--;
     return pc;

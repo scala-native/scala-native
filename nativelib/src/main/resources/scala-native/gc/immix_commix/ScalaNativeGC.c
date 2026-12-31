@@ -28,7 +28,7 @@
 #include "immix_commix/Synchronizer.h"
 #endif
 #include "nativeThreadTLS.h"
-#include "signalMask.h"
+#include "nativeThreadStart.h"
 
 void *scalanative_GC_alloc(Rtti *info, size_t size) {
     size = MathUtils_RoundToNextMultiple(size, ALLOCATION_ALIGNMENT);
@@ -228,7 +228,7 @@ static BOOL CALLBACK ProxyThreadKey_init(PINIT_ONCE once, PVOID arg,
 // Also runs on pthread_exit, which does not return to the code below.
 static void ProxyThreadCleanup(void *unused) {
     (void)unused;
-    // Also covers pthread_exit
+    // A signal handler would attach the thread again
     scalanative_blockSignals(NULL);
     scalanative_StackOverflowGuards_close();
     if (currentMutatorThread != NULL)
@@ -260,7 +260,7 @@ static ThreadRoutineReturnType ProxyThreadStartRoutine(void *args) {
     free(args);
     if (!MutatorThread_init(stackBottom))
         abort();
-    scalanative_inheritSignals(&signalMask, originalFn);
+    scalanative_NativeThread_inheritSignals(&signalMask, originalFn);
 #ifdef _WIN32
     if (!InitOnceExecuteOnce(&proxyThreadKeyOnce, ProxyThreadKey_init, NULL,
                              NULL) ||
@@ -309,14 +309,9 @@ int scalanative_GC_pthread_create(pthread_t *thread, pthread_attr_t *attr,
         (WrappedFunctionCallArgs *)malloc(sizeof(WrappedFunctionCallArgs));
     proxyArgs->fn = routine;
     proxyArgs->args = args;
-    signal_mask_t signalMask;
-    scalanative_blockSignals(&signalMask);
-    proxyArgs->signalMask = signalMask;
-    int status = pthread_create(thread, attr,
-                                (ThreadStartRoutine)&ProxyThreadStartRoutine,
-                                (RoutineArgs)proxyArgs);
-    scalanative_restoreSignals(&signalMask);
-    return status;
+    return thread_createSignalsBlocked(pthread_create, thread, attr,
+                                       ProxyThreadStartRoutine, proxyArgs,
+                                       &proxyArgs->signalMask);
 }
 #endif
 

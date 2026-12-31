@@ -76,7 +76,8 @@ void MutatorThread_admit(MutatorThread *self) {
 #ifdef SCALANATIVE_MULTITHREADING_ENABLED
     if (MutatorThread_admitWithoutLock(self))
         return;
-    // A signal handler would wait for the lock this thread holds
+    // A signal handler would wait for the lock this thread holds. In Immix it
+    // is recursive
     signal_mask_t signalMask;
     scalanative_blockSignals(&signalMask);
 #endif

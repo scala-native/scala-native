@@ -223,7 +223,7 @@ static void SetupYieldPointTrapHandler(void) {
 #else
     struct sigaction sa;
     memset(&sa, 0, sizeof(struct sigaction));
-    // Safepoint traps cannot nest
+    // A handler faulting while SIGSEGV is blocked would end the process
     scalanative_blockableSignals(&sa.sa_mask);
     sa.sa_sigaction = &SafepointTrapHandler;
     sa.sa_flags = SA_SIGINFO | SA_RESTART;

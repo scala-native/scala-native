@@ -10,9 +10,6 @@
 #include <errno.h>
 #include <stdlib.h>
 #include "State.h"
-#ifndef _WIN32
-#include <pthread.h>
-#endif
 
 #ifdef _WIN32
 #define LastError GetLastError()
