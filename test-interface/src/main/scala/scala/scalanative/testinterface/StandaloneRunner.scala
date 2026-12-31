@@ -33,7 +33,7 @@ private[testinterface] object StandaloneRunner {
       val suites = frameworks
         .map { framework =>
           val classes = TestDiscovery
-            .testClasses(framework.framework)
+            .testClasses(framework.framework, command.patterns.toSet)
             .filter(test => isSelected(test.fullyQualifiedName()))
           Suite(framework, classes)
         }
@@ -99,12 +99,14 @@ private[testinterface] object StandaloneRunner {
     val tasks = suites.zip(runners).flatMap {
       case (suite, runner) => runner.tasks(suite.classes.toArray)
     }
-    val results = runClasses(tasks.toArray, jobs, logger)
+    val events = runClasses(tasks.toArray, jobs, logger)
+    // Frameworks can report results until done() returns
     for {
       runner <- runners
       summary <- Option(runner.done()) if summary.nonEmpty
     } logger.print(summary)
 
+    val results = events.map { case (name, events) => name -> count(events) }
     val total = results.map(_._2).foldLeft(Result())(_ + _)
     logger.print(s"Total: ${results.size} classes, $total")
     for ((name, result) <- results if result.failed > 0)
@@ -131,8 +133,8 @@ private[testinterface] object StandaloneRunner {
       tasks: Array[Task],
       jobs: Int,
       logger: ConsoleLogger
-  ): List[(String, Result)] = {
-    val results = new Array[(String, Result)](tasks.length)
+  ): List[(String, List[EventCollector])] = {
+    val results = new Array[(String, List[EventCollector])](tasks.length)
     val next = new AtomicInteger()
 
     def runQueued(): Unit = Iterator
@@ -153,18 +155,25 @@ private[testinterface] object StandaloneRunner {
     results.toList
   }
 
-  private def runClass(task: Task, logger: ConsoleLogger): (String, Result) = {
+  private def runClass(
+      task: Task,
+      logger: ConsoleLogger
+  ): (String, List[EventCollector]) = {
     val name = task.taskDef().fullyQualifiedName()
     // Printed before the tests, to know which class crashed
     logger.debug(s"Started $name")
     val start = System.nanoTime()
-    val result = runTask(task, logger)
+    val events = runTask(task, logger)
     val millis = (System.nanoTime() - start) / 1000000
-    logger.debug(s"Finished $name: $result, $millis ms")
-    name -> result
+    logger.debug(s"Finished $name: ${count(events)}, $millis ms")
+    name -> events
   }
 
-  private def runTask(task: Task, logger: ConsoleLogger): Result = {
+  /** Events of the task and of all its nested tasks */
+  private def runTask(
+      task: Task,
+      logger: ConsoleLogger
+  ): List[EventCollector] = {
     val events = new EventCollector
     val nested =
       try task.execute(events, Array(logger)).toList
@@ -175,8 +184,11 @@ private[testinterface] object StandaloneRunner {
           events.add(Status.Error)
           Nil
       }
-    nested.map(runTask(_, logger)).foldLeft(events.result)(_ + _)
+    events :: nested.flatMap(runTask(_, logger))
   }
+
+  private def count(events: List[EventCollector]): Result =
+    events.map(_.result).foldLeft(Result())(_ + _)
 
   private case class Result(
       passed: Int = 0,

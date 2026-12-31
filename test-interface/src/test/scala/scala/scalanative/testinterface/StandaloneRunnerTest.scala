@@ -4,7 +4,10 @@ import org.junit.Assert._
 import org.junit.Test
 
 class StandaloneRunnerTest {
-  private val JUnitClassName = "com.novocode.junit.JUnitFramework"
+  private val JUnitClassNames = List(
+    "com.novocode.junit.JUnitFramework",
+    "scala.scalanative.junit.JUnitFramework"
+  )
 
   private def run(patterns: String*)(args: (Option[String], String)*): Int =
     StandaloneRunner.run(
@@ -18,8 +21,8 @@ class StandaloneRunnerTest {
     TestDiscovery.findFramework(TestDiscovery.frameworks(), name)
 
   @Test def findsFrameworkByName(): Unit = {
-    for (name <- Seq("junit", "JUnit", JUnitClassName))
-      assertEquals(name, Right(JUnitClassName), find(name).map(_.className))
+    for (name <- "junit" :: "JUnit" :: JUnitClassNames)
+      assertEquals(name, Right(JUnitClassNames), find(name).map(_.classNames))
     assertTrue(find("missing").isLeft)
   }
 
@@ -31,6 +34,16 @@ class StandaloneRunnerTest {
     assertEquals("no duplicates", names.distinct, names)
     assertTrue(names.contains(classOf[StandaloneRunnerTest].getName()))
     assertTrue(names.contains(classOf[CommandTest].getName()))
+  }
+
+  @Test def marksRequestedClasses(): Unit = {
+    val requested = classOf[CommandTest].getName()
+    val marked = TestDiscovery
+      .frameworks()
+      .flatMap(f => TestDiscovery.testClasses(f.framework, Set(requested)))
+      .filter(_.explicitlySpecified())
+      .map(_.fullyQualifiedName())
+    assertEquals(List(requested), marked)
   }
 
   @Test def runsMatchingClasses(): Unit =

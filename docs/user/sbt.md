@@ -415,14 +415,19 @@ binary there and run its tests without sbt:
 It finds the same frameworks and test classes as sbt, except that:
 
 -   settings like `testOptions` or `testFrameworks` are not used,
--   non-abstract test classes from libraries are included.
+-   non-abstract test classes from libraries are included,
+-   tests added using `definedTests` are not found,
+-   annotated tests are found only for JUnit.
 
 Test classes run in parallel, on as many threads as there are CPUs. All of them
 share one process, unlike in sbt, so use `--jobs=1` if they depend on global state.
+Binaries built with multithreading disabled always run one class at a time.
 
-Only failures, skipped tests and the summary are printed by default. Use
-`--log-level=debug` to see when each class starts and finishes, e.g. to find the
-one that crashed. Set the `NO_COLOR` environment variable to disable colors.
+Messages of test frameworks at the `info` level and above are printed by default,
+some frameworks report also passed tests this way. Use `--log-level=warn` to print
+less, the summary is always printed. Use `--log-level=debug` to see when each
+class starts and finishes, e.g. to find the one that crashed. Set the `NO_COLOR`
+environment variable to disable colors.
 
 (sbt_build_target)=
 ## Build target

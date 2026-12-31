@@ -14,12 +14,12 @@ import scala.scalanative.reflect.{InstantiatableClass, Reflect}
 private[testinterface] object TestDiscovery {
 
   final class LinkedFramework(
-      val className: String,
+      val classNames: List[String],
       val framework: Framework
   ) {
     // Without colors, used by ZIO Test
     val name: String = framework.name().replaceAll("\u001b\\[[0-9;]*m", "")
-    override def toString: String = s"$name ($className)"
+    override def toString: String = s"$name (${classNames.mkString(", ")})"
   }
 
   /** Finds a framework by its name or class name, or by a part of the name,
@@ -31,7 +31,7 @@ private[testinterface] object TestDiscovery {
   ): Either[String, LinkedFramework] = {
     val lowerCaseName = name.toLowerCase()
     val exact = frameworks.filter { f =>
-      f.className == name || f.name.toLowerCase() == lowerCaseName
+      f.classNames.contains(name) || f.name.toLowerCase() == lowerCaseName
     }
     val found =
       if (exact.nonEmpty) exact
@@ -53,23 +53,42 @@ private[testinterface] object TestDiscovery {
       .filter(cls => FrameworkLoader.isFramework(cls) && hasNoArgCtor(cls))
       .map { cls =>
         new LinkedFramework(
-          cls.runtimeClass.getName(),
+          List(cls.runtimeClass.getName()),
           cls.newInstance().asInstanceOf[Framework]
         )
       }
       .groupBy(_.name)
-      .map { case (_, sameName) => sameName.minBy(_.className) }
+      .map {
+        case (_, sameName) =>
+          val sorted = sameName.sortBy(_.classNames.head)
+          new LinkedFramework(
+            sorted.flatMap(_.classNames),
+            sorted.head.framework
+          )
+      }
       .toList
-      .sortBy(_.className)
+      .sortBy(_.classNames.head)
 
-  /** Test classes of the framework, sorted by name */
-  def testClasses(framework: Framework): List[TaskDef] =
+  /** Test classes of the framework, sorted by name.
+   *
+   *  @param requested
+   *    names of the classes selected without a wildcard
+   */
+  def testClasses(
+      framework: Framework,
+      requested: Set[String] = Set.empty
+  ): List[TaskDef] =
     framework
       .fingerprints()
       .toList
       .flatMap { fingerprint =>
         classNames(fingerprint).map { name =>
-          new TaskDef(name, fingerprint, false, Array(new SuiteSelector))
+          new TaskDef(
+            name,
+            fingerprint,
+            requested.contains(name),
+            Array(new SuiteSelector)
+          )
         }
       }
       .sortBy(_.fullyQualifiedName())
