@@ -47,14 +47,14 @@ class WaitableHandleTest {
     val others = scala.collection.mutable.ArrayBuffer.empty[Int]
     var reused = -1
     while (reused < 0 && others.size < 100) {
-      val s = Net.openStreamSocket(Net.UNIX)
+      val s = Net.openStreamSocket(Net.Family.Unix)
       if (freed.contains(s)) reused = s else others += s
     }
     others.foreach(Net.closeFd)
     assumeTrue("no socket reused a freed handle value", reused >= 0)
 
     val listener = new NetFd(reused)
-    val client = new NetFd(Net.openStreamSocket(Net.UNIX))
+    val client = new NetFd(Net.openStreamSocket(Net.Family.Unix))
     var path: Path = null
     try {
       path = Net.bindTempUnix(listener)
@@ -64,7 +64,7 @@ class WaitableHandleTest {
         poller.park(listener.fd, IOPoller.Interest.Read, deadlineIn(200))
       )
       val addr = UnixDomainSocketAddress.of(path)
-      if (!Net.startConnect(client, Net.UNIX, addr))
+      if (!Net.startConnect(client, Net.Family.Unix, addr))
         Net.finishConnect(client, blocking = true)
       assertTrue(
         "a pending connection makes the listener readable",
