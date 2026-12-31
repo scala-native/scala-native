@@ -11,7 +11,7 @@ import org.junit.{BeforeClass, Test}
 
 import scala.scalanative.junit.utils.AssumesHelper
 
-/* U2 for virtual threads: blocking UNIX-domain channel operations unmount,
+/* Virtual threads: blocking UNIX-domain channel operations unmount,
  * and close releases a parked virtual thread.
  */
 object UnixDomainSocketVirtualThreadTest {

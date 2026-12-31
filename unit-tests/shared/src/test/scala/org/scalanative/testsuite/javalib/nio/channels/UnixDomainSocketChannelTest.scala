@@ -17,7 +17,7 @@ import org.scalanative.testsuite.utils.Platform
 
 import scala.scalanative.junit.utils.AssumesHelper._
 
-/* U1-U4: UnixDomainSocketAddress and socket channels of the UNIX family. */
+/* UnixDomainSocketAddress and socket channels of the UNIX family. */
 class UnixDomainSocketChannelTest {
   import NetChannelTestUtils._
 
@@ -55,7 +55,7 @@ class UnixDomainSocketChannelTest {
     } finally server.close()
   }
 
-  // U1
+  // Addresses
 
   @Test def addressOfStringAndPath(): Unit = {
     val a = UnixDomainSocketAddress.of("x.sock")
@@ -106,7 +106,7 @@ class UnixDomainSocketChannelTest {
     finally c.close()
   }
 
-  // U2
+  // Channels
 
   @Test def openUnixChannels(): Unit = {
     val s = ServerSocketChannel.open(StandardProtocolFamily.UNIX)
@@ -353,7 +353,7 @@ class UnixDomainSocketChannelTest {
     assertEquals(0, b.read(buf))
   }
 
-  // U3
+  // Binding
 
   @Test def serverBindNullUsesTempDirectory(): Unit = {
     val s = ServerSocketChannel.open(StandardProtocolFamily.UNIX)
@@ -393,7 +393,7 @@ class UnixDomainSocketChannelTest {
     }
   }
 
-  // U4
+  // Options
 
   @Test def unixOptions(): Unit = withUnixPair { (c, a) =>
     val opts = c.supportedOptions()

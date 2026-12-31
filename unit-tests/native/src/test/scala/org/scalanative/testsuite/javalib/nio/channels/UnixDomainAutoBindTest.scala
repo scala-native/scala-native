@@ -7,7 +7,7 @@ import java.nio.file.{Files, Path}
 import org.junit.Assert._
 import org.junit.Test
 
-/* U3: ServerSocketChannel.bind(null) for UNIX picks its directory from
+/* ServerSocketChannel.bind(null) for UNIX picks its directory from
  * jdk.net.unixdomain.tmpdir, then java.io.tmpdir. Native-only: a JVM may read
  * the property once, at startup.
  */
