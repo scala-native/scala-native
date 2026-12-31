@@ -942,13 +942,8 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
         )
         val sigTypes = desc.samParamTypes
         val retType = desc.samResultType
-        val implName = genTypeName(curClassSym.get).member(
-          nir.Sig.Method(
-            nir.LambdaDescriptor.ImplNamePrefix + curClassFresh.get.apply().id,
-            desc.implType.args :+ retType,
-            nir.Sig.Scope.PublicStatic
-          )
-        )
+        val implName =
+          desc.implName(genTypeName(curClassSym.get), curClassFresh.get.apply())
 
         val implBody = scoped(
           curMethodEnv := new MethodEnv(curFresh.get),
@@ -1016,9 +1011,10 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
 
       // Generate an anonymous class definition.
 
-      val suffix =
-        nir.LambdaDescriptor.ClassNameInfix + curClassFresh.get.apply().id
-      val anonName = nir.Global.Top(genName(curClassSym).top.id + suffix)
+      val anonName = nir.LambdaDescriptor.anonymousClass(
+        genTypeName(curClassSym.get),
+        curClassFresh.get.apply()
+      )
       val traitName = genTypeName(funSym)
 
       statBuf += nir.Defn.Class(
