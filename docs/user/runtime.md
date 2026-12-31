@@ -223,6 +223,10 @@ File the statistics of each collection are written to. A relative path is
 resolved against the working directory of the running program. An empty
 environment variable disables the statistics set in the build.
 
+The program writes the statistics itself at the end of each collection, so it
+blocks when the file takes no more data, such as a pipe nobody reads. A forked
+child process does not write any statistics.
+
 Environment variable: `GC_STATS_FILE`
 
 Supported by: Immix, Commix, with `statsEnabled`
