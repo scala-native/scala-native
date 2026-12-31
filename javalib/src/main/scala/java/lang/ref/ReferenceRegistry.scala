@@ -6,8 +6,11 @@ import java.util.concurrent.locks.LockSupport
 import scala.annotation.tailrec
 
 import scala.scalanative.concurrent.atomic._
+import scala.scalanative.libc.string.memset
 import scala.scalanative.meta.LinktimeInfo
 import scala.scalanative.runtime.javalib.Proxy
+import scala.scalanative.unsafe._
+import scala.scalanative.unsigned._
 
 /* Lock-free list of the references with a queue. After a collection that
  * cleared referents, the GC callback enqueues the cleared references. A scan
@@ -63,7 +66,7 @@ private[java] object ReferenceRegistry {
    * handled by another pass of that scan: a referent cleared after the scan
    * visited its reference is not missed.
    */
-  private def handleCollectedReferences(): Unit =
+  @noinline private def handleCollectedReferences(): Unit =
     if (scanRequests.getAndIncrement() == 0) {
       var requests = 1
       try
@@ -120,11 +123,34 @@ private[java] object ReferenceRegistry {
     .startInternal(() =>
       while (true) {
         // A failed scan, e.g. out of memory, is retried on the next request
-        try handleCollectedReferences()
+        try scanBelowPadding()
         catch { case _: Throwable => () }
+        clearStack()
         LockSupport.park()
       }
     )
+
+  // The scan leaves pointers to live referents on the stack. The GC scans it
+  // conservatively: they would stay reachable for as long as the thread is
+  // parked.
+  @noinline private def clearStack(): Unit = {
+    val size = 4096
+    val buffer = stackalloc[scala.Byte](size)
+    memset(buffer, 0, size.toCSize)
+    keep(buffer)
+  }
+
+  // `clearStack` does not clear the top of its own frame, the padding keeps
+  // the frames of the scan below it
+  @noinline private def scanBelowPadding(): Unit = {
+    val padding = stackalloc[scala.Byte](256)
+    handleCollectedReferences()
+    keep(padding)
+  }
+
+  // Keeps the buffer, always zeroed, and the stores to it
+  @noinline private def keep(buffer: Ptr[scala.Byte]): Unit =
+    if (!buffer != 0) throw new IllegalStateException
 
   // Scans the references outside of a collection
   private def requestScan(): Unit =
