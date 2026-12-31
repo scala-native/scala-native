@@ -1,0 +1,81 @@
+package org.scalanative.testsuite.javalib.nio.channels
+
+import java.nio.channels._
+import java.util.concurrent.atomic.AtomicInteger
+
+import org.junit.Assert._
+import org.junit.{BeforeClass, Test}
+
+import scala.scalanative.junit.utils.AssumesHelper
+
+/* A virtual thread blocked in select is released by readiness, wakeup,
+ * interrupt and close.
+ */
+object SelectorVirtualThreadTest {
+  @BeforeClass def checkRuntime(): Unit = {
+    AssumesHelper.assumeSupportsVirtualThreads()
+  }
+}
+
+class SelectorVirtualThreadTest {
+  import NetChannelTestUtils._
+  import SocketChannelVirtualThreadTest.vblocked
+
+  @Test def readinessReleasesVirtualSelect(): Unit = withPair { (a, b) =>
+    withSelector { sel =>
+      b.configureBlocking(false)
+      val key = b.register(sel, SelectionKey.OP_READ)
+      val count = new AtomicInteger(-1)
+      val vt = vblocked("vselect")(count.set(sel.select()))
+      Thread.sleep(SettleMillis)
+      assertFalse(vt.done)
+      a.write(bytes("v"))
+      vt.assertSucceeded()
+      assertEquals(1, count.get())
+      assertTrue(key.isReadable())
+    }
+  }
+
+  @Test def wakeupReleasesVirtualSelect(): Unit = withSelector { sel =>
+    val vt = vblocked("vselect")(sel.select())
+    Thread.sleep(SettleMillis)
+    assertFalse(vt.done)
+    sel.wakeup()
+    vt.assertSucceeded()
+  }
+
+  @Test def timedVirtualSelectTimesOut(): Unit = withSelector { sel =>
+    vblocked("vselect")(assertSelectWaits(sel, 100)).assertSucceeded()
+  }
+
+  @Test def interruptReleasesVirtualSelect(): Unit = withSelector { sel =>
+    val vt = vblocked("vselect")(sel.select())
+    Thread.sleep(SettleMillis)
+    assertFalse(vt.done)
+    vt.thread.interrupt()
+    vt.assertSucceeded()
+    assertTrue("interrupt status kept", vt.interruptedAtEnd)
+  }
+
+  @Test def closeReleasesVirtualSelect(): Unit = {
+    val sel = Selector.open()
+    val vt = vblocked("vselect")(sel.select())
+    Thread.sleep(SettleMillis)
+    sel.close()
+    vt.awaitDone()
+    if (vt.failure != null)
+      assertTrue(vt.failure.isInstanceOf[ClosedSelectorException])
+  }
+
+  @Test def platformWakesVirtualAndBack(): Unit = withSelector { sel =>
+    // Several rounds, so a lost wakeup would show up as a timeout.
+    var i = 0
+    while (i < 50) {
+      val vt = vblocked("vselect")(sel.select())
+      if (i % 2 == 0) Thread.sleep(1)
+      sel.wakeup()
+      vt.assertSucceeded()
+      i += 1
+    }
+  }
+}

@@ -6,8 +6,10 @@ import java.nio.ByteBuffer
 import java.nio.channels.spi.SelectorProvider
 import java.util.concurrent.locks.ReentrantLock
 
+import scala.scalanative.nio.SelectorWait
 import scala.scalanative.nio.net.{Net, NetFd, NetOptions}
 import scala.scalanative.posix.sys.socket.{SHUT_RD, SHUT_WR}
+import scala.scalanative.runtime.io.EventQueue
 
 /* A TCP socket channel over the net core (scala.scalanative.nio.net).
  *
@@ -21,7 +23,8 @@ private[channels] final class SocketChannelImpl private (
     protected val ipv6: Boolean,
     acceptedFrom: InetSocketAddress
 ) extends SocketChannel(provider)
-    with NetChannelSupport {
+    with NetChannelSupport
+    with SelChImpl {
   import SocketChannelImpl._
 
   private val readLock = new ReentrantLock()
@@ -96,6 +99,8 @@ private[channels] final class SocketChannelImpl private (
           if (!connected && blocking)
             connected = Net.finishConnect(nfd, blocking = true)
           if (connected) onConnected()
+          // Its selectors may now arm the descriptor (see eventInterest).
+          else SelectorImpl.refreshInterest(this)
           connected
         }
       }
@@ -123,10 +128,14 @@ private[channels] final class SocketChannelImpl private (
       }
   }
 
-  private def onConnected(): Unit = locked(stateLock) {
-    localAddr = Net.localAddress(nfd)
-    state = State.Connected
-    useBlockingModeIfPlatform()
+  private def onConnected(): Unit = {
+    locked(stateLock) {
+      localAddr = Net.localAddress(nfd)
+      state = State.Connected
+      useBlockingModeIfPlatform()
+    }
+    // OP_CONNECT stops arming write readiness (see eventInterest).
+    SelectorImpl.refreshInterest(this)
   }
 
   /* A blocking channel connected or accepted by a platform thread is likely
@@ -269,11 +278,55 @@ private[channels] final class SocketChannelImpl private (
 
   // Lifecycle
 
-  protected def implCloseSelectableChannel(): Unit = nfd.close()
+  protected def implCloseSelectableChannel(): Unit = {
+    SelectorImpl.channelClosing(this)
+    nfd.close()
+  }
 
   // Both modes work on a non-blocking fd; only blocking mode must end.
   protected def implConfigureBlocking(block: Boolean): Unit =
     if (!block) nfd.leaveBlockingModeIfOpen()
+
+  // Selection
+
+  private[channels] def selectorFd: Int = nfd.fd
+
+  /* Only what readyOps can report is armed. An unconnected socket, or a
+   * pending one without OP_CONNECT, stays out of the queue: Linux reports
+   * errors and hangups unasked, which would make a level-triggered selection
+   * return at once with nothing to select.
+   */
+  private[channels] def eventInterest(ops: Int): SelectorWait.Interest = {
+    import SelectionKey._
+    state match {
+      case State.Pending =>
+        if ((ops & OP_CONNECT) != 0) SelectorWait.Interest.Write else 0
+      case State.Connected =>
+        (if ((ops & OP_READ) != 0) SelectorWait.Interest.Read else 0) |
+          (if ((ops & OP_WRITE) != 0) SelectorWait.Interest.Write else 0)
+      case _ => 0
+    }
+  }
+
+  /* While a connect is pending, write readiness, an error or a hangup
+   * complete it (OP_CONNECT). Once connected, an error makes every operation
+   * ready, so the next call reports it. A hangup that is also readable may be
+   * the peer's half-close, which says nothing about writing.
+   */
+  private[channels] def readyOps(flags: EventQueue.Readiness): Int = {
+    import SelectionKey._
+    import EventQueue.Readiness.{Error, HangUp, Readable, Writable}
+    state match {
+      case State.Pending =>
+        if ((flags & (Writable | Error | HangUp)) != 0) OP_CONNECT else 0
+      case State.Connected =>
+        val canWrite = (flags & (Writable | Error)) != 0 ||
+          (flags & (Readable | HangUp)) == HangUp
+        (if ((flags & (Readable | Error | HangUp)) != 0) OP_READ else 0) |
+          (if (canWrite) OP_WRITE else 0)
+      case _ => 0
+    }
+  }
 
   override def toString(): String = {
     val sb = new java.lang.StringBuilder(classOf[SocketChannel].getName())
@@ -316,9 +369,6 @@ private[channels] object SocketChannelImpl {
       fd: Int,
       ipv6: Boolean,
       remote: InetSocketAddress
-  ): SocketChannelImpl = {
-    val ch = new SocketChannelImpl(provider, new NetFd(fd), ipv6, remote)
-    ch.useBlockingModeIfPlatform()
-    ch
-  }
+  ): SocketChannelImpl =
+    new SocketChannelImpl(provider, new NetFd(fd), ipv6, remote)
 }
