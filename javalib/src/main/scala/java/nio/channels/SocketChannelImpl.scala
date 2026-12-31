@@ -95,7 +95,7 @@ private[channels] final class SocketChannelImpl private (
 
   def isConnected(): Boolean = state == State.Connected && isOpen()
 
-  def isConnectionPending(): Boolean = state == State.Pending
+  def isConnectionPending(): Boolean = state == State.Pending && isOpen()
 
   /** Connected at some point, also after close (for the Socket adapter). */
   private[channels] def wasConnected: Boolean = state == State.Connected
@@ -127,12 +127,13 @@ private[channels] final class SocketChannelImpl private (
           }
           val blocking = mustBlock || isBlocking()
           val deadline = Net.deadline(timeoutMillis)
-          var connected =
-            Net.startConnect(nfd, family, target, blocking, deadline)
+          // Pending first: a blocking UNIX connect may wait in startConnect.
           locked(stateLock) {
             remoteAddr = target
             state = State.Pending
           }
+          var connected =
+            Net.startConnect(nfd, family, target, blocking, deadline)
           if (!connected && blocking)
             connected = Net.finishConnect(nfd, blocking = true, deadline)
           if (connected) onConnected()

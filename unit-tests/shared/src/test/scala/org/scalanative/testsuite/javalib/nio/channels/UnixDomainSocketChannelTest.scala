@@ -319,14 +319,16 @@ class UnixDomainSocketChannelTest {
         catch { case _: IOException => full = true; c.close() }
       }
       assumeTrue("the backlog did not fill", full)
-      var client: SocketChannel = null
-      val connector =
-        new Blocked("connector")({ client = SocketChannel.open(addr) })
-      Thread.sleep(SettleMillis)
-      assertFalse("connect waits for backlog space", connector.done)
-      server.accept().close()
-      connector.assertSucceeded()
-      client.close()
+      val client = SocketChannel.open(StandardProtocolFamily.UNIX)
+      try {
+        val connector = new Blocked("connector")({ client.connect(addr); () })
+        Thread.sleep(SettleMillis)
+        assertFalse("connect waits for backlog space", connector.done)
+        assertTrue("pending while waiting", client.isConnectionPending())
+        server.accept().close()
+        connector.assertSucceeded()
+        assertTrue(client.isConnected())
+      } finally client.close()
     } finally {
       var i = 0
       while (i < queued.size()) { queued.get(i).close(); i += 1 }
