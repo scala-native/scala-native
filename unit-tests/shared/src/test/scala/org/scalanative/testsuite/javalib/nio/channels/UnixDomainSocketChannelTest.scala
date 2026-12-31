@@ -10,6 +10,7 @@ import java.nio.channels._
 import java.nio.file.{Files, Path, Paths}
 
 import org.junit.Assert._
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
@@ -192,13 +193,13 @@ class UnixDomainSocketChannelTest {
 
   @Test def connectToMissingPathFails(): Unit = withDir { dir =>
     val c = SocketChannel.open(StandardProtocolFamily.UNIX)
-    try
+    try {
       assertThrows(
         classOf[IOException],
         c.connect(UnixDomainSocketAddress.of(dir.resolve("none")))
       )
-    finally c.close()
-    assertFalse("a failed connect closes the channel", c.isOpen())
+      assertFalse("a failed connect closes the channel", c.isOpen())
+    } finally c.close()
   }
 
   @Test def wrongAddressTypes(): Unit = withDir { dir =>
@@ -299,6 +300,38 @@ class UnixDomainSocketChannelTest {
       if (Platform.executingInJVM) classOf[ClosedChannelException]
       else classOf[AsynchronousCloseException]
     )
+  }
+
+  @Test def blockingConnectWaitsForBacklogSpace(): Unit = withDir { dir =>
+    assumeMultithreadingIsEnabled()
+    // Linux fails a non-blocking connect to a full backlog with EAGAIN.
+    assumeTrue("Linux backlog semantics", Platform.isLinux)
+    val addr = UnixDomainSocketAddress.of(dir.resolve("s"))
+    val server = ServerSocketChannel.open(StandardProtocolFamily.UNIX)
+    val queued = new java.util.ArrayList[SocketChannel]()
+    try {
+      server.bind(addr, 1)
+      var full = false
+      while (!full && queued.size() < 64) {
+        val c = SocketChannel.open(StandardProtocolFamily.UNIX)
+        c.configureBlocking(false)
+        try { c.connect(addr); queued.add(c) }
+        catch { case _: IOException => full = true; c.close() }
+      }
+      assumeTrue("the backlog did not fill", full)
+      var client: SocketChannel = null
+      val connector =
+        new Blocked("connector")({ client = SocketChannel.open(addr) })
+      Thread.sleep(SettleMillis)
+      assertFalse("connect waits for backlog space", connector.done)
+      server.accept().close()
+      connector.assertSucceeded()
+      client.close()
+    } finally {
+      var i = 0
+      while (i < queued.size()) { queued.get(i).close(); i += 1 }
+      server.close()
+    }
   }
 
   @Test def interruptWakesBlockedUnixRead(): Unit = withUnixPair { (_, a) =>
@@ -472,22 +505,21 @@ class UnixDomainSocketChannelTest {
   }
 
   @Test def relativePathBind(): Unit = withDir { dir =>
-    // A relative path is used as given; a short absolute one is the safe
-    // portable form, so only check that a relative name is accepted when
-    // the working directory is writable.
+    // A relative path is used as given, so it needs a writable working
+    // directory.
+    assumeTrue(
+      "working directory is not writable",
+      Files.isWritable(Paths.get("").toAbsolutePath())
+    )
     val name = "sn-uds-rel-" + System.nanoTime()
     val rel = Paths.get(name)
     val s = ServerSocketChannel.open(StandardProtocolFamily.UNIX)
     try {
-      val bound =
-        try { s.bind(UnixDomainSocketAddress.of(rel)); true }
-        catch { case _: IOException => false }
-      if (bound) {
-        assertEquals(UnixDomainSocketAddress.of(rel), s.getLocalAddress())
-        val c = SocketChannel.open(UnixDomainSocketAddress.of(rel))
-        val a = s.accept()
-        c.close(); a.close()
-      }
+      s.bind(UnixDomainSocketAddress.of(rel))
+      assertEquals(UnixDomainSocketAddress.of(rel), s.getLocalAddress())
+      val c = SocketChannel.open(UnixDomainSocketAddress.of(rel))
+      val a = s.accept()
+      c.close(); a.close()
     } finally {
       s.close()
       Files.deleteIfExists(rel)

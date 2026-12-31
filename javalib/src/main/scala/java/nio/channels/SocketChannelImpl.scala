@@ -127,7 +127,8 @@ private[channels] final class SocketChannelImpl private (
           }
           val blocking = mustBlock || isBlocking()
           val deadline = Net.deadline(timeoutMillis)
-          var connected = Net.startConnect(nfd, family, target)
+          var connected =
+            Net.startConnect(nfd, family, target, blocking, deadline)
           locked(stateLock) {
             remoteAddr = target
             state = State.Pending

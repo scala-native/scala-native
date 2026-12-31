@@ -163,7 +163,8 @@ object Net {
    */
   def openSocketPair(): (Int, Int) = {
     // No socketpair on Windows: connect through a listener that lives only
-    // for this call, bound to a fresh name in the temporary directory.
+    // for this call, bound to a fresh name in the temporary directory, which
+    // on Windows is per user, so other users cannot connect to it.
     val listener = new NetFd(openStreamSocket(Family.Unix))
     var path: java.nio.file.Path = null
     try {
@@ -182,7 +183,10 @@ object Net {
       }
     } finally {
       listener.close()
-      if (path != null) java.nio.file.Files.deleteIfExists(path)
+      // Best effort: a stale name must not fail the call or leak the pair.
+      if (path != null)
+        try java.nio.file.Files.deleteIfExists(path)
+        catch { case _: IOException => () }
     }
   }
 
@@ -490,20 +494,37 @@ object Net {
 
   /** Starts a connect; true when it completed at once, false when pending. On
    *  Linux a UNIX connect to a full backlog fails with `EAGAIN`, with no
-   *  readiness to wait for: a `ConnectException`, like a refused connection.
+   *  readiness to wait for: non-blocking, a `ConnectException`, like a refused
+   *  connection; `blocking`, retried every millisecond until `deadlineNanos`.
    */
-  def startConnect(nfd: NetFd, family: Family, addr: SocketAddress): Boolean =
-    nfd.use { fd =>
-      val sa = stackalloc[sockaddr_storage]()
-      val len = encodeAny(addr, family, sa)
-      if (NonBlocking.connect(fd, generic(sa), len) == 0) true
-      else {
-        val err = lastError()
-        // After EINTR the connection is still being established.
-        if (connecting(err)) false
-        else throw connectException(err)
+  def startConnect(
+      nfd: NetFd,
+      family: Family,
+      addr: SocketAddress,
+      blocking: Boolean = false,
+      deadlineNanos: Long = NoDeadline
+  ): Boolean = {
+    var result = -1
+    while (result < 0) {
+      result = nfd.use { fd =>
+        val sa = stackalloc[sockaddr_storage]()
+        val len = encodeAny(addr, family, sa)
+        if (NonBlocking.connect(fd, generic(sa), len) == 0) 1
+        else {
+          val err = lastError()
+          // After EINTR the connection is still being established.
+          if (connecting(err)) 0
+          else if (blocking && err == EAGAIN && family == Family.Unix) -1
+          else throw connectException(err)
+        }
+      }
+      if (result < 0) {
+        checkDeadline(deadlineNanos, "Connect timed out")
+        java.util.concurrent.locks.LockSupport.parkNanos(1000000L)
       }
     }
+    result == 1
+  }
 
   /** A non-blocking connect is under way; Winsock says so with `EWOULDBLOCK`.
    */
