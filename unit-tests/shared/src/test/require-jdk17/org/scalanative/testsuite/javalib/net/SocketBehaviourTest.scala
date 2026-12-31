@@ -241,6 +241,7 @@ class SocketBehaviourTest {
   @Test def largeTransfer(): Unit = {
     assumeMultithreadingIsEnabled()
     withSocketPair { (c, s) =>
+      s.setSoTimeout(Bound.toInt) // a failed writer must not hang the reads
       val size = 4 * 1024 * 1024
       val data = Array.tabulate[Byte](size)(i => (i * 31).toByte)
       val writer = new Blocked("writer")(c.getOutputStream().write(data))
