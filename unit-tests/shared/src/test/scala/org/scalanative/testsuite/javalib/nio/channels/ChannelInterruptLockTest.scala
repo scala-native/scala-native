@@ -50,10 +50,10 @@ class ChannelInterruptLockTest {
         Thread.sleep(1 + round % 3)
         // The close runs on the interrupting thread.
         val interrupter = daemon("interrupter")(victim.interrupt())
-        interrupter.join(10000)
-        victim.join(10000)
+        interrupter.join(Bound)
+        victim.join(Bound)
         stop.set(true)
-        hammers.foreach(_.join(10000))
+        hammers.foreach(_.join(Bound))
         val hung = interrupter.isAlive() || victim.isAlive()
         assertFalse(s"deadlock in round $round", hung)
         ch.close() // would wait for the deadlocked threads

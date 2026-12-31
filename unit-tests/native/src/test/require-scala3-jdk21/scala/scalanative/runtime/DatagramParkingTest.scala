@@ -6,8 +6,6 @@ import java.nio.channels.DatagramChannel
 import java.util.concurrent._
 import java.util.concurrent.atomic.AtomicInteger
 
-import scala.jdk.CollectionConverters._
-
 import org.junit.Assert._
 import org.junit.Assume._
 import org.junit.{BeforeClass, Test}
@@ -24,13 +22,11 @@ object DatagramParkingTest {
   }
 
   final val Bound = 60000L // ms
-
-  def aliveThreads(): Int =
-    NativeThread.Registry.aliveThreadsIterator.asScala.size
 }
 
 class DatagramParkingTest {
   import DatagramParkingTest._
+  import IOPollerTest.aliveThreads
 
   @Test def twoThousandVirtualReceiversDoNotPinCarriers(): Unit = {
     val wanted = 2000
