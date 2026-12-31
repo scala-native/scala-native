@@ -154,10 +154,6 @@ void scalanative_gc_safepoint_trampoline_init(void) {
 #define SN_UC_UNSUPPORTED 1
 #endif
 
-#if !defined(__x86_64__)
-void scalanative_gc_safepoint_trampoline_init(void) {}
-#endif
-
 bool scalanative_gc_safepoint_is_stale_fault_signal(void *uap) {
 #if defined(__APPLE__) && defined(__aarch64__)
     // Raised at a syscall (ESR class SVC): a fault left pending while masked.

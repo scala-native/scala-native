@@ -442,28 +442,30 @@ class SimdTest extends CodeGenSpec {
   // Registers of 256 bits come with AVX, of 512 bits with AVX-512. On AArch64
   // all vectors are passed in registers of NEON.
   @Test def wideVectorsInMethodsWithFeatures(): Unit = {
-    def signature(vector: String) = {
-      val value =
-        if (vector == "Mask8x32") "Int8x32.zero < Int8x32.zero"
-        else s"$vector.zero"
+    def signatures(vectors: String*) = {
+      val methods = vectors.map { vector =>
+        val value =
+          if (vector == "Mask8x32") "Int8x32.zero < Int8x32.zero"
+          else s"$vector.zero"
+        s"""|  @noinline @targetFeatures(X86.avx512f, AArch64.sve)
+            |  def f$vector(v: $vector): $vector = v
+            |  println(f$vector($value))"""
+      }
       s"""|object Test {
-          |  @noinline @targetFeatures(X86.avx512f, AArch64.sve)
-          |  def f(v: $vector): $vector = v
-          |  def main(args: Array[String]): Unit = println(f($value))
+          ${methods.mkString("\n")}
+          |  def main(args: Array[String]): Unit = ()
           |}"""
     }
     def rejected(options: String*)(vector: String): Unit =
       assertRejected(X86_64, options: _*)("can't take or return vectors")(
-        signature(vector)
+        signatures(vector)
       )
-    def accepted(triple: String, options: String*)(vector: String): Unit =
-      llvmIR(triple, options = options)(signature(vector))
+    def accepted(triple: String, options: String*)(vectors: String*): Unit =
+      llvmIR(triple, options = options)(signatures(vectors: _*))
 
-    accepted(X86_64)("Int32x4")
-    Seq("Int32x8", "Mask8x32", "Float64x8").foreach { vector =>
-      rejected()(vector)
-      accepted(Linux)(vector)
-    }
+    val wide = Seq("Int32x8", "Mask8x32", "Float64x8")
+    wide.foreach(rejected()(_))
+    accepted(Linux)(wide: _*)
     accepted(X86_64, "-mavx2")("Int32x8")
     rejected("-mavx2")("Int32x16")
     // Then the method is like any other
@@ -508,8 +510,7 @@ class SimdTest extends CodeGenSpec {
     // Not inlined, it would pass the vector in a different way
     llvmIR(X86_64, Mode.releaseFull)(code("{ twice(ptr); v }"))
     // Boxed vectors are references
-    llvmIR(X86_64)(code("generic.twice(v)"))
-    llvmIR(X86_64)(code("function(v)"))
+    llvmIR(X86_64)(code("function(generic.twice(v))"))
   }
 
   @Test def wideVectorsInFunctionsOfC(): Unit = {
@@ -518,6 +519,13 @@ class SimdTest extends CodeGenSpec {
           |object Test {
           |  def main(args: Array[String]): Unit = println(C.twice($vector.zero))
           |}"""
+    val inStruct =
+      """|import scala.scalanative.runtime.struct
+         |@struct class Pair(val n: Int, val v: Int32x8)
+         |@extern object C { def twice(): Pair = extern }
+         |object Test {
+         |  def main(args: Array[String]): Unit = println(C.twice().n)
+         |}"""
     val exported =
       """|object Test {
          |  @exported("twice") def twice(v: Int32x8): Int32x8 = v + v
@@ -528,6 +536,7 @@ class SimdTest extends CodeGenSpec {
     assertRejected(X86_64)(expected + " of 256 bits")(declared("Int32x8"))
     assertRejected(RiscV)(expected + " of 512 bits")(declared("Int8x64"))
     assertRejected(Linux)(expected + " of 256 bits")(exported)
+    assertRejected(Linux)(expected + " of 256 bits")(inStruct)
     llvmIR(X86_64, options = Seq("-mavx2"))(declared("Int32x8"))
     llvmIR(X86_64, options = Seq("-mavx2"))(exported)
     assertRejected(X86_64, "-mavx2")(expected)(declared("Int32x16"))

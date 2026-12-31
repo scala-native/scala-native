@@ -1170,18 +1170,16 @@ RESUME_PADDED(64)
 
 void *scalanative_continuation_multishot_resume(Continuation *continuation,
                                                 void *out) {
-    void *result = resume_below(continuation, out);
-    if (result == &misaligned_frames)
-        result = resume_padded_16(continuation, out);
-    if (result == &misaligned_frames)
-        result = resume_padded_32(continuation, out);
-    if (result == &misaligned_frames)
-        result = resume_padded_48(continuation, out);
-    if (result == &misaligned_frames)
-        result = resume_padded_64(continuation, out);
-    if (result == &misaligned_frames)
-        DELIMCC_ERROR_ABORT("continuation_resume: misaligned frames\n");
-    return result;
+    static void *(*const variants[])(Continuation *, void *) = {
+        resume_below, resume_padded_16, resume_padded_32, resume_padded_48,
+        resume_padded_64};
+    for (size_t i = 0; i < sizeof(variants) / sizeof(variants[0]); i++) {
+        void *result = variants[i](continuation, out);
+        if (result != &misaligned_frames)
+            return result;
+    }
+    DELIMCC_ERROR_ABORT("continuation_resume: misaligned frames\n");
+    return NULL;
 }
 
 #ifdef SN_ASAN

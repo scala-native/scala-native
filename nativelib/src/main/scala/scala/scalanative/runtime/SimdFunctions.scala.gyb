@@ -18,8 +18,8 @@ import scala.scalanative.unsafe.{extern, name}
 %{ from gyb_simd import * }%
 %{
    def llvm_type(kind, bits, n): return 'v%d%s%d' % (n, 'f' if kind == 'Float' else 'i', bits)
-   # Parameters for a table of bytes, in as many vectors of 128 bits
-   def table_parts(parts): return ', '.join('table%d: RawUInt8x16' % i for i in range(parts))
+   # Parameters for a table of bytes, in as many vectors of n lanes
+   def table_parts(parts, n=16): return ', '.join('table%d: RawUInt8x%d' % (i, n) for i in range(parts))
 }%
 /** Operations on vectors that have no counterpart in NIR, or one that is slower
  *  on some targets. Unlike the ones of `SimdIntrinsics` they are ordinary methods, and published code calls them:
@@ -157,11 +157,11 @@ private[scalanative] object SimdFunctions {
     if (LinktimeInfo.target.arch == "aarch64") Neon.lookup(${tables}, indices)
     else lookup(${tables}, indices)
 % end
-% for (T, n, parts) in [('RawUInt8x8', 8, 1), ('RawUInt8x16', 16, 1), ('RawUInt8x16', 16, 2), ('RawUInt8x16', 16, 4)]:
+% for (n, parts) in [(8, 1), (16, 1), (16, 2), (16, 4)]:
 %   size = n * parts
 
   @noinline
-  private def lookup(${', '.join('table%d: %s' % (i, T) for i in range(parts))}, indices: ${T}): ${T} = {
+  private def lookup(${table_parts(parts, n)}, indices: RawUInt8x${n}): RawUInt8x${n} = {
     // The last element is 0, for indices out of range
     val values = Intrinsics.stackalloc[Byte](Intrinsics.castIntToRawSize(${size + 1}))
     val lanes = Intrinsics.stackalloc[Byte](Intrinsics.castIntToRawSize(${n}))
@@ -177,7 +177,7 @@ private[scalanative] object SimdFunctions {
       Intrinsics.storeByte(lane, Intrinsics.loadByte(Intrinsics.elemRawPtr(values, existing)))
       i += 1
     }
-    SimdIntrinsics.load${T[3:]}(lanes)
+    SimdIntrinsics.loadUInt8x${n}(lanes)
   }
 % end
 }

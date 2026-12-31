@@ -69,8 +69,7 @@ object LLVMIntrinsicsTest {
       acc = acc + X86.sumOfDifferences(UInt8x32.load(bytes, i), UInt8x32.zero)
       i += 32
     }
-    val pairs = acc.low + acc.high
-    pairs(0) + pairs(1)
+    acc.sum
   }
 
   /** The same, the length has to be a multiple of 64. */
@@ -82,9 +81,7 @@ object LLVMIntrinsicsTest {
       acc = acc + X86.sumOfDifferences(UInt8x64.load(bytes, i), UInt8x64.zero)
       i += 64
     }
-    val quarters = acc.low + acc.high
-    val pairs = quarters.low + quarters.high
-    pairs(0) + pairs(1)
+    acc.sum
   }
 
   /** Keeps vectors in registers of 256 bits, also when the garbage collector

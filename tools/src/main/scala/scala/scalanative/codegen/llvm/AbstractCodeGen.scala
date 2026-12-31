@@ -418,8 +418,7 @@ private[codegen] abstract class AbstractCodeGen(
     if (features.isEmpty) commonDefinitionAttrs
     else {
       // The attribute replaces the default
-      val all =
-        meta.buildConfig.defaultTargetFeatures ++ features.map("+" + _)
+      val all = meta.buildConfig.defaultTargetFeatures ++ features.map("+" + _)
       commonDefinitionAttrs.filter {
         case ir.Attribute.Str(TargetFunctionAttributes.Features, _) => false
         case _                                                      => true
@@ -1039,12 +1038,16 @@ private[codegen] abstract class AbstractCodeGen(
   /** Reports a C function that LLVM would pass vectors to, or take them from,
    *  in a different way than C compilers do.
    */
-  private def checkVectorsInC(mn: String, sig: nir.Type.Function): Unit =
+  private def checkVectorsInC(
+      name: nir.Global,
+      mn: String,
+      sig: nir.Type.Function
+  ): Unit =
     VectorPassing
-      .sizePassedDifferentlyInC(sig, meta.buildConfig)
+      .sizePassedDifferentlyInC(name, sig, meta.buildConfig)
       .foreach { size =>
         throw new BuildException(
-          s"C function $mn can't take or return vectors of ${size * 8} bits: " +
+          s"C function $mn can't take or return vectors of $size bits: " +
             "C compilers for this target pass them in a different way, use pointers instead"
         )
       }
@@ -1107,7 +1110,7 @@ private[codegen] abstract class AbstractCodeGen(
       else None
     if (defn.attrs.targetFeatures.nonEmpty)
       checkVectorsInSignatures(defn, sig, callPassingVectors)
-    if (hasCName(name) && !mn.startsWith("llvm.")) checkVectorsInC(mn, sig)
+    if (hasCName(name)) checkVectorsInC(name, mn, sig)
     // LLVM may inline it into a method with features, which would then make
     // the call
     val attrs =

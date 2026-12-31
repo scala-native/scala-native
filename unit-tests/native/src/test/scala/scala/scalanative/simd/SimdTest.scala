@@ -75,8 +75,7 @@ object SimdTest {
     def lower(v: Int8x8): Int8x8 = Int8x8.zero
     override def kind(v: UInt32x4): String = "overriden " + super.kind(v)
   }
-  trait Unsigned[T] { def twice(v: T): T }
-  class UnsignedInts extends Unsigned[UInt32x4] {
+  class UnsignedInts extends Transform[UInt32x4] {
     override def twice(v: UInt32x4): UInt32x4 = v + v
   }
 
@@ -115,6 +114,14 @@ object SimdTest {
 }
 
 class SimdTest {
+
+  /** Tells also zeros of different signs. */
+  private def assertSameBits(expected: Double, actual: Double): Unit =
+    assertEquals(
+      java.lang.Double.doubleToLongBits(expected),
+      java.lang.Double.doubleToLongBits(actual)
+    )
+
   import SimdTest._
 
   @Test def lanes(): Unit = {
@@ -442,7 +449,7 @@ class SimdTest {
     val byte = UInt8x8.splat(1.toUByte)
     assertEquals(byte, more.lower(byte))
     assertEquals("constructor Int32x4(1, 2, 3, 4)", new Overloads(s).name)
-    val generic: Unsigned[UInt32x4] = new UnsignedInts
+    val generic: Transform[UInt32x4] = new UnsignedInts
     assertEquals(uints(2, 4, 6, 8), generic.twice(u))
 
     assertTrue(boxed(u).isInstanceOf[UInt32x4])
@@ -587,26 +594,20 @@ class SimdTest {
         Double.PositiveInfinity,
         Double.NegativeInfinity
       )
-    // Tells also zeros of different signs
-    def check(expected: Double, actual: Double): Unit =
-      assertEquals(
-        java.lang.Double.doubleToLongBits(expected),
-        java.lang.Double.doubleToLongBits(actual)
-      )
     for (x <- values; y <- values) {
       val a = Float64x2(x, y)
       val b = Float64x2(y, x)
       for (lane <- 0 to 1) {
-        check(Math.min(x, y), a.min(b)(lane))
-        check(Math.max(x, y), a.max(b)(lane))
+        assertSameBits(Math.min(x, y), a.min(b)(lane))
+        assertSameBits(Math.max(x, y), a.max(b)(lane))
       }
-      check(Math.min(x, y), a.reduceMin)
-      check(Math.max(x, y), a.reduceMax)
-      check(Math.abs(x), a.abs(0))
+      assertSameBits(Math.min(x, y), a.reduceMin)
+      assertSameBits(Math.max(x, y), a.reduceMax)
+      assertSameBits(Math.abs(x), a.abs(0))
       val c = Float32x4(1f, x.toFloat, 1f, y.toFloat)
-      check(Math.min(1.0, Math.min(x, y)), c.reduceMin.toDouble)
-      check(Math.max(1.0, Math.max(x, y)), c.reduceMax.toDouble)
-      check(Math.abs(y), c.abs(3).toDouble)
+      assertSameBits(Math.min(1.0, Math.min(x, y)), c.reduceMin.toDouble)
+      assertSameBits(Math.max(1.0, Math.max(x, y)), c.reduceMax.toDouble)
+      assertSameBits(Math.abs(y), c.abs(3).toDouble)
     }
   }
 
@@ -1042,28 +1043,29 @@ class SimdTest {
     assertEquals(36.0, doubles8(1, 2, 3, 4, 5, 6, 7, 8).sum, 0.0)
     assertEquals(136f, Float32x16.splat(8.5f).sum, 0f)
     // Floating point lanes in every position, zeros of both signs included
-    def check(expected: Double, actual: Double): Unit =
-      assertEquals(
-        java.lang.Double.doubleToLongBits(expected),
-        java.lang.Double.doubleToLongBits(actual)
-      )
     for {
       special <- Seq(Double.NaN, -0.0, 0.0, -7.5, 7.5)
       lane <- 0 until 8
     } {
       val zero = if (special.equals(0.0)) -0.0 else 0.0
       val v = Float64x8.splat(zero).updated(lane, special)
-      check(Math.min(zero, special), v.reduceMin)
-      check(Math.max(zero, special), v.reduceMax)
+      assertSameBits(Math.min(zero, special), v.reduceMin)
+      assertSameBits(Math.max(zero, special), v.reduceMax)
       val half = Float64x4.splat(zero).updated(lane % 4, special)
-      check(Math.min(zero, special), half.reduceMin)
-      check(Math.max(zero, special), half.reduceMax)
-      check(Math.min(zero, special), v.min(Float64x8.splat(zero))(lane))
-      check(Math.max(zero, special), Float64x8.splat(zero).max(v)(lane))
+      assertSameBits(Math.min(zero, special), half.reduceMin)
+      assertSameBits(Math.max(zero, special), half.reduceMax)
+      assertSameBits(
+        Math.min(zero, special),
+        v.min(Float64x8.splat(zero))(lane)
+      )
+      assertSameBits(
+        Math.max(zero, special),
+        Float64x8.splat(zero).max(v)(lane)
+      )
       val floats =
         Float32x16.splat(zero.toFloat).updated(lane + 8, special.toFloat)
-      check(Math.min(zero, special), floats.reduceMin.toDouble)
-      check(Math.max(zero, special), floats.reduceMax.toDouble)
+      assertSameBits(Math.min(zero, special), floats.reduceMin.toDouble)
+      assertSameBits(Math.max(zero, special), floats.reduceMax.toDouble)
     }
   }
 

@@ -4,7 +4,7 @@
  * Saves XMM0-15, GPRs and rflags, calls run_yield + load_resume_pc, writes the
  * resume PC into the slot reserved by prepare_redirect and returns with
  * `ret $128`.
- * With AVX, XSAVE stores whole vector registers too, in an area as large as
+ * With AVX, XSAVE stores the rest of vector registers, in an area as large as
  * SafepointPollTrampoline.c has computed.
  * See SafepointPollTrampoline.c and docs/contrib/gc-safepoint-trampoline.md.
  */

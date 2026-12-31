@@ -75,7 +75,7 @@ private[interflow] trait Inline { self: Interflow =>
         // call itself passes vectors, it can only be inlined
         def changesVectorPassing =
           mergeProcessor.frame.hasMoreFeaturesThan(defn) &&
-            !VectorPassing.dependsOnFeatures(defn.ty) &&
+            !VectorPassing.dependsOnFeatures(defn.ty, config) &&
             callsPassingVectors(defn)
         // Throw helpers are cold, inlining them only bloats the caller
         def isCold = defn.ty match {
