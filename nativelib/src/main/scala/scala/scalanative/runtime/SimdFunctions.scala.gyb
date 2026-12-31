@@ -135,20 +135,18 @@ private[scalanative] object SimdFunctions {
 % for parts in [2, 4]:
 %{
    n = 16 * parts
-   half = 'RawUInt8x%d' % (n // 2)
    # Expressions of all parts of 128 bits of a vector
-   def split(value): return ['SimdIntrinsics.%s(%s)' % (f, v) for v in ([value] if parts == 2 else split_halves(value)) for f in ['low', 'high']]
-   def split_halves(value): return ['SimdIntrinsics.low(%s)' % value, 'SimdIntrinsics.high(%s)' % value]
+   def split(value, parts): return [value] if parts == 1 else [part for half in ['low', 'high'] for part in split('SimdIntrinsics.%s(%s)' % (half, value), parts // 2)]
    def join(values): return values[0] if len(values) == 1 else 'SimdIntrinsics.concat(%s, %s)' % (join(values[:len(values) // 2]), join(values[len(values) // 2:]))
    tables = ', '.join('table%d' % i for i in range(parts))
 }%
 
   @alwaysinline
   private def swizzleParts(v: RawUInt8x${n}, indices: RawUInt8x${n}): RawUInt8x${n} = {
-%   for (i, part) in enumerate(split('v')):
+%   for (i, part) in enumerate(split('v', parts)):
     val table${i} = ${part}
 %   end
-%   for (i, part) in enumerate(split('indices')):
+%   for (i, part) in enumerate(split('indices', parts)):
     val part${i} = lookupPart(${tables}, ${part})
 %   end
     ${join(['part%d' % i for i in range(parts)])}

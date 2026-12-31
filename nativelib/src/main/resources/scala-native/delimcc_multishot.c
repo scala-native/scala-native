@@ -776,7 +776,8 @@ static inline size_t fragment_misalignment(const Continuation *continuation,
            (FRAGMENT_ALIGNMENT - 1);
 }
 
-/* Bytes that _lh_resume_entry saves between its caller and the fragment. */
+/* Bytes that _lh_resume_entry saves between its caller and the fragment. Keep
+ * in sync with setjmp.S. */
 #if defined(_WIN32) && defined(__x86_64__)
 #define RESUME_ENTRY_FRAME 240
 #elif defined(_WIN32) && defined(__aarch64__)
@@ -840,10 +841,8 @@ void __continuation_resume_impl(void *tail, Continuation *continuation,
         if (use_heap) {
             size_t need = (size_t)continuation->size + HEAP_FRAGMENT_SLACK +
                           FRAGMENT_ALIGNMENT;
-            if (continuation->heap_stack_fragment != NULL &&
-                continuation->heap_fragment_alloc_size >= need) {
-                target = continuation->heap_stack_fragment;
-            } else {
+            if (continuation->heap_stack_fragment == NULL ||
+                continuation->heap_fragment_alloc_size < need) {
                 /* Drop old fragment (GC will reclaim); alloc via same
                  * allocator as continuation so GC is aware. */
                 continuation->heap_stack_fragment = NULL;
@@ -859,9 +858,9 @@ void __continuation_resume_impl(void *tail, Continuation *continuation,
                 }
                 continuation->heap_stack_fragment = block;
                 continuation->heap_fragment_alloc_size = need;
-                target = block;
             }
-            target = (char *)target + HEAP_FRAGMENT_SLACK + FRAGMENT_ALIGNMENT;
+            target = (char *)continuation->heap_stack_fragment +
+                     HEAP_FRAGMENT_SLACK + FRAGMENT_ALIGNMENT;
             target = (char *)target -
                      fragment_misalignment(continuation, (uintptr_t)target);
             diff = continuation_address_diff(target, continuation->stack_top);

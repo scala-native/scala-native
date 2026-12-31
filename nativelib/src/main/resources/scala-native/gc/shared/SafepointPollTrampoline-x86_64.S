@@ -1,23 +1,20 @@
 /* clang-format off */
 /*
  * POSIX x86_64: normal-context stub after a yield-point page fault.
- * Saves GPRs, rflags and vector registers, calls run_yield + load_resume_pc,
- * writes the resume PC into the slot reserved by prepare_redirect and returns
- * with `ret $128`.
- *
- * Without AVX the vector registers are XMM0-15. With it they are stored by
- * XSAVE, in an area as large as SafepointPollTrampoline.c has computed.
+ * Saves XMM0-15, GPRs and rflags, calls run_yield + load_resume_pc, writes the
+ * resume PC into the slot reserved by prepare_redirect and returns with
+ * `ret $128`.
+ * With AVX, XSAVE stores whole vector registers too, in an area as large as
+ * SafepointPollTrampoline.c has computed.
  * See SafepointPollTrampoline.c and docs/contrib/gc-safepoint-trampoline.md.
  */
 #if defined(SCALANATIVE_MULTITHREADING_ENABLED) &&                              \
     defined(SCALANATIVE_GC_USE_YIELDPOINT_TRAPS) && !defined(_WIN32) &&         \
     defined(__x86_64__) && (defined(__linux__) || defined(__APPLE__))
 
-#define SFPT_FRAME 400
+#include "SafepointPollTrampoline.h"
 
-/* State components of XSAVE: SSE, AVX and, if the OS has enabled them, the three
- * ones of AVX-512. Keep in sync with SafepointPollTrampoline.c */
-#define SFPT_XSAVE_MASK 0xe6
+#define SFPT_FRAME 400
 #define SFPT_XSAVE_HEADER 512
 
 .text
@@ -44,6 +41,23 @@ scalanative_gc_safepoint_poll_trampoline:
     pushfq
     popq 392(%rsp)
 
+    movdqu %xmm0, 0(%rsp)
+    movdqu %xmm1, 16(%rsp)
+    movdqu %xmm2, 32(%rsp)
+    movdqu %xmm3, 48(%rsp)
+    movdqu %xmm4, 64(%rsp)
+    movdqu %xmm5, 80(%rsp)
+    movdqu %xmm6, 96(%rsp)
+    movdqu %xmm7, 112(%rsp)
+    movdqu %xmm8, 128(%rsp)
+    movdqu %xmm9, 144(%rsp)
+    movdqu %xmm10, 160(%rsp)
+    movdqu %xmm11, 176(%rsp)
+    movdqu %xmm12, 192(%rsp)
+    movdqu %xmm13, 208(%rsp)
+    movdqu %xmm14, 224(%rsp)
+    movdqu %xmm15, 240(%rsp)
+
     movq %rax, 272(%rsp)
     movq %rbx, 280(%rsp)
     movq %rcx, 288(%rsp)
@@ -60,76 +74,38 @@ scalanative_gc_safepoint_poll_trampoline:
     movq %r14, 376(%rsp)
     movq %r15, 384(%rsp)
 
-    /* %rbp is this frame, %rbx the area of XSAVE, C code preserves both */
+    /* C code preserves %rbp, this frame, and %rbx, the size for XSAVE */
     movq %rsp, %rbp
-    movl XSAVE_SIZE(%rip), %ecx
-    testl %ecx, %ecx
-    jz 1f
-
-    subq %rcx, %rsp
+    movl XSAVE_SIZE(%rip), %ebx
+    subq %rbx, %rsp
     andq $-64, %rsp
-    movq %rsp, %rbx
+    testl %ebx, %ebx
+    jz 1f
     /* XSAVE writes only a part of the header, XRSTOR needs zeros in the rest */
     xorl %eax, %eax
-    movq %rax, (SFPT_XSAVE_HEADER + 0)(%rbx)
-    movq %rax, (SFPT_XSAVE_HEADER + 8)(%rbx)
-    movq %rax, (SFPT_XSAVE_HEADER + 16)(%rbx)
-    movq %rax, (SFPT_XSAVE_HEADER + 24)(%rbx)
-    movq %rax, (SFPT_XSAVE_HEADER + 32)(%rbx)
-    movq %rax, (SFPT_XSAVE_HEADER + 40)(%rbx)
-    movq %rax, (SFPT_XSAVE_HEADER + 48)(%rbx)
-    movq %rax, (SFPT_XSAVE_HEADER + 56)(%rbx)
+    movq %rax, (SFPT_XSAVE_HEADER + 0)(%rsp)
+    movq %rax, (SFPT_XSAVE_HEADER + 8)(%rsp)
+    movq %rax, (SFPT_XSAVE_HEADER + 16)(%rsp)
+    movq %rax, (SFPT_XSAVE_HEADER + 24)(%rsp)
+    movq %rax, (SFPT_XSAVE_HEADER + 32)(%rsp)
+    movq %rax, (SFPT_XSAVE_HEADER + 40)(%rsp)
+    movq %rax, (SFPT_XSAVE_HEADER + 48)(%rsp)
+    movq %rax, (SFPT_XSAVE_HEADER + 56)(%rsp)
     xorl %edx, %edx
     movl $SFPT_XSAVE_MASK, %eax
-    xsave (%rbx)
-    call RUN_YIELD
-    call LOAD_RESUME
-    movq %rax, SFPT_FRAME(%rbp)
-    xorl %edx, %edx
-    movl $SFPT_XSAVE_MASK, %eax
-    xrstor (%rbx)
-    jmp 2f
-
+    xsave (%rsp)
 1:
-    movdqu %xmm0, 0(%rbp)
-    movdqu %xmm1, 16(%rbp)
-    movdqu %xmm2, 32(%rbp)
-    movdqu %xmm3, 48(%rbp)
-    movdqu %xmm4, 64(%rbp)
-    movdqu %xmm5, 80(%rbp)
-    movdqu %xmm6, 96(%rbp)
-    movdqu %xmm7, 112(%rbp)
-    movdqu %xmm8, 128(%rbp)
-    movdqu %xmm9, 144(%rbp)
-    movdqu %xmm10, 160(%rbp)
-    movdqu %xmm11, 176(%rbp)
-    movdqu %xmm12, 192(%rbp)
-    movdqu %xmm13, 208(%rbp)
-    movdqu %xmm14, 224(%rbp)
-    movdqu %xmm15, 240(%rbp)
-    andq $-16, %rsp
     call RUN_YIELD
     call LOAD_RESUME
-    movq %rax, SFPT_FRAME(%rbp)
-    movdqu 0(%rbp), %xmm0
-    movdqu 16(%rbp), %xmm1
-    movdqu 32(%rbp), %xmm2
-    movdqu 48(%rbp), %xmm3
-    movdqu 64(%rbp), %xmm4
-    movdqu 80(%rbp), %xmm5
-    movdqu 96(%rbp), %xmm6
-    movdqu 112(%rbp), %xmm7
-    movdqu 128(%rbp), %xmm8
-    movdqu 144(%rbp), %xmm9
-    movdqu 160(%rbp), %xmm10
-    movdqu 176(%rbp), %xmm11
-    movdqu 192(%rbp), %xmm12
-    movdqu 208(%rbp), %xmm13
-    movdqu 224(%rbp), %xmm14
-    movdqu 240(%rbp), %xmm15
-
+    movq %rax, %rcx
+    testl %ebx, %ebx
+    jz 2f
+    xorl %edx, %edx
+    movl $SFPT_XSAVE_MASK, %eax
+    xrstor (%rsp)
 2:
     movq %rbp, %rsp
+    movq %rcx, SFPT_FRAME(%rsp)
 
     movq 384(%rsp), %r15
     movq 376(%rsp), %r14
@@ -146,6 +122,23 @@ scalanative_gc_safepoint_poll_trampoline:
     movq 288(%rsp), %rcx
     movq 280(%rsp), %rbx
     movq 272(%rsp), %rax
+
+    movdqu 240(%rsp), %xmm15
+    movdqu 224(%rsp), %xmm14
+    movdqu 208(%rsp), %xmm13
+    movdqu 192(%rsp), %xmm12
+    movdqu 176(%rsp), %xmm11
+    movdqu 160(%rsp), %xmm10
+    movdqu 144(%rsp), %xmm9
+    movdqu 128(%rsp), %xmm8
+    movdqu 112(%rsp), %xmm7
+    movdqu 96(%rsp), %xmm6
+    movdqu 80(%rsp), %xmm5
+    movdqu 64(%rsp), %xmm4
+    movdqu 48(%rsp), %xmm3
+    movdqu 32(%rsp), %xmm2
+    movdqu 16(%rsp), %xmm1
+    movdqu 0(%rsp), %xmm0
 
     pushq 392(%rsp)
     popfq

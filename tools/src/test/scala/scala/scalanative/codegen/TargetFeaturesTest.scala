@@ -293,6 +293,22 @@ class TargetFeaturesTest extends CodeGenSpec {
       })
   }
 
+  /** Assembly and lines of stderr from compiling LLVM IR. */
+  private def compileIR(triple: String, ir: String): (String, Seq[String]) = {
+    val command = Seq(Discover.clang().toString, "-target", triple) ++
+      Seq("-Wno-override-module", "-x", "ir", "-S", "-o", "-", "-")
+    val stdout, stderr = mutable.ListBuffer.empty[String]
+    val exitCode = (Process(command) #< new ByteArrayInputStream(ir.getBytes))
+      .!(
+        ProcessLogger(
+          line => stdout.synchronized(stdout += line),
+          line => stderr.synchronized(stderr += line)
+        )
+      )
+    assertEquals(s"$triple: $stderr", 0, exitCode)
+    (stdout.mkString("\n"), stderr.toList)
+  }
+
   /** Some versions of LLVM need one more feature for them. */
   @Test def registersOf512Bits(): Unit =
     Seq(Nil, Seq("-march=x86-64-v3")).foreach { options =>
@@ -321,10 +337,7 @@ class TargetFeaturesTest extends CodeGenSpec {
             |  ret void
             |}
             |""".stripMargin
-      val command = Seq(Discover.clang().toString, "-target", X86) ++
-        Seq("-Wno-override-module", "-x", "ir", "-S", "-o", "-", "-")
-      val input = new ByteArrayInputStream(function.getBytes)
-      val assembly = (Process(command) #< input).!!
+      val (assembly, _) = compileIR(X86, function)
       assertTrue(s"$features\n$assembly", assembly.contains("zmm"))
     }
 
@@ -339,12 +352,7 @@ class TargetFeaturesTest extends CodeGenSpec {
             |  ret void
             |}
             |""".stripMargin
-      val command = Seq(Discover.clang().toString, "-target", triple) ++
-        Seq("-Wno-override-module", "-x", "ir", "-S", "-o", "-", "-")
-      val stderr = mutable.ListBuffer.empty[String]
-      val exitCode = (Process(command) #< new ByteArrayInputStream(ir.getBytes))
-        .!(ProcessLogger(_ => (), line => stderr.synchronized(stderr += line)))
-      assertEquals(s"$triple: $stderr", 0, exitCode)
+      val (_, stderr) = compileIR(triple, ir)
       val NotRecognized = "'\\+(.*)' is not a recognized feature.*".r
       stderr.collect { case NotRecognized(name) => name }.toSet
     }

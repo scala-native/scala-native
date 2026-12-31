@@ -291,7 +291,8 @@ static void detect(uint32_t *words) { (void)words; }
 
 #endif
 
-// Called once, see CpuFeatureDetection
+// Called by CpuFeatureDetection, and before by the GC on x86-64. The result is
+// always the same.
 const uint32_t *scalanative_detectCpuFeatures(void) {
     static uint32_t words[WORDS];
     detect(words);

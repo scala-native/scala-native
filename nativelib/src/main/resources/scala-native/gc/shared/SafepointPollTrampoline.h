@@ -11,6 +11,12 @@
  * saved PC. See docs/contrib/gc-safepoint-trampoline.md.
  */
 
+/* State components of XSAVE that the x86-64 trampoline saves: SSE, AVX and, if
+ * the OS has enabled them, the three ones of AVX-512 */
+#define SFPT_XSAVE_MASK 0xe6
+
+#ifndef __ASSEMBLER__
+
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -66,5 +72,7 @@ static inline bool scalanative_gc_safepoint_is_stale_fault_signal(void *uap) {
 }
 
 #endif
+
+#endif // __ASSEMBLER__
 
 #endif

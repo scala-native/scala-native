@@ -162,7 +162,7 @@ private[interflow] trait Inline { self: Interflow =>
     def hasCalls(defn: nir.Defn.Define, inlined: Set[nir.Global]): Boolean =
       defn.insts.exists {
         case nir.Inst.Let(_, call: nir.Op.Call, _) =>
-          VectorPassing.dependsOnFeatures(call) &&
+          VectorPassing.dependsOnFeatures(call, config) &&
             (mode != build.Mode.Debug ||
             staysCalled(call.ptr, defn, inlined + defn.name))
         case _ => false

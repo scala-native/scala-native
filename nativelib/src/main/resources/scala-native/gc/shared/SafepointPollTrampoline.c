@@ -77,25 +77,22 @@ void scalanative_StackOverflowGuards_throwAtPoll(void);
 #define SN_HIDDEN __attribute__((visibility("hidden")))
 SN_HIDDEN uint32_t scalanative_gc_safepoint_xsave_size = 0;
 
-/* State components, see SFPT_XSAVE_MASK in SafepointPollTrampoline-x86_64.S */
-enum { XSTATE_AVX = 2, XSTATE_OPMASK = 5, XSTATE_ZMM_HI256, XSTATE_HI16_ZMM };
+const uint32_t *scalanative_detectCpuFeatures(void);
 
 /* The size covers every component that the CPU has, not only the ones that the
  * OS has enabled: macOS enables AVX-512 when a thread first uses it. */
 void scalanative_gc_safepoint_trampoline_init(void) {
     const uint32_t legacyAreaAndHeader = 512 + 64;
-    const unsigned int components[] = {XSTATE_AVX, XSTATE_OPMASK,
-                                       XSTATE_ZMM_HI256, XSTATE_HI16_ZMM};
-    unsigned int eax, ebx, ecx, edx;
-    if (!__get_cpuid(1, &eax, &ebx, &ecx, &edx) || !(ecx & bit_OSXSAVE))
-        return;
-    uint32_t xcr0, xcr0High;
-    __asm__ volatile("xgetbv" : "=a"(xcr0), "=d"(xcr0High) : "c"(0));
-    if (!(xcr0 & (1u << XSTATE_AVX)))
+    const unsigned int avx = 2; /* the first component after x87 and SSE */
+    /* State that the OS preserves, 0 without XSAVE */
+    uint32_t xcr0 = scalanative_detectCpuFeatures()[0];
+    if (!(xcr0 & (1u << avx)))
         return;
     uint32_t end = legacyAreaAndHeader;
-    for (size_t i = 0; i < sizeof(components) / sizeof(*components); i++) {
-        if (!__get_cpuid_count(13, components[i], &eax, &ebx, &ecx, &edx))
+    for (unsigned int i = avx; (SFPT_XSAVE_MASK >> i) != 0; i++) {
+        unsigned int eax, ebx, ecx, edx;
+        if (!(SFPT_XSAVE_MASK & (1u << i)) ||
+            !__get_cpuid_count(13, i, &eax, &ebx, &ecx, &edx))
             continue;
         // Size and offset, zeros if there is no such component
         if (ebx + eax > end)

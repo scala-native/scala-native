@@ -11,6 +11,7 @@ import scala.scalanative.annotation.TargetFeature.{AArch64, X86 => X86Feature}
 import scala.scalanative.annotation.targetFeatures
 import scala.scalanative.junit.utils.AssumesHelper
 import scala.scalanative.meta.{CpuFeatures, LinktimeInfo}
+import scala.scalanative.runtime.gc.YieldpointStressTest
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 
@@ -293,29 +294,16 @@ class LLVMIntrinsicsTest {
     def input() = Array.tabulate(2 * lanes)(i => (i - 3) * 0x1234567)
     val expected = input()
     mix(expected, rounds)
-    @volatile var finished = false
-    // Null until the first run ends, stays so if it throws
-    @volatile var result: Array[Int] = null
-    def isExpected = java.util.Arrays.equals(expected, result)
-    val thread = new Thread(() =>
-      while (result == null || (!finished && isExpected)) {
+    YieldpointStressTest.stressGC(500)(Seq { control =>
+      control.started()
+      var finished = false
+      while (!finished) { // checks at least one run
         val values = input()
         mixVectors(values, rounds)
-        result = values
+        assertArrayEquals(expected, values)
+        finished = control.stop
       }
-    )
-    thread.start()
-    try {
-      var collections = 0
-      while (thread.isAlive() && (collections < 200 || result == null)) {
-        System.gc()
-        collections += 1
-      }
-    } finally {
-      finished = true
-      thread.join()
-    }
-    assertArrayEquals(expected, result)
+    })
   }
 
   @Test def garbageCollectionKeepsRegistersOfAvx2(): Unit =

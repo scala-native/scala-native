@@ -33,7 +33,7 @@ private[scalanative] object TargetFunctionAttributes {
 
   /** Compiles a C function with the options of runtime sources under LTO, or
    *  with the ones of generated code. `features` are the ones it has on top of
-   *  them. Use `config.targetFunctionAttributes`, which runs it once.
+   *  them. Runs clang each time, use the lazy values of `Config`.
    */
   private[build] def probe(
       features: String*

@@ -33,7 +33,7 @@ The interrupted code can be a leaf function that keeps live spills in the 128-by
 - `prepare_redirect` emulates a `call` that **skips the red zone**: it lowers `%rsp` by `128 + 8`, reserving the return slot, and then points `%rip` at the trampoline.
 - The handler must **not write** the return slot: the kernel places the signal frame directly below the red zone, and on Darwin that slot is `ucontext->uc_mcontext`, which `sigreturn` reads back (#5393). The trampoline writes it after `Synchronizer_yield()`, from `scalanative_gc_safepoint_load_resume_pc`, as the aarch64 trampoline does.
 - The trampoline returns with **`ret $128`**: it pops the interrupted `%rip` and drops the red-zone skip in one instruction, so resuming needs **no scratch register**. `rflags` are saved and restored with `pushfq`/`popfq`.
-- **Vector registers** are saved with **`XSAVE`** when the CPU and the OS support AVX: loops with SIMD vectors keep **YMM/ZMM** values across polls, and C code, e.g. `memcpy` of glibc, clears their upper halves with `vzeroupper`. The mask selects SSE, AVX and AVX-512 state (opmask, upper halves of ZMM0–15, ZMM16–31), of which `XSAVE` stores the components enabled for the thread. The area on the stack, up to about 2.6 KB, is sized from `CPUID` once, by `scalanative_gc_safepoint_trampoline_init`. Without AVX only **XMM0–15** are saved.
+- **Vector registers** are saved with **`XSAVE`**, in addition to **XMM0–15**, when the CPU and the OS support AVX: loops with SIMD vectors keep **YMM/ZMM** values across polls, and C code, e.g. `memcpy` of glibc, clears their upper halves with `vzeroupper`. The mask selects SSE, AVX and AVX-512 state (opmask, upper halves of ZMM0–15, ZMM16–31), of which `XSAVE` stores the components enabled for the thread. The area on the stack, up to about 2.6 KB, is sized from `CPUID` once, by `scalanative_gc_safepoint_trampoline_init`.
 - Before calling C, the trampoline aligns `%rsp` to 16 bytes; `%rbp` carries the unaligned value across the call.
 
 ### aarch64: SIMD registers and x16
@@ -50,7 +50,7 @@ Windows uses the **vectored exception** path and still runs `Synchronizer_yield(
 | --- | --- |
 | `gc/shared/SafepointPollTrampoline.h` | Public C API between synchronizer and trampoline |
 | `gc/shared/SafepointPollTrampoline.c` | `ucontext` PC get/set, `prepare_redirect`, small C helpers for the asm |
-| `gc/shared/SafepointPollTrampoline-x86_64.S` | Trampoline: GPRs + rflags + vector registers (`XSAVE` or XMM0–15), then yield, `ret $128` |
+| `gc/shared/SafepointPollTrampoline-x86_64.S` | Trampoline: GPRs + rflags + vector registers (XMM0–15 and `XSAVE`), then yield, `ret $128` |
 | `gc/shared/SafepointPollTrampoline-aarch64.S` | Trampoline: Q0–Q31 + X0–X30 + NZCV/FPSR, then yield, resume via x16 |
 | `gc/immix/Synchronizer.c`, `gc/commix/Synchronizer.c` | Install trap handler; call `prepare_redirect` or fall back to in-handler yield |
 

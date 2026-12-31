@@ -246,13 +246,10 @@ sealed trait Config {
    *  is `evex512` in LLVM 18 and a few next versions, others do not have it.
    *  Version of clang from Apple does not tell the one of LLVM.
    */
-  private[scalanative] lazy val wideRegistersFeatures: Seq[String] = {
-    val attributes = TargetFunctionAttributes.probe("avx512f")(this)
-    targetFeaturesIn(attributes)
-      .fold(Set.empty[String])(TargetFeatures.enabled)
+  private[scalanative] lazy val wideRegistersFeatures: Seq[String] =
+    targetFeaturesIn(TargetFunctionAttributes.probe("avx512f")(this)).toSeq
+      .flatMap(TargetFeatures.enabled)
       .filter(_ == "evex512")
-      .toSeq
-  }
 
   /** Generated code and the runtime keep frame pointers, and stack traces walk
    *  them. Compact unwind info on Apple arm64 needs them too. Outside Apple the

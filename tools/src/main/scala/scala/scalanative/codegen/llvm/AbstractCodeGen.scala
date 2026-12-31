@@ -417,14 +417,9 @@ private[codegen] abstract class AbstractCodeGen(
   private def definitionAttrs(features: Seq[String]): Seq[ir.Attribute] =
     if (features.isEmpty) commonDefinitionAttrs
     else {
-      val config = meta.buildConfig
-      val ofWideRegisters =
-        if (features.exists(_.startsWith("avx512")))
-          config.wideRegistersFeatures
-        else Nil
       // The attribute replaces the default
-      val all = config.defaultTargetFeatures ++
-        (features ++ ofWideRegisters).map("+" + _)
+      val all =
+        meta.buildConfig.defaultTargetFeatures ++ features.map("+" + _)
       commonDefinitionAttrs.filter {
         case ir.Attribute.Str(TargetFunctionAttributes.Features, _) => false
         case _                                                      => true
@@ -1041,18 +1036,12 @@ private[codegen] abstract class AbstractCodeGen(
       moduleBuilder.place(id)
     }
 
-  /** Reports a C function that takes or returns vectors by value in a different
-   *  way than LLVM. C compilers pass the ones larger than 128 bits in memory,
-   *  except for x86-64 with registers of that size.
+  /** Reports a C function that LLVM would pass vectors to, or take them from,
+   *  in a different way than C compilers do.
    */
   private def checkVectorsInC(mn: String, sig: nir.Type.Function): Unit =
     VectorPassing
-      .vectorsOf(sig)
-      .map(vec => MemoryLayout.sizeOf(vec))
-      .find { size =>
-        size > 16 &&
-        !(meta.buildConfig.targetsX86_64 && size <= platform.commonVectorSize)
-      }
+      .sizePassedDifferentlyInC(sig, meta.buildConfig)
       .foreach { size =>
         throw new BuildException(
           s"C function $mn can't take or return vectors of ${size * 8} bits: " +
@@ -1068,7 +1057,7 @@ private[codegen] abstract class AbstractCodeGen(
   ): Option[(nir.Op.Call, nir.SourcePosition)] =
     insts.collectFirst {
       case inst @ nir.Inst.Let(_, call: nir.Op.Call, _)
-          if VectorPassing.dependsOnFeatures(call) =>
+          if VectorPassing.dependsOnFeatures(call, meta.buildConfig) =>
         (call, inst.pos)
     }
 
@@ -1085,7 +1074,8 @@ private[codegen] abstract class AbstractCodeGen(
         defn.attrs.targetFeatures.mkString(", ") +
         s", so it can't $problem: the target architecture passes them differently depending on the enabled features"
     )
-    if (VectorPassing.dependsOnFeatures(sig)) reject("take or return vectors")
+    if (VectorPassing.dependsOnFeatures(sig, meta.buildConfig))
+      reject("take or return vectors")
     callPassingVectors.foreach {
       case (call, pos) =>
         val callee = call.ptr match {
