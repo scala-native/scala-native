@@ -76,12 +76,12 @@ void MutatorThread_admit(MutatorThread *self) {
 #ifdef SCALANATIVE_MULTITHREADING_ENABLED
     if (MutatorThread_admitWithoutLock(self))
         return;
-#endif
-    /* GC releases this lock while waiting for sweepers.
-     * Stay unmanaged until GC resumes the threads. A signal
-     * handler would wait for the lock this thread holds. */
+    // A signal handler would wait for the lock this thread holds
     signal_mask_t signalMask;
     scalanative_blockSignals(&signalMask);
+#endif
+    /* GC releases this lock while waiting for sweepers.
+     * Stay unmanaged until GC resumes the threads. */
     MutatorThreads_lockWrite();
 #ifdef SCALANATIVE_MULTITHREADING_ENABLED
     while (
@@ -93,7 +93,9 @@ void MutatorThread_admit(MutatorThread *self) {
 #endif
     MutatorThread_switchState(self, GC_MutatorThreadState_Managed);
     MutatorThreads_unlockWrite();
+#ifdef SCALANATIVE_MULTITHREADING_ENABLED
     scalanative_restoreSignals(&signalMask);
+#endif
 }
 
 void MutatorThreads_init() {
