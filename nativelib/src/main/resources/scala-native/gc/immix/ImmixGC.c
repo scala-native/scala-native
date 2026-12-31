@@ -24,6 +24,17 @@
 #include <assert.h>
 
 #ifndef _WIN32
+// No write is in progress during a fork, the exit of the child would repeat it
+static void lockStatsBeforeFork(void) {
+    if (heap.stats != NULL)
+        mutex_lock(&heap.stats->lock);
+}
+
+static void unlockStatsAfterFork(void) {
+    if (heap.stats != NULL)
+        mutex_unlock(&heap.stats->lock);
+}
+
 // The file belongs to the parent
 static void disableStatsAfterFork(void) { heap.stats = NULL; }
 #endif
@@ -49,7 +60,8 @@ NOINLINE void scalanative_GC_init() {
         abort();
 #ifndef _WIN32
     if (heap.stats != NULL &&
-        pthread_atfork(NULL, NULL, disableStatsAfterFork) != 0)
+        pthread_atfork(lockStatsBeforeFork, unlockStatsAfterFork,
+                       disableStatsAfterFork) != 0)
         abort();
 #endif
 }

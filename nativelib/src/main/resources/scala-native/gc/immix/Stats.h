@@ -4,9 +4,12 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include "shared/ThreadUtil.h"
 
 typedef struct {
     FILE *outFile;
+    // Held during a fork, no row is half-written then
+    mutex_t lock;
 } Stats;
 
 // False if the file could not be opened, the stats must not be used then.

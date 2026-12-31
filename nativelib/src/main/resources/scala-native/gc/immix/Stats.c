@@ -19,16 +19,19 @@ bool Stats_Init(Stats *stats, const char *statsFile) {
     fprintf(stats->outFile,
             "mark_time_ns,nullify_time_ns,sweep_time_ns,sync_time_ns\n");
     fflush(stats->outFile);
+    mutex_init(&stats->lock);
     return true;
 }
 
 void Stats_RecordCollection(Stats *stats, uint64_t request_ns,
                             uint64_t start_ns, uint64_t nullify_start_ns,
                             uint64_t sweep_start_ns, uint64_t end_ns) {
+    mutex_lock(&stats->lock);
     fprintf(stats->outFile, "%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 "\n",
             nullify_start_ns - start_ns, sweep_start_ns - nullify_start_ns,
             end_ns - sweep_start_ns, start_ns - request_ns);
     fflush(stats->outFile);
+    mutex_unlock(&stats->lock);
 }
 
 #endif
