@@ -38,6 +38,15 @@ class ProviderTest {
       classOf[NullPointerException],
       MessageDigest.getInstance(null, p)
     )
+    // The algorithm is checked before the provider
+    assertThrows(
+      classOf[NullPointerException],
+      MessageDigest.getInstance(null, "NoSuchProvider")
+    )
+    assertThrows(
+      classOf[NullPointerException],
+      MessageDigest.getInstance(null, "")
+    )
   }
 
   @Test def builtinAlgorithms(): Unit = {
@@ -222,7 +231,7 @@ class ProviderTest {
 object ProviderTest {
 
   /** XOR of all bytes, only a `MessageDigestSpi`. */
-  final class XorSpi extends MessageDigestSpi with Cloneable {
+  final class XorSpi extends MessageDigestSpi with java.lang.Cloneable {
     private var x = 0
     override protected def engineGetDigestLength(): Int = 1
     override protected def engineUpdate(input: Byte): Unit = x ^= input

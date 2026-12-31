@@ -1,3 +1,20 @@
+/*
+ *  Licensed to the Apache Software Foundation (ASF) under one or more
+ *  contributor license agreements.  See the NOTICE file distributed with
+ *  this work for additional information regarding copyright ownership.
+ *  The ASF licenses this file to You under the Apache License, Version 2.0
+ *  (the "License"); you may not use this file except in compliance with
+ *  the License.  You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+
 package java.security
 
 // Ported from Apache Harmony. Messages follow JDK 25.
@@ -97,6 +114,7 @@ object MessageDigest {
   @throws[NoSuchAlgorithmException]
   @throws[NoSuchProviderException]
   def getInstance(algorithm: String, provider: String): MessageDigest = {
+    Objects.requireNonNull(algorithm, "null algorithm name")
     if (provider == null || provider.isEmpty())
       throw new IllegalArgumentException("missing provider")
     val installed = Security.getProvider(provider)
@@ -173,7 +191,8 @@ object MessageDigest {
     override protected[security] def engineReset(): Unit = spi.engineReset()
 
     override def clone(): Object =
-      if (spi.isInstanceOf[Cloneable]) {
+      // Not scala.Cloneable, which is a type of its own on Scala 2.12
+      if (spi.isInstanceOf[java.lang.Cloneable]) {
         val copy =
           new Delegate(spi.clone().asInstanceOf[MessageDigestSpi], algorithm)
         copy.mdProvider = mdProvider
