@@ -17,9 +17,9 @@ package annotation
  *
  *  The method must be called only when the CPU has the features, see
  *  [[scala.scalanative.meta.CpuFeatures]]. It is never inlined into methods
- *  that do not have all of them, so it can't be marked with `@alwaysinline`.
- *  Features are not inherited: functions defined in the method, lambdas
- *  included, do not have them.
+ *  that do not have all of them, so it can't be marked with `@alwaysinline`,
+ *  nor be an `inline` method of Scala 3. Features are not inherited: functions
+ *  defined in the method, lambdas included, do not have them.
  *
  *  @param features
  *    constants from [[TargetFeature]], or names used by LLVM with the

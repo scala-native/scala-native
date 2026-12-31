@@ -87,6 +87,11 @@ class TargetFeaturesTest {
     assertRejected("cannot be used with `@alwaysinline`") {
       "object Test { @alwaysinline @targetFeatures(X86.aes) def f(): Unit = () }"
     }
+    if (scalaVersion.startsWith("3.")) {
+      assertRejected("cannot be used on `inline` methods") {
+        "object Test { @targetFeatures(X86.aes) inline def f(): Unit = () }"
+      }
+    }
   }
 
   @Test def bridgesHaveNoTargetFeatures(): Unit = compileAndLoad(

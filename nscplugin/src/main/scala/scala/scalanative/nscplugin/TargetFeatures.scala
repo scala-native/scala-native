@@ -18,6 +18,8 @@ private[nscplugin] object TargetFeatures {
       "`@targetFeatures` can only be used on methods with a body"
     final val AlwaysInline =
       "`@targetFeatures` cannot be used with `@alwaysinline`: the method cannot be inlined into methods without the features, use `@inline` instead"
+    final val InlineDef =
+      "`@targetFeatures` cannot be used on `inline` methods: their body is expanded into methods without the features, use `@inline` instead"
 
     def disabled(name: String): String =
       s"Target feature can only be enabled, not disabled: $name"

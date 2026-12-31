@@ -55,7 +55,7 @@ may be killed by an illegal instruction. The method:
 
 - is inlined only into methods that have the same features, or anywhere if every
   CPU of the target has them. Put whole loops in it, not single instructions.
-  It can't be marked with `@alwaysinline`.
+  It can't be marked with `@alwaysinline`, nor be an `inline` method of Scala 3.
 - does not pass the features to methods and lambdas defined inside it, nor to
   the methods that it calls.
 - has to have a body: it can't be abstract or `extern`.
