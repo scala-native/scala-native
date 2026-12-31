@@ -283,8 +283,11 @@ final class NetFd(val fd: Int, stream: Boolean = true)
     // A lingering close may wait: a blocking call lets a virtual thread's
     // carrier be compensated.
     if (isWindows) WinSock.close(fd, lingers)
-    else if (lingers) LingeringClose.close(fd)
-    else unistd.close(fd)
+    else if (lingers) {
+      // BSD systems do not linger on a non-blocking socket.
+      FdIO.setNonBlocking(fd, false)
+      LingeringClose.close(fd)
+    } else unistd.close(fd)
   }
 
   /** Registers `callback` with the builtin poller for one readiness of `events`

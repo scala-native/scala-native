@@ -1,12 +1,15 @@
 package org.scalanative.testsuite.javalib.nio.channels
 
 import java.net.{SocketOption, StandardSocketOptions => SSO}
+import java.nio.ByteBuffer
 import java.nio.channels._
 
 import org.junit.Assert._
+import org.junit.Assume.{assumeFalse, assumeTrue}
 import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
+import org.scalanative.testsuite.utils.Platform
 
 /* Socket options through NetworkChannel. */
 class NetworkChannelOptionsTest {
@@ -94,6 +97,38 @@ class NetworkChannelOptionsTest {
       ch.setOption(SSO.SO_LINGER, int(-1))
       assertTrue(ch.getOption(SSO.SO_LINGER).intValue() < 0)
     } finally ch.close()
+  }
+
+  @Test def lingerAboveMaximumIsRoundedDown(): Unit = {
+    val ch = SocketChannel.open()
+    try {
+      ch.setOption(SSO.SO_LINGER, int(1000))
+      val v = ch.getOption(SSO.SO_LINGER).intValue()
+      assertTrue(s"got $v", v >= 300 && v <= 1000)
+    } finally ch.close()
+  }
+
+  // On macOS the system's SO_LINGER counts ticks, and so does the JVM's.
+  @Test def lingerIsInSeconds(): Unit = {
+    assumeTrue("macOS only", Platform.isMacOs)
+    assumeFalse("the JVM waits for ticks", Platform.executingInJVM)
+    withPair { (a, _) =>
+      a.configureBlocking(false)
+      val buf = ByteBuffer.allocate(1 << 20)
+      // Until the peer takes no more, or close would have nothing to wait for.
+      var idle = 0
+      while (idle < 5) {
+        buf.clear()
+        if (a.write(buf) > 0) idle = 0
+        else { idle += 1; Thread.sleep(20) }
+      }
+      a.configureBlocking(true)
+      a.setOption(SSO.SO_LINGER, int(1))
+      val start = System.nanoTime()
+      a.close()
+      val millis = (System.nanoTime() - start) / 1000000
+      assertTrue(s"close took $millis ms", millis >= 900)
+    }
   }
 
   @Test def ipTos(): Unit = {

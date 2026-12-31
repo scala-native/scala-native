@@ -3,7 +3,7 @@ package scala.scalanative.nio.net
 import java.net.{SocketOption, StandardSocketOptions => SSO}
 import java.util.{Collections, HashSet, Objects, Set => JSet}
 
-import scala.scalanative.meta.LinktimeInfo.{isLinux, isWindows}
+import scala.scalanative.meta.LinktimeInfo.{isApple, isLinux, isWindows}
 import scala.scalanative.posix.netinet.{in, tcp}
 import scala.scalanative.posix.sys.socket
 import scala.scalanative.posix.sys.socketOps._
@@ -106,7 +106,7 @@ object NetOptions {
           if (n < 0 || n > 255) invalid()
           n
         } else if (name == SSO.SO_LINGER) {
-          if (n < 0) -1 else Math.min(n, 65535)
+          if (n < 0) -1 else Math.min(n, MaxLinger)
         } else n
       case _ => invalid()
     }
@@ -127,6 +127,17 @@ object NetOptions {
       else (in.IPPROTO_IP, in.IP_TOS)
     else throw new UnsupportedOperationException(s"'$name' not supported")
 
+  /** The linger option that counts seconds: Apple's `SO_LINGER` counts ticks.
+   */
+  private def LingerSeconds: Int =
+    if (isApple) SO_LINGER_SEC_APPLE else socket.SO_LINGER
+
+  /** Longest linger in seconds; Apple keeps it as ticks (100 Hz) in a short. */
+  private def MaxLinger: Int = if (isApple) 327 else 65535
+
+  // <sys/socket.h> on Darwin
+  private final val SO_LINGER_SEC_APPLE = 0x1080
+
   private def setLinger(fd: Int, seconds: Int): Unit = {
     val l = stackalloc[socket.linger]()
     l.l_onoff = if (seconds >= 0) 1 else 0
@@ -134,7 +145,7 @@ object NetOptions {
     if (socket.setsockopt(
           fd,
           socket.SOL_SOCKET,
-          socket.SO_LINGER,
+          LingerSeconds,
           l,
           sizeof[socket.linger].toUInt
         ) != 0)
@@ -145,7 +156,7 @@ object NetOptions {
     val l = stackalloc[socket.linger]()
     val len = stackalloc[socket.socklen_t]()
     !len = sizeof[socket.linger].toUInt
-    if (socket.getsockopt(fd, socket.SOL_SOCKET, socket.SO_LINGER, l, len) != 0)
+    if (socket.getsockopt(fd, socket.SOL_SOCKET, LingerSeconds, l, len) != 0)
       throw Net.socketException("getsockopt(SO_LINGER)", Net.lastError())
     if (l.l_onoff == 0) -1 else l.l_linger
   }
