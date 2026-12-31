@@ -9,7 +9,9 @@ import org.junit.Test
 
 import scala.scalanative.build.ScalaNative
 import scala.scalanative.io.VirtualDirectory
-import scala.scalanative.nir.serialization.{deserializeBinary, serializeBinary}
+import scala.scalanative.nir.serialization.{
+  deserializeBinary, groupByFile, serializeBinary
+}
 import scala.scalanative.util.Scope
 
 /** Classes of closures which can't use `nir.Op.Lambda` are stored in the NIR
@@ -64,6 +66,17 @@ class AnonymousClassesTest extends LinkerSpec {
       Some(defns.map(_.name)),
       classpath.load(name).map(_.map(_.name))
     )
+  }
+
+  @Test def groupsByFile(): Unit = {
+    val foo = classOf(owner, "foo")
+    val lambda = classOf(first, "lambda")
+    assertEquals(
+      Map(owner -> (foo ++ lambda)),
+      groupByFile(foo ++ lambda)
+    )
+    // A class of the user, the enclosing class might be in another source
+    assertEquals(Map(first -> lambda), groupByFile(lambda))
   }
 
   @Test def enclosingClass(): Unit = {

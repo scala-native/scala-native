@@ -21,11 +21,15 @@ package object serialization {
    *  the file. Files are found by the names of JVM classes, so anonymous
    *  classes of lambdas are stored with their enclosing class.
    */
-  def groupByFile(defns: Seq[Defn]): Map[Global.Top, Seq[Defn]] =
+  def groupByFile(defns: Seq[Defn]): Map[Global.Top, Seq[Defn]] = {
+    val classes = defns.iterator.map(_.name.top).toSet
     defns.groupBy { defn =>
       val cls = defn.name.top
-      LambdaDescriptor.enclosingClass(cls).getOrElse(cls)
+      // Without the enclosing class it's a class of the user with such a name.
+      // It has a JVM class, and the other file might belong to another source.
+      LambdaDescriptor.enclosingClass(cls).filter(classes).getOrElse(cls)
     }
+  }
 
   def serializeBinary(defns: Seq[Defn], channel: WritableByteChannel): Unit = {
     new BinarySerializer(channel).serialize(defns)
