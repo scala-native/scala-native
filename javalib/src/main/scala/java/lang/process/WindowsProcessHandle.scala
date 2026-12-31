@@ -88,7 +88,6 @@ object WindowsProcessHandle {
 
       // Released by the poller once the handle may be signaled.
       private val signal = new AtomicReference[CountDownLatch]()
-      private def raw: Long = handle.toLong
 
       private def armed(): CountDownLatch = {
         val current = signal.get()
@@ -100,10 +99,7 @@ object WindowsProcessHandle {
               signal.compareAndSet(latch, null)
               latch.countDown()
             }
-            if (!WaitableHandle.await(raw, callback)) {
-              signal.compareAndSet(latch, null)
-              latch.countDown()
-            }
+            if (!WaitableHandle.await(handle.toLong, callback)) callback.ready()
             latch
           } else armed()
         }

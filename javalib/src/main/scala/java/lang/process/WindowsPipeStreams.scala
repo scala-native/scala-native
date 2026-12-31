@@ -1,7 +1,5 @@
 package java.lang.process
 
-import java.io.{ByteArrayInputStream, IOException, InputStream, OutputStream}
-import java.util.Objects
 import java.util.concurrent.locks.ReentrantLock
 
 import scala.scalanative.libc.string.memcpy
@@ -23,8 +21,6 @@ private[process] final class WindowsPipeHandle(val handle: Long)
   private val lock = new ReentrantLock()
   private var inFlight = 0
   @volatile private var closing = false
-
-  def isClosing: Boolean = closing
 
   // A request issued after close's cancel aborts itself (see WinOverlapped).
   def isCancelled: Boolean = closing
@@ -60,102 +56,28 @@ private[process] final class WindowsPipeHandle(val handle: Long)
 }
 
 private[process] final class WindowsPipeInputStream(handle: Long)
-    extends PipeIO.Stream {
-  import PipeIO.streamClosed
+    extends PipeIO.PipeInputStream {
   import WindowsPipeStreams._
 
   private val pipe = new WindowsPipeHandle(handle)
-  private val lock = new ReentrantLock()
-  @volatile private var closed = false
-  // As in UnixPipeInputStream: null while reads go to the pipe.
-  @volatile private var rest: InputStream = null
-  // Set once drain starts taking the pipe's bytes; they show in `rest` after.
-  @volatile private var draining = false
 
-  private def ensureOpen(): Unit = if (closed) throw streamClosed()
-
-  override def read(): Int = {
-    val b = new Array[Byte](1)
-    if (read(b, 0, 1) == 1) b(0) & 0xff else -1
-  }
-
-  override def read(buf: Array[Byte], off: Int, len: Int): Int = {
-    Objects.checkFromIndexSize(off, len, buf.length)
-    ensureOpen()
-    if (len == 0) 0
-    else {
-      lock.lock()
-      try {
-        ensureOpen()
-        val r = rest
-        if (r != null) r.read(buf, off, len)
-        else {
-          val n = readPipe(buf, off, Math.min(len, ChunkSize))
-          if (n < 0) release(PipeIO.NullInput)
-          n
-        }
-      } finally lock.unlock()
-    }
-  }
-
-  /** One read from the pipe: the count, or -1 at end of stream or once closed.
-   */
-  private def readPipe(buf: Array[Byte], off: Int, len: Int): Int =
+  protected def readSome(buf: Array[Byte], off: Int, len: Int): Int =
     if (!pipe.acquire()) { ensureOpen(); -1 }
     else
       try {
-        val n = readPipeLeased(buf, off, len)
+        val n = readPipeLeased(buf, off, Math.min(len, ChunkSize))
         if (n == WinOverlapped.Aborted) -1 else n
       } finally pipe.release()
 
-  /** Under `lock`: reads come from `next` from now on. */
-  private def release(next: InputStream): Unit = {
-    rest = next
-    pipe.close()
-  }
+  protected def availableNow(): Int =
+    if (!pipe.acquire()) -1
+    else
+      try WinOverlapped.available(pipe.handle)
+      finally pipe.release()
 
-  override def available(): Int = {
-    ensureOpen()
-    val r = rest
-    if (r != null) r.available()
-    else if (!pipe.acquire()) { ensureOpen(); rest.available() }
-    else {
-      val n =
-        try WinOverlapped.available(pipe.handle)
-        finally pipe.release()
-      if (!draining) n
-      else {
-        // drain may have emptied the pipe before the count: wait for `rest`.
-        lock.lock()
-        val drained =
-          try rest
-          finally lock.unlock()
-        if (drained != null) drained.available() else n
-      }
-    }
-  }
+  protected def closePipe(): Unit = pipe.close()
 
-  override def close(): Unit = {
-    closed = true
-    pipe.close()
-  }
-
-  /* As in UnixPipeInputStream: keep what the exited child left and release
-   * the handle, without waiting for a read in progress.
-   */
-  override def drain(): Unit =
-    if (lock.tryLock()) {
-      try
-        if (!closed && rest == null) {
-          draining = true
-          release(new ByteArrayInputStream(readAvailable()))
-        }
-      catch { case _: IOException => draining = false }
-      finally lock.unlock()
-    }
-
-  /** What is in the pipe now, read without waiting for more. */
-  private def readAvailable(): Array[Byte] =
+  protected def readAvailable(): Array[Byte] =
     if (!pipe.acquire()) new Array[Byte](0)
     else
       try {
@@ -182,45 +104,30 @@ private[process] final class WindowsPipeInputStream(handle: Long)
 }
 
 private[process] final class WindowsPipeOutputStream(handle: Long)
-    extends OutputStream {
+    extends PipeIO.PipeOutputStream {
   import PipeIO.streamClosed
   import WindowsPipeStreams._
 
   private val pipe = new WindowsPipeHandle(handle)
-  private val lock = new ReentrantLock()
-  @volatile private var closed = false
 
-  override def write(b: Int): Unit =
-    write(Array[Byte](b.toByte), 0, 1)
-
-  override def write(buf: Array[Byte], off: Int, len: Int): Unit = {
-    Objects.checkFromIndexSize(off, len, buf.length)
-    if (closed) throw streamClosed()
-    if (len > 0) {
-      lock.lock()
-      try {
-        if (!pipe.acquire()) throw streamClosed()
+  protected def writeAll(buf: Array[Byte], off: Int, len: Int): Unit = {
+    if (!pipe.acquire()) throw streamClosed()
+    try {
+      var done = 0
+      while (done < len) {
+        val n = Math.min(len - done, ChunkSize)
+        val op = WinOverlapped.allocate(n)
         try {
-          var done = 0
-          while (done < len) {
-            val n = Math.min(len - done, ChunkSize)
-            val op = WinOverlapped.allocate(n)
-            try {
-              copyIn(buf, off + done, WinOverlapped.data(op), n)
-              val w = WinOverlapped.write(pipe.handle, op, n, pipe)
-              if (w < 0) throw streamClosed()
-              done += w
-            } finally WinOverlapped.free(op)
-          }
-        } finally pipe.release()
-      } finally lock.unlock()
-    }
+          copyIn(buf, off + done, WinOverlapped.data(op), n)
+          val w = WinOverlapped.write(pipe.handle, op, n, pipe)
+          if (w < 0) throw streamClosed()
+          done += w
+        } finally WinOverlapped.free(op)
+      }
+    } finally pipe.release()
   }
 
-  override def close(): Unit = {
-    closed = true
-    pipe.close()
-  }
+  protected def closePipe(): Unit = pipe.close()
 }
 
 private object WindowsPipeStreams {

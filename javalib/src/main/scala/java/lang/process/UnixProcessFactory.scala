@@ -364,11 +364,11 @@ private[process] object UnixProcessFactory {
     res
   }
 
-  /* `parentEnd` (0: read, 1: write) is the end this process keeps. */
+  /* `parentReads`: this process keeps the read end, else the write end. */
   private def createPipe(
       what: String,
       redirect: ProcessBuilder.Redirect,
-      parentEnd: Int
+      parentReads: Boolean
   )(implicit
       z: Zone
   ): Ptr[CInt] =
@@ -393,11 +393,9 @@ private[process] object UnixProcessFactory {
       /* Only the parent's end waits for readiness (UnixPipe*Stream); the
        * child's end stays blocking, as ordinary programs expect.
        */
-      val parent = fds(parentEnd)
-      val flags = fcntl.fcntl(parent, fcntl.F_GETFL, 0)
-      if (flags == -1 ||
-          fcntl.fcntl(parent, fcntl.F_SETFL, flags | fcntl.O_NONBLOCK) == -1 ||
-          (parentEnd == 1 && !FdIO.noSigpipe(parent))) {
+      val parent = fds(if (parentReads) 0 else 1)
+      if (!FdIO.setNonBlocking(parent, on = true) ||
+          (!parentReads && !FdIO.noSigpipe(parent))) {
         val err = errno
         unistd.close(fds(0))
         unistd.close(fds(1))
@@ -415,10 +413,10 @@ private[process] object UnixProcessFactory {
     def closeAll(fds: Ptr[CInt]): Unit =
       if (fds != null) { unistd.close(fds(0)); unistd.close(fds(1)) }
     try {
-      infds = createPipe("input", pb.redirectInput(), parentEnd = 1)
-      outfds = createPipe("output", pb.redirectOutput(), parentEnd = 0)
+      infds = createPipe("input", pb.redirectInput(), parentReads = false)
+      outfds = createPipe("output", pb.redirectOutput(), parentReads = true)
       if (!pb.redirectErrorStream())
-        errfds = createPipe("error", pb.redirectError(), parentEnd = 0)
+        errfds = createPipe("error", pb.redirectError(), parentReads = true)
     } catch {
       case e: Throwable =>
         closeAll(infds)
