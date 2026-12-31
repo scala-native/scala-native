@@ -25,10 +25,24 @@ bool Stats_Init(Stats *stats, const char *statsFile, int8_t gc_thread) {
         GC_LOG_WARN("Failed to open GC stats file: %s", statsFile);
         return false;
     }
-    stats->gc_thread = gc_thread;
     fprintf(stats->outFile, "event_type,gc_thread,start_ns,time_ns\n");
+    fflush(stats->outFile);
+    mutex_init(&stats->lock);
+    stats->gc_thread = gc_thread;
     stats->events = 0;
     return true;
+}
+
+void Stats_Lock(Stats *stats) {
+    if (stats != NULL) {
+        mutex_lock(&stats->lock);
+    }
+}
+
+void Stats_Unlock(Stats *stats) {
+    if (stats != NULL) {
+        mutex_unlock(&stats->lock);
+    }
 }
 
 void Stats_CollectionStarted(Stats *stats) {
@@ -41,6 +55,7 @@ INLINE
 void Stats_RecordEvent(Stats *stats, eventType eType, uint64_t start_ns,
                        uint64_t end_ns) {
     if (stats != NULL && start_ns != 0) {
+        mutex_lock(&stats->lock);
         uint64_t index = stats->events;
         stats->start_ns[index] = start_ns;
         stats->time_ns[index] = end_ns - start_ns;
@@ -49,12 +64,15 @@ void Stats_RecordEvent(Stats *stats, eventType eType, uint64_t start_ns,
         if (stats->events == STATS_MEASUREMENTS) {
             Stats_WriteToFile(stats);
         }
+        mutex_unlock(&stats->lock);
     }
 }
 
 INLINE
 void Stats_WriteToFile(Stats *stats) {
     if (stats != NULL) {
+        // Recursive, held already if the events are full
+        mutex_lock(&stats->lock);
         uint64_t events = stats->events;
         FILE *outFile = stats->outFile;
         for (uint64_t i = 0; i < events; i++) {
@@ -64,16 +82,7 @@ void Stats_WriteToFile(Stats *stats) {
         }
         fflush(outFile);
         stats->events = 0;
-    }
-}
-
-void Stats_OnExit(Stats *stats) {
-    if (stats != NULL) {
-        if (stats->events > 0) {
-            // there were some measurements not written in the last full batch.
-            Stats_WriteToFile(stats);
-        }
-        fclose(stats->outFile);
+        mutex_unlock(&stats->lock);
     }
 }
 #endif // ENABLE_GC_STATS

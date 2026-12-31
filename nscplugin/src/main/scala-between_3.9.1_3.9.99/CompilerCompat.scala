@@ -12,7 +12,6 @@ import dotty.tools.io.AbstractFile
 import scala.annotation.unused
 
 object CompilerCompat {
-  val Inlines = dotty.tools.dotc.inlines.Inlines
   val SymUtils = dotty.tools.dotc.core.Symbols
   val SymbolExtensions = dotty.tools.backend.jvm.SymbolUtils.symExtensions
 

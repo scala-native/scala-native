@@ -241,19 +241,20 @@ object Show {
         str("(")
         rep(args, sep = ", ")(onVal)
         str(")")
-      case Op.Load(ty, ptr, memoryOrder, access) =>
+      case Op.Load(ty, ptr, memoryOrder, access, alignment) =>
         val isAtomic = memoryOrder.isDefined
         if (isAtomic) str("atomic ")
         str("load[")
         onType(ty)
         str("] ")
         onVal(ptr)
-        memoryOrder.foreach {
+        memoryOrder.foreach { order =>
           str(" ")
-          onMemoryOrder(_)
+          onMemoryOrder(order)
         }
         onAccess(access)
-      case Op.Store(ty, ptr, value, memoryOrder, access) =>
+        alignment.foreach(onAlignment)
+      case Op.Store(ty, ptr, value, memoryOrder, access, alignment) =>
         val isAtomic = memoryOrder.isDefined
         if (isAtomic) str("atomic ")
         str("store[")
@@ -262,11 +263,12 @@ object Show {
         onVal(ptr)
         str(", ")
         onVal(value)
-        memoryOrder.foreach {
+        memoryOrder.foreach { order =>
           str(" ")
-          onMemoryOrder(_)
+          onMemoryOrder(order)
         }
         onAccess(access)
+        alignment.foreach(onAlignment)
       case Op.Elem(ty, ptr, indexes) =>
         str("elem[")
         onType(ty)
@@ -360,6 +362,26 @@ object Show {
       case Op.AtomicFence(order, singleThread) =>
         str(if (singleThread) "signalfence order " else "atomicfence order ")
         onVal(order)
+      case Op.VectorExtract(vec, idx) =>
+        str("vectorextract ")
+        onVal(vec)
+        str(", ")
+        onVal(idx)
+      case Op.VectorInsert(vec, value, idx) =>
+        str("vectorinsert ")
+        onVal(vec)
+        str(", ")
+        onVal(value)
+        str(", ")
+        onVal(idx)
+      case Op.VectorShuffle(l, r, mask) =>
+        str("vectorshuffle ")
+        onVal(l)
+        str(", ")
+        onVal(r)
+        str(", <")
+        rep(mask, sep = ", ")(str)
+        str(">")
 
       case Op.Classalloc(name, zone) =>
         str("classalloc ")
@@ -556,6 +578,11 @@ object Show {
       case Conv.Bitcast   => str("bitcast")
     }
 
+    private def onAlignment(alignment: Int): Unit = {
+      str(" align ")
+      str(alignment)
+    }
+
     private def onAccess(v: MemoryAccess): Unit =
       if (v != MemoryAccess.Raw) { str(" "); onMemoryAccess(v) }
 
@@ -633,6 +660,12 @@ object Show {
         str(" {")
         rep(values, sep = ", ")(onVal)
         str("}")
+      case Val.VectorValue(ty, values) =>
+        str("vectorvalue ")
+        onType(ty)
+        str(" <")
+        rep(values, sep = ", ")(onVal)
+        str(">")
       case v: Val.ByteString =>
         str("c\"")
         val stringValue = new String(v.bytes, StandardCharsets.ISO_8859_1)
@@ -761,6 +794,12 @@ object Show {
         str(" x ")
         str(n)
         str("]")
+      case Type.Vector(ty, n) =>
+        str("<")
+        str(n)
+        str(" x ")
+        onType(ty)
+        str(">")
       case Type.Function(args, ret) =>
         str("(")
         rep(args, sep = ", ")(onType)

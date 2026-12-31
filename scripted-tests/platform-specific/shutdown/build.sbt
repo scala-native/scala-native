@@ -242,3 +242,97 @@ runTestSignalShutdown := {
     }
   }
 }
+
+val runTestGCStats = taskKey[Unit](
+  "test GC stats are complete after a signal, and untouched by forked children"
+)
+runTestGCStats := {
+  if (isWindows)
+    System.err.println("Not testing GC stats with signals and forks on Windows")
+  else {
+    implicit val conv: xsbti.FileConverter = Keys.fileConverter.value
+    val cmd = nativeExecutable((Compile / nativeLink).value).toString
+    val isCommix = nativeConfig.value.gc == scala.scalanative.build.GC.commix
+    val dir = Files.createTempDirectory("gc-stats")
+
+    type Path = java.nio.file.Path
+    def read(path: Path) = new String(Files.readAllBytes(path))
+
+    // One deadline for all that is expected of a program, nothing blocks here
+    class Program(name: String, mode: String, stats: Path) {
+      private val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60)
+      private val out = Files.createTempFile(dir, "out", ".log")
+      val process: Process = {
+        val builder = new ProcessBuilder(cmd, mode)
+          .redirectOutput(out.toFile())
+          .redirectError(ProcessBuilder.Redirect.INHERIT)
+        builder.environment().put("GC_STATS_FILE", stats.toString)
+        builder.environment().put("SCALANATIVE_GC_SYNC_TIMEOUT_MS", "2000")
+        builder.start()
+      }
+      def await(what: String)(condition: => Boolean): Unit =
+        while (!condition) {
+          assert(System.nanoTime() < deadline, s"$name: no $what in time")
+          Thread.sleep(10)
+        }
+      def awaitLines(lines: String*): Unit = await(lines.mkString(", ")) {
+        val exited = !process.isAlive()
+        val done = read(out) == lines.map(_ + "\n").mkString
+        assert(done || !exited, s"$name: exited, stdout: ${read(out)}")
+        done
+      }
+      def awaitExit(expected: Int): Unit = {
+        await("exit")(!process.isAlive())
+        assert(process.exitValue == expected, s"$name: ${process.exitValue}")
+      }
+    }
+    def withProgram(name: String, mode: String, stats: Path)(
+        check: Program => Unit
+    ): Unit = {
+      val program = new Program(name, mode, stats)
+      try check(program)
+      finally
+        if (program.process.isAlive())
+          program.process.destroyForcibly().waitFor(10, TimeUnit.SECONDS)
+    }
+    def checkRows(name: String, content: String): Unit = {
+      assert(content.endsWith("\n"), s"$name: incomplete row")
+      val lines = content.split("\n").toList
+      assert(lines.size > 1, s"$name: no rows")
+      val columns = lines.head.count(_ == ',')
+      assert(columns == 3, s"$name: header ${lines.head}")
+      lines.tail
+        .find(!_.matches("([a-z_]+,-?[0-9]+|[0-9]+,[0-9]+),[0-9]+,[0-9]+"))
+        .foreach(line => throw new AssertionError(s"$name: broken row $line"))
+    }
+
+    // Written by then even if the program is killed, and the shutdown hooks run
+    for ((name, number) <- Seq("INT" -> 2, "TERM" -> 15, "KILL" -> 9)) {
+      val stats = dir.resolve(name)
+      withProgram(s"SIG$name", "signal", stats) { program =>
+        program.awaitLines("ready")
+        val pid = program.process.pid().toString
+        val kill = new ProcessBuilder("kill", s"-$name", pid).inheritIO()
+        assert(kill.start().waitFor() == 0, s"kill -$name")
+        program.awaitExit(128 + number)
+        if (name == "KILL") program.awaitLines("ready")
+        else program.awaitLines("ready", "hook")
+        checkRows(s"SIG$name", read(stats))
+      }
+    }
+
+    // The children exit without the stats of the parent, other threads could
+    // have held their lock. Only the files of the GC threads can be opened next
+    // to a directory.
+    val onlyThreads = Files.createDirectory(dir.resolve("only-threads"))
+    for ((stats, rows) <- Seq(
+          dir.resolve("fork") -> Some("fork"),
+          onlyThreads -> (if (isCommix) Some("only-threads.t0") else None)
+        ))
+      withProgram(s"fork, $stats", "fork", stats) { program =>
+        program.awaitLines("done")
+        program.awaitExit(0)
+        rows.foreach(name => checkRows(name, read(dir.resolve(name))))
+      }
+  }
+}

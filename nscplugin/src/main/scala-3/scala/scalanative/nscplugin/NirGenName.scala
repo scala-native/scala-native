@@ -86,19 +86,39 @@ trait NirGenName(using Context) {
       else if (sym.isStaticMethod) nir.Sig.Scope.PublicStatic
       else nir.Sig.Scope.Public
 
-    def paramTypes = sym.info.paramInfoss.flatten
-      .map(genType(_))
+    lazy val params = sym.info.paramInfoss.flatten
 
     if (sym == defn.`String_+`) genMethodName(defnNir.String_concat)
     else if (sym.isExtern) owner.member(genExternSigImpl(sym, id))
-    else if (sym.isClassConstructor) owner.member(nir.Sig.Ctor(paramTypes))
+    else if (sym.isClassConstructor)
+      owner.member(nir.Sig.Ctor(params.map(genType(_))))
     else if (sym.isStaticConstructor) owner.member(nir.Sig.Clinit)
     else if (sym.name == nme.TRAIT_CONSTRUCTOR)
       owner.member(nir.Sig.Method(id, Seq(nir.Type.Unit), scope))
     else
+      val paramTypes = params.map(genType(_))
       val retType = genType(sym.info.resultType)
-      owner.member(nir.Sig.Method(id, paramTypes :+ retType, scope))
+      val name = nameWithVectors(id, params, paramTypes)
+      owner.member(nir.Sig.Method(name, paramTypes :+ retType, scope))
   }
+
+  /** Types of vectors are the same in NIR for signed and unsigned lanes, and
+   *  for masks. The names of methods have to differ instead, otherwise one
+   *  could overwrite or override the other.
+   */
+  private def nameWithVectors(
+      id: String,
+      params: List[core.Types.Type],
+      types: List[nir.Type]
+  ): String =
+    if (!types.exists(_.isInstanceOf[nir.Type.Vector])) id
+    else
+      id + SimdOps.nameSuffix(
+        params
+          .map(_.widenDealias.typeSymbol)
+          .filter(defnNir.RawSimdTypes.contains)
+          .map(_.name.mangledString)
+      )
 
   def genExternSig(sym: Symbol): nir.Sig.Extern =
     genExternSigImpl(sym, nativeIdOf(sym))
@@ -136,11 +156,12 @@ trait NirGenName(using Context) {
       if (sym.is(Private)) nir.Sig.Scope.PrivateStatic(owner)
       else nir.Sig.Scope.PublicStatic
 
-    val paramTypes = sym.info.paramInfoss.flatten
-      .map(genType(_))
+    val params = sym.info.paramInfoss.flatten
+    val paramTypes = params.map(genType(_))
     val retType = genType(sym.info.resultType)
 
-    val sig = nir.Sig.Method(id, paramTypes :+ retType, scope)
+    val name = nameWithVectors(id, params, paramTypes)
+    val sig = nir.Sig.Method(name, paramTypes :+ retType, scope)
     owner.member(sig)
   }
 

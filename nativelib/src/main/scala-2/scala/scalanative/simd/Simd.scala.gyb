@@ -1,0 +1,274 @@
+// format: off
+
+// BEWARE: This file is generated - direct edits will be lost.
+// Do not edit this it directly other than to remove
+// personally identifiable information in sourceLocation lines.
+// All direct edits to this file will be lost the next time it
+// is generated.
+//
+// See nativelib runtime/Arrays.scala.gyb for details.
+
+package scala.scalanative
+package simd
+
+import scala.scalanative.annotation.alwaysinline
+// A wildcard would import also runtime.Array
+import scala.scalanative.runtime.{SimdFunctions, SimdIntrinsics => Intrinsics, SimdSupport, intrinsic, toRawPtr}
+import scala.scalanative.runtime.Intrinsics.unsignedOf
+import scala.scalanative.unsafe.Ptr
+import scala.scalanative.unsigned.{UByte, UShort, UInt, ULong}
+
+%{ from gyb_simd import * }%
+import scala.scalanative.runtime.{${', '.join('Raw' + V for V in names + mask_names)}}
+% for (V, kind, B, bits, n) in vectors:
+%{
+   isFloat = kind == 'Float'
+   isUnsigned = kind == 'UInt'
+   # Type of a lane, B is a type of its bits
+   T = lane_type(kind, B)
+   # Values of lanes to and from their bits
+   def toBits(value): return value + '.to' + B if isUnsigned else value
+   def fromBits(value): return 'unsignedOf(' + value + ')' if isUnsigned else value
+   M = 'Mask%dx%d' % (bits, n)
+   vectorSize = bits // 8 * n
+   lanes = range(n)
+   half = named(kind, bits, n // 2)
+   double = named(kind, bits, n * 2)
+   sameWidth = [W for (W, _, _, b, m) in vectors if W != V and b * m == bits * n]
+}%
+
+/** A vector of ${n} values of type `${T}`, processed at once by instructions
+ *  of the CPU.
+ *
+ *  It is a value: kept in a register if possible, copied when assigned, and
+ *  boxed only when used as `Any`, as a type argument or an element of an array.
+ *  Vectors are equal (`==`) when all their bits are, use `===` or `sameLanes` to
+ *  compare values of lanes.
+ */
+final class ${V} private[scalanative] (
+    private[scalanative] val rawValue: Raw${V}
+) extends AnyVal {
+
+  /** The value of a lane. */
+  @alwaysinline def apply(lane: Int): ${T} = {
+    SimdSupport.checkLane(lane, ${n})
+    ${fromBits('Intrinsics.extract(rawValue, lane)')}
+  }
+
+  /** A vector with the value of one lane replaced. */
+  @alwaysinline def updated(lane: Int, value: ${T}): ${V} = {
+    SimdSupport.checkLane(lane, ${n})
+    new ${V}(Intrinsics.insert(rawValue, ${toBits('value')}, lane))
+  }
+
+  /** Selects lanes of this vector (from 0 to ${n - 1}) and of the other one (from
+   *  ${n} to ${2 * n - 1}). The arguments have to be constants.
+   */
+  def shuffle(that: ${V}, ${', '.join('i%d: Int' % i for i in lanes)}): ${V} = intrinsic
+%   if half:
+
+  /** The first ${n // 2} lanes. */
+  @alwaysinline def low: ${half} = new ${half}(Intrinsics.low(rawValue))
+
+  /** The last ${n // 2} lanes. */
+  @alwaysinline def high: ${half} = new ${half}(Intrinsics.high(rawValue))
+%   end
+%   if double:
+
+  /** Lanes of this vector followed by lanes of the other one. */
+  @alwaysinline def concat(that: ${V}): ${double} =
+    new ${double}(Intrinsics.concat(rawValue, that.rawValue))
+%   end
+
+% for (op, f) in [('+', 'add'), ('-', 'sub'), ('*', 'mul')] + ([('/', 'div')] if isFloat else [('&', 'and'), ('|', 'or'), ('^', 'xor')]):
+  @alwaysinline def ${op}(that: ${V}): ${V} =
+    new ${V}(Intrinsics.${f}(rawValue, that.rawValue))
+% end
+
+% if isFloat:
+  @alwaysinline def unary_- : ${V} = this * ${V}.splat(-1)
+% else:
+%   if not isUnsigned:
+  @alwaysinline def unary_- : ${V} = ${V}.zero - this
+%   end
+  @alwaysinline def unary_~ : ${V} =
+    new ${V}(Intrinsics.xor(rawValue, Intrinsics.splat${V}((-1).to${B})))
+
+  // Only the lowest bits of the shift are used, as many as to count bits of a
+  // lane: shifting by ${bits} leaves the vector unchanged
+%   for (op, f) in [('<<', 'shl'), ('>>', 'shr'), ('>>>', 'ushr')]:
+  @alwaysinline def ${op}(bits: Int): ${V} =
+    new ${V}(Intrinsics.${f}(rawValue, Intrinsics.splat${V}(bits.to${B})))
+%   end
+% end
+
+  /** The lesser of values of each lane${', NaN if any of them is NaN' if isFloat else ''}. */
+  @alwaysinline def min(that: ${V}): ${V} =
+    new ${V}(${'SimdFunctions' if isFloat else 'Intrinsics'}.min(rawValue, that.rawValue))
+
+  /** The greater of values of each lane${', NaN if any of them is NaN' if isFloat else ''}. */
+  @alwaysinline def max(that: ${V}): ${V} =
+    new ${V}(${'SimdFunctions' if isFloat else 'Intrinsics'}.max(rawValue, that.rawValue))
+% if not isUnsigned:
+
+  /** The absolute value of each lane${'' if isFloat else ', the lowest integer is left unchanged'}. */
+  @alwaysinline def abs: ${V} = new ${V}(Intrinsics.abs(rawValue))
+% end
+
+% if isFloat:
+  /** Sum of all lanes, added in any order. */
+% else:
+  /** Sum of all lanes, which wraps around as any sum of `${T}`. */
+% end
+  @alwaysinline def sum: ${T} = ${'Intrinsics.sum(rawValue)' if isFloat else fromBits('SimdFunctions.sum(rawValue)')}
+
+  /** The least value of all lanes${', NaN if any of them is NaN' if isFloat else ''}. */
+  @alwaysinline def reduceMin: ${T} = ${fromBits('SimdFunctions.reduceMin(rawValue)')}
+
+  /** The greatest value of all lanes${', NaN if any of them is NaN' if isFloat else ''}. */
+  @alwaysinline def reduceMax: ${T} = ${fromBits('SimdFunctions.reduceMax(rawValue)')}
+
+% if isFloat:
+  /** The square root of each lane. */
+  @alwaysinline def sqrt: ${V} = new ${V}(SimdFunctions.sqrt(rawValue))
+
+  /** `this * factor + addend`, rounded once. It is slow on CPUs without such an
+   *  instruction, which x86-64 CPUs are assumed to be by default.
+   */
+  @alwaysinline def fma(factor: ${V}, addend: ${V}): ${V} =
+    new ${V}(SimdFunctions.fma(rawValue, factor.rawValue, addend.rawValue))
+% else:
+  /** Adds lanes, results out of range of `${T}` become the closest value. */
+  @alwaysinline def saturatingAdd(that: ${V}): ${V} =
+    new ${V}(SimdFunctions.saturatingAdd(rawValue, that.rawValue))
+
+  /** Subtracts lanes, results out of range of `${T}` become the closest value. */
+  @alwaysinline def saturatingSub(that: ${V}): ${V} =
+    new ${V}(SimdFunctions.saturatingSub(rawValue, that.rawValue))
+% end
+% if bits == 8:
+
+  /** Selects a lane of this vector for each index, 0 if there is no such lane.
+   *  Unlike in `shuffle`, indices do not have to be constants.
+   */
+  @alwaysinline def swizzle(indices: UInt8x${n}): ${V} =
+    new ${V}(SimdFunctions.swizzle(rawValue, indices.rawValue))
+% end
+
+  // Comparisons of lanes
+% for (op, f) in [('===', 'cmpEq'), ('=!=', 'cmpNe'), ('<', 'cmpLt'), ('<=', 'cmpLe'), ('>', 'cmpGt'), ('>=', 'cmpGe')]:
+  @alwaysinline def ${op}(that: ${V}): ${M} =
+    new ${M}(Intrinsics.${f}(rawValue, that.rawValue))
+% end
+
+  /** Whether values of all lanes are equal, as `===` compares them. */
+  @alwaysinline def sameLanes(that: ${V}): Boolean = (this === that).all
+
+% for W in conversions(kind, bits, n):
+%   if isFloat and not W.startswith('Float'):
+  /** Converts the value of each lane to an integer, rounded towards zero. Values
+   *  out of range become the closest integer, NaN becomes 0.
+   */
+%   elif W == named(kind, bits // 2, n) and not isFloat:
+  /** Converts the value of each lane, keeping only its lowest ${bits // 2} bits. */
+%   else:
+  /** Converts the value of each lane. */
+%   end
+  @alwaysinline def to${W}: ${W} =
+    new ${W}(Intrinsics.convert${W}(rawValue))
+
+% end
+  // The same bits as a vector of another type, lanes are ordered as in memory
+% for W in sameWidth:
+  @alwaysinline def as${W}: ${W} =
+    new ${W}(Intrinsics.reinterpret${W}(rawValue))
+% end
+
+  /** Writes the lanes to memory. */
+  @alwaysinline def store(ptr: Ptr[${T}]): Unit =
+    Intrinsics.store(toRawPtr(ptr), rawValue)
+
+  /** Writes the lanes to memory aligned to ${vectorSize} bytes. */
+  @alwaysinline def storeAligned(ptr: Ptr[${T}]): Unit =
+    Intrinsics.storeAligned(toRawPtr(ptr), rawValue)
+
+  /** Writes the${' bits of' if isUnsigned else ''} lanes to elements of an array starting at `offset`. */
+  @alwaysinline def store(array: Array[${B}], offset: Int): Unit =
+    Intrinsics.store(SimdSupport.elements(array, offset, ${n}), rawValue)
+
+  override def toString(): String =
+    SimdSupport.show("${V}", ${n})(apply(_))
+}
+
+object ${V} {
+  @alwaysinline def apply(${', '.join('v%d: %s' % (i, T) for i in lanes)}): ${V} =
+    new ${V}(Intrinsics.make${V}(${', '.join(toBits('v%d' % i) for i in range(n))}))
+
+  /** A vector with the same value in all lanes. */
+  @alwaysinline def splat(value: ${T}): ${V} =
+    new ${V}(Intrinsics.splat${V}(${toBits('value')}))
+
+  @alwaysinline def zero: ${V} = new ${V}(Intrinsics.zero${V}())
+
+  /** Reads the lanes from memory. */
+  @alwaysinline def load(ptr: Ptr[${T}]): ${V} =
+    new ${V}(Intrinsics.load${V}(toRawPtr(ptr)))
+
+  /** Reads the lanes from memory aligned to ${vectorSize} bytes. */
+  @alwaysinline def loadAligned(ptr: Ptr[${T}]): ${V} =
+    new ${V}(Intrinsics.loadAligned${V}(toRawPtr(ptr)))
+
+  /** Reads the${' bits of' if isUnsigned else ''} lanes from elements of an array starting at `offset`. */
+  @alwaysinline def load(array: Array[${B}], offset: Int): ${V} =
+    new ${V}(Intrinsics.load${V}(SimdSupport.elements(array, offset, ${n})))
+}
+% end
+% for (V, _, bits, n) in masks:
+
+/** A result of comparing ${n} lanes of ${bits} bits. */
+final class ${V} private[scalanative] (
+    private[scalanative] val rawValue: Raw${V}
+) extends AnyVal {
+
+  /** Whether the lane is set. */
+  @alwaysinline def apply(lane: Int): Boolean = {
+    SimdSupport.checkLane(lane, ${n})
+    Intrinsics.extract(rawValue, lane)
+  }
+
+  /** Whether at least one lane is set. */
+  @alwaysinline def any: Boolean = Intrinsics.any(rawValue)
+
+  /** Whether all lanes are set. */
+  @alwaysinline def all: Boolean = Intrinsics.all(rawValue)
+
+  /** A number with a bit set for each set lane, the lowest one for lane 0. */
+  @alwaysinline def toBitMask: Int = Intrinsics.toBitMask(rawValue)
+
+% for (op, f) in [('&', 'and'), ('|', 'or'), ('^', 'xor')]:
+  @alwaysinline def ${op}(that: ${V}): ${V} =
+    new ${V}(Intrinsics.${f}(rawValue, that.rawValue))
+% end
+  @alwaysinline def unary_! : ${V} = new ${V}(Intrinsics.not(rawValue))
+
+%   for W in [named(k, bits, n) for k in ['Int', 'UInt', 'Float']]:
+%     if W:
+  /** Takes lanes set in this mask from `ifSet`, the others from `ifUnset`. */
+  @alwaysinline def select(ifSet: ${W}, ifUnset: ${W}): ${W} =
+    new ${W}(Intrinsics.select(rawValue, ifSet.rawValue, ifUnset.rawValue))
+%     end
+%   end
+
+  /** A vector with all bits of set lanes set, and none of the others. */
+  @alwaysinline def asInt${bits}x${n}: Int${bits}x${n} =
+    new Int${bits}x${n}(Intrinsics.reinterpretInt${bits}x${n}(rawValue))
+
+  override def toString(): String =
+    SimdSupport.show("${V}", ${n})(apply(_))
+}
+
+object ${V} {
+  @alwaysinline def apply(${', '.join('v%d: Boolean' % i for i in range(n))}): ${V} =
+    new ${V}(Intrinsics.make${V}(${', '.join('v%d' % i for i in range(n))}))
+}
+% end

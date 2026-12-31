@@ -897,6 +897,8 @@ private[scalanative] object Lower {
           genArraylengthOp(buf, n, op)
         case op: nir.Op.Stackalloc =>
           genStackallocOp(buf, n, op)
+        case op: nir.Op.Vector =>
+          buf.let(n, op.mapVals(genVal(buf, _)), unwind)
         case op: nir.Op.Copy =>
           val v = genVal(buf, op.value)
           buf.let(n, copyOrNamedValue(n, op.value.ty, v), unwind)
@@ -1149,7 +1151,7 @@ private[scalanative] object Lower {
         // Convert synchronized load(bool) into load(byte)
         // LLVM is not providing synchronization on booleans.
         // Booleans of objects are always accessed as bytes.
-        case nir.Op.Load(nir.Type.Bool, ptr, memoryOrder, access) if memoryOrder.isDefined || access != nir.MemoryAccess.Raw =>
+        case nir.Op.Load(nir.Type.Bool, ptr, memoryOrder, access, _) if memoryOrder.isDefined || access != nir.MemoryAccess.Raw =>
           val valueAsByte = fresh()
           genLoadOp(
             buf,
@@ -1166,10 +1168,10 @@ private[scalanative] object Lower {
             )
           )
 
-        case nir.Op.Load(ty, ptr, memoryOrder, access) =>
+        case nir.Op.Load(ty, ptr, memoryOrder, access, alignment) =>
           buf.let(
             n,
-            nir.Op.Load(ty, genVal(buf, ptr), memoryOrder, access),
+            nir.Op.Load(ty, genVal(buf, ptr), memoryOrder, access, alignment),
             unwind
           )
       }
@@ -1184,7 +1186,7 @@ private[scalanative] object Lower {
         // Convert synchronized store(bool) into store(byte)
         // LLVM is not providing synchronization on booleans.
         // Booleans of objects are always accessed as bytes.
-        case nir.Op.Store(nir.Type.Bool, ptr, value, memoryOrder, access) if memoryOrder.isDefined || access != nir.MemoryAccess.Raw =>
+        case nir.Op.Store(nir.Type.Bool, ptr, value, memoryOrder, access, _) if memoryOrder.isDefined || access != nir.MemoryAccess.Raw =>
           val valueAsByte = fresh()
           genConvOp(
             buf,
@@ -1203,10 +1205,10 @@ private[scalanative] object Lower {
             )
           )
 
-        case nir.Op.Store(ty, ptr, value, memoryOrder, access) =>
+        case nir.Op.Store(ty, ptr, value, memoryOrder, access, alignment) =>
           buf.let(
             n,
-            nir.Op.Store(ty, genVal(buf, ptr), genVal(buf, value), memoryOrder, access),
+            nir.Op.Store(ty, genVal(buf, ptr), genVal(buf, value), memoryOrder, access, alignment),
             unwind
           )
       }
@@ -2130,54 +2132,9 @@ private[scalanative] object Lower {
         // that are numerically less than or equal to MIN_VALUE and MAX_VALUE
         // for the ones which are greate or equal to MAX_VALUE. Additionally,
         // NaNs are converted to 0.
-        case nir.Op.Conv(nir.Conv.Fptosi, toty, value) =>
+        case nir.Op.Conv(nir.Conv.Fptosi, toty: nir.Type.I, value) =>
           val v = genVal(buf, value)
-          val (imin, imax, fmin, fmax) = toty match {
-            case nir.Type.Int =>
-              val min = java.lang.Integer.MIN_VALUE
-              val max = java.lang.Integer.MAX_VALUE
-              v.ty match {
-                case nir.Type.Float =>
-                  (
-                    nir.Val.Int(min),
-                    nir.Val.Int(max),
-                    nir.Val.Float(min.toFloat),
-                    nir.Val.Float(max.toFloat)
-                  )
-                case nir.Type.Double =>
-                  (
-                    nir.Val.Int(min),
-                    nir.Val.Int(max),
-                    nir.Val.Double(min.toDouble),
-                    nir.Val.Double(max.toDouble)
-                  )
-                case _ =>
-                  util.unreachable
-              }
-            case nir.Type.Long =>
-              val min = java.lang.Long.MIN_VALUE
-              val max = java.lang.Long.MAX_VALUE
-              v.ty match {
-                case nir.Type.Float =>
-                  (
-                    nir.Val.Long(min),
-                    nir.Val.Long(max),
-                    nir.Val.Float(min.toFloat),
-                    nir.Val.Float(max.toFloat)
-                  )
-                case nir.Type.Double =>
-                  (
-                    nir.Val.Long(min),
-                    nir.Val.Long(max),
-                    nir.Val.Double(min.toDouble),
-                    nir.Val.Double(max.toDouble)
-                  )
-                case _ =>
-                  util.unreachable
-              }
-            case _ =>
-              util.unreachable
-          }
+          val (imin, imax, fmin, fmax) = integerBounds(v.ty, toty, signed = true)
 
           val isNaNL, checkLessThanMinL, lessThanMinL, checkLargerThanMaxL, largerThanMaxL, inBoundsL, resultL = fresh()
 
@@ -2211,6 +2168,30 @@ private[scalanative] object Lower {
 
           label(resultL, Seq(nir.Val.Local(n, op.resty)))
 
+        // The same without branches, also for unsigned integers: only lanes in
+        // range are converted
+        case nir.Op.Conv(conversion @ (nir.Conv.Fptosi | nir.Conv.Fptoui), toty @ nir.Type.Vector(elemty: nir.Type.I, lanes), value) =>
+          val v = genVal(buf, value)
+          val fromElemty = nir.Type.laneType(v.ty)
+          val (imin, imax, fmin, fmax) =
+            integerBounds(fromElemty, elemty, signed = conversion == nir.Conv.Fptosi)
+          val bitsty = nir.Type.bitsType(v.ty)
+
+          def mask(op: nir.Comp, bound: nir.Val, ty: nir.Type) =
+            conv(nir.Conv.Sext, ty, comp(op, v.ty, v, nir.Val.splat(bound, lanes), unwind), unwind)
+          def and(ty: nir.Type, l: nir.Val, r: nir.Val) = bin(nir.Bin.And, ty, l, r, unwind)
+
+          // Both are false for NaN
+          val inRange =
+            and(bitsty, mask(nir.Comp.Fgt, fmin, bitsty), mask(nir.Comp.Flt, fmax, bitsty))
+          val bits = and(bitsty, conv(nir.Conv.Bitcast, bitsty, v, unwind), inRange)
+          val converted =
+            conv(conversion, toty, conv(nir.Conv.Bitcast, v.ty, bits, unwind), unwind)
+          val tooSmall = and(toty, mask(nir.Comp.Fle, fmin, toty), nir.Val.splat(imin, lanes))
+          val tooLarge = and(toty, mask(nir.Comp.Fge, fmax, toty), nir.Val.splat(imax, lanes))
+          val outOfRange = bin(nir.Bin.Or, toty, tooSmall, tooLarge, unwind)
+          let(n, nir.Op.Bin(nir.Bin.Or, toty, converted, outOfRange), unwind)
+
         // Remove redundant `bitcast ptr %x to ptr`
         case nir.Op.Conv(nir.Conv.Bitcast, toty, value) if isPtrInLLVM(toty) && isPtrInLLVM(value.ty) =>
           let(n, nir.Op.Copy(genVal(buf, value)), unwind)
@@ -2218,6 +2199,30 @@ private[scalanative] object Lower {
         case nir.Op.Conv(conv, ty, value) =>
           let(n, nir.Op.Conv(conv, ty, genVal(buf, value)), unwind)
       }
+    }
+
+    /** Minimum and maximum of the integer type `to`, followed by values of `from`: all up to the first one are converted to the minimum, all from the second
+     *  one to the maximum.
+     */
+    private def integerBounds(
+        from: nir.Type,
+        to: nir.Type.I,
+        signed: Boolean
+    ): (nir.Val, nir.Val, nir.Val, nir.Val) = {
+      def asFrom(value: Double): nir.Val = from match {
+        case nir.Type.Float  => nir.Val.Float(value.toFloat)
+        case nir.Type.Double => nir.Val.Double(value)
+        case _               => util.unreachable
+      }
+      val bits = to match {
+        case to: nir.Type.FixedSizeI => to.width
+        case _                       => util.unreachable
+      }
+      if (signed) {
+        val max = Long.MaxValue >> (64 - bits)
+        val min = -max - 1
+        (nir.Val.integer(to, min), nir.Val.integer(to, max), asFrom(min.toDouble), asFrom(max.toDouble))
+      } else (nir.Val.integer(to, 0), nir.Val.integer(to, -1), asFrom(0), asFrom(math.pow(2, bits)))
     }
 
     private def isPtrInLLVM(ty: nir.Type): Boolean = ty match {
@@ -2274,16 +2279,7 @@ private[scalanative] object Lower {
 
         val mayOverflowL, noOverflowL, didOverflowL, resultL = fresh()
 
-        val minus1 = ty match {
-          case nir.Type.Int =>
-            nir.Val.Int(-1)
-          case nir.Type.Long =>
-            nir.Val.Long(-1L)
-          case nir.Type.Size =>
-            nir.Val.Size(-1L)
-          case _ =>
-            util.unreachable
-        }
+        val minus1 = nir.Val.integer(ty, -1)
 
         val minValue = ty match {
           case nir.Type.Int =>
@@ -2331,14 +2327,14 @@ private[scalanative] object Lower {
       // Shifts are undefined if the bits shifted by are >= bits in the type.
       // We mask the right hand side with bits in type - 1 to make it defined.
       def maskShift(op: nir.Op.Bin) = {
-        val nir.Op.Bin(_, ty: nir.Type.I, _, r) = op: @unchecked
+        val nir.Op.Bin(_, ty, _, r) = op
+        def laneMask(ty: nir.Type) = ty match {
+          case ty: nir.Type.FixedSizeI => nir.Val.integer(ty, ty.width - 1)
+          case _                       => util.unreachable
+        }
         val mask = ty match {
-          case nir.Type.Int =>
-            nir.Val.Int(31)
-          case nir.Type.Long =>
-            nir.Val.Int(63)
-          case _ =>
-            util.unreachable
+          case nir.Type.Vector(elemty, lanes) => nir.Val.splat(laneMask(elemty), lanes)
+          case _                              => laneMask(ty)
         }
         val masked = bin(nir.Bin.And, ty, r, mask, unwind)
         let(n, op.copy(r = masked), unwind)
@@ -2354,12 +2350,21 @@ private[scalanative] object Lower {
           checkDivisionByZero(op)
 
         case op @ nir.Op.Bin(
-              bin @ (nir.Bin.Shl | nir.Bin.Lshr | nir.Bin.Ashr),
-              ty: nir.Type.I,
-              l,
-              r
+              nir.Bin.Shl | nir.Bin.Lshr | nir.Bin.Ashr,
+              _: nir.Type.I | _: nir.Type.Vector,
+              _,
+              _
             ) =>
           maskShift(op)
+
+        // Rejected by the checker, LLVM leaves division by zero undefined
+        case nir.Op.Bin(
+              nir.Bin.Srem | nir.Bin.Urem | nir.Bin.Sdiv | nir.Bin.Udiv,
+              _: nir.Type.Vector,
+              _,
+              _
+            ) =>
+          util.unsupported(op)
 
         case op =>
           let(n, op, unwind)
@@ -2399,7 +2404,7 @@ private[scalanative] object Lower {
                   (buf.conv(nir.Conv.Zext, nir.Type.Int, from, unwind), nir.Type.Int)
                 case _ => (buf.conv(nir.Conv.Sext, nir.Type.Int, from, unwind), nir.Type.Int)
               }
-              def const(value: Long) = if (indexTy == nir.Type.Long) nir.Val.Long(value) else nir.Val.Int(value.toInt)
+              def const(value: Long) = nir.Val.integer(indexTy, value)
               val offset =
                 if (cache.min == 0) index
                 else buf.bin(nir.Bin.Isub, indexTy, index, const(cache.min), unwind)
@@ -3066,15 +3071,7 @@ private[scalanative] object Lower {
 
   /** The statically allocated box of `value` */
   private[codegen] def cachedBox(cls: Class, value: Long)(implicit meta: Metadata): nir.Val.StructValue = {
-    val boxed = nir.Type.unbox(cls.ty) match {
-      case nir.Type.Bool  => nir.Val.Bool(value != 0)
-      case nir.Type.Byte  => nir.Val.Byte(value.toByte)
-      case nir.Type.Char  => nir.Val.Char(value.toChar)
-      case nir.Type.Short => nir.Val.Short(value.toShort)
-      case nir.Type.Int   => nir.Val.Int(value.toInt)
-      case nir.Type.Long  => nir.Val.Long(value)
-      case ty             => util.unsupported(ty)
-    }
+    val boxed = nir.Val.integer(nir.Type.unbox(cls.ty), value)
     meta.layout(cls).staticInstance(_ => boxed)
   }
 

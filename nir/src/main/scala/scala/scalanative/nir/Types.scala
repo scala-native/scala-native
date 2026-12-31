@@ -116,6 +116,49 @@ object Type {
   /** The type of a heterogeneous collection of data members. */
   final case class StructValue(tys: Seq[Type]) extends AggregateKind
 
+  /** The type of a fixed-width SIMD vector, held in a register when possible.
+   *
+   *  Unlike `ArrayValue`, which only groups its members, a vector is an operand
+   *  of arithmetic, bitwise, comparison and conversion operations, that work on
+   *  each lane separately.
+   *
+   *  @param ty
+   *    The type of a lane, see `Vector.isLaneType`.
+   *  @param n
+   *    The number of lanes.
+   */
+  final case class Vector(ty: Type, n: Int) extends ValueKind
+  object Vector {
+
+    /** Whether vectors can have lanes of type `ty`. Vectors of `Bool` are the
+     *  results of comparisons, they have no representation in memory.
+     */
+    def isLaneType(ty: Type): Boolean = ty match {
+      case Bool | Byte | Short | Int | Long | Float | Double => true
+      case _                                                 => false
+    }
+  }
+
+  /** The type of a lane if `ty` is a vector, otherwise `ty`. */
+  def laneType(ty: Type): Type = ty match {
+    case Vector(elem, _) => elem
+    case _               => ty
+  }
+
+  /** Type of integers with the same bits as lanes of the vector `ty`. */
+  private[scalanative] def bitsType(ty: Type): Type = ty match {
+    case Vector(Float, n)  => Vector(Int, n)
+    case Vector(Double, n) => Vector(Long, n)
+    case _                 => ty
+  }
+
+  /** Number of bits of a primitive or a vector, 0 for other types. */
+  private[scalanative] def bitWidth(ty: Type): scala.Int = ty match {
+    case Vector(elem, n)   => bitWidth(elem) * n
+    case ty: PrimitiveKind => ty.width
+    case _                 => 0
+  }
+
   /** A reference type. */
   sealed abstract class RefKind extends Type {
 

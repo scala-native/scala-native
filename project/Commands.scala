@@ -247,10 +247,13 @@ object Commands {
           .map(command => (command +: args).mkString(" ")) ::: state
     }
 
+  // Skips projects not defined for the given version, e.g. partests for Scala 2.12
   private def tasks(version: String, task: String)(
       projects: MultiScalaProject*
   ): List[String] =
-    projects.toList.map(p => s"${p.forBinaryVersion(version).id}/$task")
+    projects.toList
+      .flatMap(_.forBinaryVersionIfDefined(version))
+      .map(p => s"${p.id}/$task")
 
   private def allTasks(task: String, projects: Seq[Project]): String =
     projects.map(p => s"${p.id}/$task").mkString("all ", " ", "")
@@ -307,7 +310,10 @@ object Commands {
   lazy val compilePublishVersion =
     projectVersionCommand("compile-publish-version") {
       case (version, state) =>
-        s"++${publishScalaVersions(version)._1}" :: "Test/compile" :: state
+        // Scala 3 javalib docs are not generated for versions tested in CI
+        val docs = if (version == "3") List("javalib3/Compile/doc") else Nil
+        s"++${publishScalaVersions(version)._1}" :: "Test/compile" ::
+          docs ::: state
     }
 
   private def projectFullVersionCommand(
@@ -352,7 +358,7 @@ object Commands {
     }
   }
 
-  // Optional part: `base` or `cross` for a range of versions, e.g. `cross 3.1-3.3`, `cross 3.9+`
+  // Optional part: `base` or `cross` for a range of versions, e.g. `cross 3.3-3.3`, `cross 3.9+`
   lazy val publishReleaseForVersion = projectVersionArgsCommand(
     "publish-release-for-version",
     "<binary version> [base | cross <from>-<to> | cross <from>+]"

@@ -143,6 +143,14 @@ private[codegen] object GenerateReflectiveProxies {
     }
   }
 
+  /** A vector cannot be passed or returned as an object without the class that
+   *  boxes it, which is known only to the compiler plugin. Scala does not allow
+   *  value classes in structural types, a call can only find such a method by
+   *  accident.
+   */
+  private def usesVectors(ty: nir.Type.Function): Boolean =
+    (ty.ret +: ty.args).exists(_.isInstanceOf[nir.Type.Vector])
+
   def apply(
       dynimpls: Seq[nir.Global],
       defns: Seq[nir.Defn]
@@ -169,7 +177,7 @@ private[codegen] object GenerateReflectiveProxies {
     val result = mutable.UnrolledBuffer.empty[nir.Defn.Define]
     defns.foreach {
       case defn: nir.Defn.Define =>
-        if (toProxy.contains(defn.name)) {
+        if (toProxy.contains(defn.name) && !usesVectors(defn.ty)) {
           result += genReflProxy(defn)
         }
       case _ =>

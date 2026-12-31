@@ -42,10 +42,9 @@ object ClassLoader {
         .map { case (name, found) => name -> found.flatMap(_._2).distinct }
 
     def load(global: nir.Global.Top): Option[Seq[nir.Defn]] =
-      classpath.collectFirst {
-        case path if path.contains(global) =>
-          path.load(global)
-      }.flatten
+      classpath.iterator
+        .map(_.load(global))
+        .collectFirst { case Some(defns) => defns }
   }
 
   final class FromMemory(defns: Seq[nir.Defn]) extends ClassLoader {

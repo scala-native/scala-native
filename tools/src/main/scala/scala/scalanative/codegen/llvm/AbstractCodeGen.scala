@@ -368,13 +368,18 @@ private[codegen] abstract class AbstractCodeGen(
   private def functionAttrs(
       attrs: nir.Attrs,
       retty: nir.Type,
-      isDecl: Boolean
+      isDecl: Boolean,
+      noAddressSanitize: Boolean = false
   ): ir.AttributeListId = {
     val fn = mutable.ArrayBuffer.empty[ir.Attribute]
     def add(kind: ir.AttributeKind): Unit = fn += ir.Attribute.Enum(kind)
+    val sanitized = meta.sanitizesAddress && !isDecl
     attrs.opt match {
       case nir.Attr.NoOpt =>
         add(ir.AttributeKind.OptimizeNone)
+        add(ir.AttributeKind.NoInline)
+      // Inlined into an instrumented caller, it would be instrumented there
+      case _ if sanitized && noAddressSanitize =>
         add(ir.AttributeKind.NoInline)
       case _ =>
         attrs.inlineHint match {
@@ -385,6 +390,8 @@ private[codegen] abstract class AbstractCodeGen(
         }
     }
     if (!isDecl) fn ++= definitionAttrs
+    if (sanitized && !noAddressSanitize)
+      add(ir.AttributeKind.SanitizeAddress)
     moduleBuilder.attributes.list(
       fn = moduleBuilder.attributes.set(fn.toSeq: _*),
       ret = returnAttrs(retty)
@@ -543,7 +550,7 @@ private[codegen] abstract class AbstractCodeGen(
     case nir.Type.Size          => types.int(platform.sizeOfPtrBits)
     case nir.Type.Float         => types.float
     case nir.Type.Double        => types.double
-    case _: nir.Type.ArrayValue | _: nir.Type.StructValue |
+    case _: nir.Type.ArrayValue | _: nir.Type.StructValue | _: nir.Type.Vector |
         _: nir.Type.Function =>
       val known = typeCache.get(ty)
       if (known != null) ir.TypeId(known.intValue())
@@ -555,8 +562,9 @@ private[codegen] abstract class AbstractCodeGen(
               new ir.TypeIds(tys.map(llvmType(_).raw).toArray),
               false
             )
-          case f: nir.Type.Function => functionType(f)
-          case _                    => unreachable
+          case nir.Type.Vector(elem, n) => types.vector(n, llvmType(elem))
+          case f: nir.Type.Function     => functionType(f)
+          case _                        => unreachable
         }
         typeCache.put(ty, t.raw)
         t
@@ -753,6 +761,8 @@ private[codegen] abstract class AbstractCodeGen(
     case nir.Val.StructValue(vs) =>
       ir.Value.const(moduleBuilder.aggregate(llvmType(v.ty), values(vs)))
     case nir.Val.ArrayValue(_, vs) =>
+      ir.Value.const(moduleBuilder.aggregate(llvmType(v.ty), values(vs)))
+    case nir.Val.VectorValue(_, vs) =>
       ir.Value.const(moduleBuilder.aggregate(llvmType(v.ty), values(vs)))
     case nir.Val.ByteString(bytes) =>
       val data = java.util.Arrays.copyOf(bytes, bytes.length + 1)
@@ -1036,7 +1046,15 @@ private[codegen] abstract class AbstractCodeGen(
         mn,
         functionType(sig),
         ir.CallingConv.C,
-        functionAttrs(attrs, retty, isDecl),
+        functionAttrs(
+          attrs,
+          retty,
+          isDecl,
+          noAddressSanitize =
+            // Reads the class list section as raw words, its redzones included
+            name == nir.Rt.LinkedClassesFind ||
+              (meta.sanitizesRelocatedFrames && StackMemoryEscapes(insts))
+        ),
         // Only with landing pads, or the unwinder calls it in every frame
         defn match {
           case defn: nir.Defn.Define if defn.hasUnwind => os.personality
@@ -1431,23 +1449,16 @@ private[codegen] abstract class AbstractCodeGen(
         genCall(result, callDef, unwind, inst.pos, inst.scopeId)
         dbgLocalValue(id, ty)(inst.pos, inst.scopeId)
 
-      case nir.Op.Load(ty, ptr, memoryOrder, access) =>
+      case nir.Op.Load(ty, ptr, memoryOrder, access, alignment) =>
         val atomicOrdering = this.atomicOrdering(memoryOrder)
         val isAtomic = atomicOrdering != ir.AtomicOrdering.NotAtomic
         val t = llvmType(ty)
         val p = value(ptr)
-        val align = ty match {
-          case nir.Type.Long | nir.Type.Double =>
-            ir.Alignment(MemoryLayout.accessAlignmentOf(ty).toInt)
-          case _ if isAtomic =>
-            ir.Alignment(MemoryLayout.accessAlignmentOf(ty).toInt)
-          case _ => ir.Alignment.Unspecified
-        }
         functionBuilder.load(
           t,
           p,
           result(),
-          align = align,
+          align = accessAlignment(ty, alignment),
           ordering = atomicOrdering
         )
         accessNodes(ty, access)
@@ -1459,13 +1470,13 @@ private[codegen] abstract class AbstractCodeGen(
         genDbgLine(inst.pos, inst.scopeId)
         dbgLocalValue(id, ty)(inst.pos, inst.scopeId)
 
-      case nir.Op.Store(ty, ptr, v, memoryOrder, access) =>
+      case nir.Op.Store(ty, ptr, v, memoryOrder, access, alignment) =>
         val sv = value(v)
         val p = value(ptr)
         functionBuilder.store(
           sv,
           p,
-          align = ir.Alignment(MemoryLayout.accessAlignmentOf(ty).toInt),
+          align = accessAlignment(ty, alignment),
           ordering = atomicOrdering(memoryOrder)
         )
         accessNodes(ty, access)
@@ -1633,6 +1644,12 @@ private[codegen] abstract class AbstractCodeGen(
     case nir.Op.Insert(aggr, v, indexes) =>
       val a = value(aggr)
       functionBuilder.insertValue(a, value(v), indexes.toArray, result)
+    case nir.Op.VectorExtract(vec, idx) =>
+      functionBuilder.extractElement(value(vec), value(idx), result)
+    case nir.Op.VectorInsert(vec, v, idx) =>
+      functionBuilder.insertElement(value(vec), value(v), value(idx), result)
+    case nir.Op.VectorShuffle(l, r, mask) =>
+      functionBuilder.shuffleVector(value(l), value(r), mask.toArray, result)
     case nir.Op.Bin(opcode, ty, l, r) =>
       val bin = opcode match {
         case nir.Bin.Iadd => ir.BinaryOp.Add
@@ -1789,6 +1806,14 @@ private[codegen] abstract class AbstractCodeGen(
   private def storageAlignment(ty: nir.Type): ir.Alignment =
     ir.Alignment(
       MemoryLayout.variableAlignmentOf(ty).toInt.max(platform.sizeOfPtr)
+    )
+
+  private def accessAlignment(
+      ty: nir.Type,
+      explicitly: Option[Int]
+  ): ir.Alignment =
+    ir.Alignment(
+      explicitly.getOrElse(MemoryLayout.accessAlignmentOf(ty).toInt)
     )
 
   private def atomicAlignment(ty: nir.Type): ir.Alignment =

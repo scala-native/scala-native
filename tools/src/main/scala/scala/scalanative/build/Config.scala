@@ -217,6 +217,12 @@ sealed trait Config {
   private[scalanative] lazy val targetsX86_64: Boolean =
     compilerConfig.configuredOrDetectedTriple.arch == TargetTriple.Arch.x86_64
 
+  private[scalanative] lazy val targetsArm32: Boolean = {
+    import TargetTriple.Arch._
+    Seq(arm, armeb, thumb, thumbeb)
+      .contains(compilerConfig.configuredOrDetectedTriple.arch)
+  }
+
   /** Generated code and the runtime keep frame pointers, and stack traces walk
    *  them. Compact unwind info on Apple arm64 needs them too. Outside Apple the
    *  walk trusts frame records only in our own image, which a static library

@@ -4,7 +4,7 @@ package testinterface
 // Ported from Scala.js
 
 import java.io._
-import java.net.{ServerSocket, Socket}
+import java.net.Socket
 
 import scala.concurrent.{ExecutionContext, Future, Promise}
 import scala.util.control.NonFatal
@@ -18,7 +18,7 @@ import scala.scalanative.build.Logger
  */
 private[testinterface] class ComRunner(
     processRunner: ProcessRunner,
-    serverSocket: ServerSocket,
+    server: LoopbackServer,
     logger: Logger,
     handleMessage: String => Unit
 )(implicit ec: ExecutionContext)
@@ -128,7 +128,7 @@ private[testinterface] class ComRunner(
      * before the Native side connected, the Native VM will fail instead of terminate
      * normally.
      */
-    serverSocket.close()
+    server.close()
   }
 
   private def forceClose(cause: Throwable): Unit = {
@@ -136,7 +136,7 @@ private[testinterface] class ComRunner(
     promise.tryFailure(cause)
     close()
     processRunner.close()
-    serverSocket.close()
+    server.close()
   }
 
   private def handleThrowable(cause: Throwable): Unit = {
@@ -151,9 +151,8 @@ private[testinterface] class ComRunner(
     var native2jvm: DataInputStream = null
 
     try {
-      serverSocket.setSoTimeout(connectionTimeoutMillis)
-      comSocket = serverSocket.accept()
-      serverSocket.close() // we don't need it anymore.
+      comSocket = server.accept(connectionTimeoutMillis)
+      server.close() // we don't need it anymore.
       jvm2native = new DataOutputStream(
         new BufferedOutputStream(comSocket.getOutputStream)
       )

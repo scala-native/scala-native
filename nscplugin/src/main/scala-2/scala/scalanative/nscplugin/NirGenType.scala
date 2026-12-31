@@ -39,6 +39,9 @@ trait NirGenType[G <: Global with Singleton] { self: NirGenPhase[G] =>
 
     def isFixedSizeArray: Boolean = sym == CArrayClass
 
+    /** Tests if this is one of the classes in scala.scalanative.simd */
+    def isSimdClass: Boolean = SimdClasses.contains(sym)
+
     def isField: Boolean =
       !sym.isMethod && sym.isTerm && !isScalaModule
 
@@ -59,15 +62,16 @@ trait NirGenType[G <: Global with Singleton] { self: NirGenPhase[G] =>
   }
 
   def genBoxType(tpe: Type): nir.Type = tpe.typeSymbol match {
-    case CharClass    => genType(BoxedCharacterClass.info)
-    case BooleanClass => genType(BoxedBooleanClass.info)
-    case ByteClass    => genType(BoxedByteClass.info)
-    case ShortClass   => genType(BoxedShortClass.info)
-    case IntClass     => genType(BoxedIntClass.info)
-    case LongClass    => genType(BoxedLongClass.info)
-    case FloatClass   => genType(BoxedFloatClass.info)
-    case DoubleClass  => genType(BoxedDoubleClass.info)
-    case _            => genType(tpe)
+    case CharClass                         => genType(BoxedCharacterClass.info)
+    case BooleanClass                      => genType(BoxedBooleanClass.info)
+    case ByteClass                         => genType(BoxedByteClass.info)
+    case ShortClass                        => genType(BoxedShortClass.info)
+    case IntClass                          => genType(BoxedIntClass.info)
+    case LongClass                         => genType(BoxedLongClass.info)
+    case FloatClass                        => genType(BoxedFloatClass.info)
+    case DoubleClass                       => genType(BoxedDoubleClass.info)
+    case sym if RawSimdTypes.contains(sym) => genType(SimdClassOf(sym).info)
+    case _                                 => genType(tpe)
   }
 
   def genExternType(tpe: Type): nir.Type =
@@ -91,6 +95,7 @@ trait NirGenType[G <: Global with Singleton] { self: NirGenPhase[G] =>
         else if (deconstructValueTypes) {
           if (sym.isAnonymousStruct) genAnonymousStruct(tpe)
           else if (sym.isFixedSizeArray) genFixedSizeArray(tpe)
+          else if (sym.isSimdClass) SimdClasses(sym)
           else {
             val ref = nir.Type.Ref(genTypeName(sym))
             nir.Type.unbox.getOrElse(nir.Type.normalize(ref), ref)
@@ -113,7 +118,7 @@ trait NirGenType[G <: Global with Singleton] { self: NirGenPhase[G] =>
     NothingClass -> nir.Type.Nothing,
     RawPtrClass -> nir.Type.Ptr,
     RawSizeClass -> nir.Type.Size
-  )
+  ) ++ RawSimdTypes
 
   def genRefType(tpe: Type): nir.Type.RefKind =
     genNIRType { sym =>

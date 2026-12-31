@@ -314,6 +314,24 @@ class NIRCompilerTest3 {
     assertTrue(err.getMessage().contains("Exported field cannot be inlined"))
   }
 
+  @Test def applyDynamicArgumentsCountMismatch(): Unit = {
+    val err = assertThrows(
+      classOf[CompilationFailedException],
+      () =>
+        NIRCompiler(
+          _.compile(
+            """|
+               |def test(v: scala.reflect.Selectable) =
+               |  v.applyDynamic("foo", classOf[Int], classOf[String])(1)
+               |""".stripMargin
+          )
+        )
+    )
+    assertTrue(
+      err.getMessage().contains("applyDynamic requires the same number of")
+    )
+  }
+
   @Test def nativeOperationsOnNothing(): Unit = nativeCompilation(
     """|
        |import scala.scalanative.runtime.Intrinsics.*

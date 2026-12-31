@@ -15,9 +15,6 @@ import scala.scalanative.nir.serialization.{
 
 sealed trait ClassPath {
 
-  /** Check if given global is present in this classpath. */
-  private[scalanative] def contains(name: nir.Global): Boolean
-
   /** Load given global and info about its dependencies. */
   private[scalanative] def load(name: nir.Global.Top): Option[Seq[nir.Defn]]
 
@@ -69,20 +66,22 @@ object ClassPath {
         case _ => ()
       }
 
-    private val cache =
-      mutable.Map.empty[nir.Global.Top, Option[Seq[nir.Defn]]]
-
-    def contains(name: nir.Global) =
-      nirFiles.contains(name.top)
+    private val cache = mutable.Map.empty[nir.Global.Top, Seq[nir.Defn]]
 
     def load(name: nir.Global.Top): Option[Seq[nir.Defn]] =
-      cache.getOrElseUpdate(
-        name, {
-          nirFiles.get(name.top).map { file =>
-            deserializeBinary(directory, file)
-          }
-        }
-      )
+      cache
+        .get(name)
+        // The file of the enclosing class takes precedence: one named after an
+        // anonymous class comes from an older compiler, and might be stale
+        .orElse(nir.LambdaDescriptor.enclosingClass(name).flatMap { enclosing =>
+          load(enclosing)
+          cache.get(name)
+        })
+        .orElse(nirFiles.get(name).flatMap { file =>
+          // Also stores anonymous classes of the class
+          cache ++= deserializeBinary(directory, file).groupBy(_.name.top)
+          cache.get(name)
+        })
 
     lazy val classesWithEntryPoints: Iterable[nir.Global.Top] = {
       nirFiles.filter {

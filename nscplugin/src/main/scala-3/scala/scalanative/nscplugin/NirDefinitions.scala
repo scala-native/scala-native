@@ -1,4 +1,5 @@
-package scala.scalanative.nscplugin
+package scala.scalanative
+package nscplugin
 
 import dotty.tools.dotc.core
 import dotty.tools.dotc.core.Flags.Opaque
@@ -66,6 +67,55 @@ final class NirDefinitions()(using ctx: Context) {
   // Pointers
   @tu lazy val PtrClass = requiredClass("scala.scalanative.unsafe.Ptr")
   @tu lazy val RawPtrClass = requiredClass("scala.scalanative.runtime.RawPtr")
+
+  // SIMD vectors
+  @tu lazy val SimdIntrinsicsClass = requiredModule("scala.scalanative.runtime.SimdIntrinsics").moduleClass
+  @tu lazy val SimdFunctionsClass = requiredModule("scala.scalanative.runtime.SimdFunctions").moduleClass
+  @tu lazy val GenericSimdIntrinsicsClass =
+    requiredModule("scala.scalanative.runtime.GenericSimdIntrinsics").moduleClass
+
+  /** Value classes that opaque types `simd.Simd` and `simd.Mask` stand for. */
+  @tu lazy val SimdClasses: Map[Symbol, nir.Type.Vector] = SimdOps.Types.map { (name, ty) =>
+    requiredClass(s"scala.scalanative.runtime.${SimdOps.BoxedPrefix}$name") -> ty
+  }.toMap
+
+  /** Value class of a vector for its underlying type. Types of NIR cannot tell it: they are the same for signed and
+   *  unsigned lanes and for masks.
+   */
+  @tu lazy val SimdClassOf: Map[Symbol, ClassSymbol] = SimdOps.Types.map { (name, _) =>
+    requiredClass(s"scala.scalanative.runtime.${SimdOps.RawPrefix}$name") -> requiredClass(
+      s"scala.scalanative.runtime.${SimdOps.BoxedPrefix}$name"
+    )
+  }.toMap
+
+  /** Types underlying the value classes. Every compilation uses it, so it must not load the classes themselves. */
+  @tu lazy val RawSimdTypes: Map[Symbol, nir.Type.Vector] = SimdOps.Types.map { (name, ty) =>
+    requiredClass(s"scala.scalanative.runtime.${SimdOps.RawPrefix}$name") -> ty
+  }.toMap
+
+  /** Value class of `simd.Simd` or `simd.Mask` with the given arguments, unless their shape is unknown or not
+   *  supported. Needed only before erasure.
+   */
+  def simdClass(tpe: Type)(using Context): Option[ClassSymbol] =
+    if (!isSimdType(tpe)) None
+    else {
+      val erased = core.TypeErasure.erasure(tpe)(using ctx.withPhase(ctx.base.erasurePhase))
+      Option.when(SimdClasses.contains(erased.typeSymbol))(erased.typeSymbol.asClass)
+    }
+
+  /** Whether it is `simd.Simd` or `simd.Mask` that would be represented by an object. */
+  def hasUnknownShape(tpe: Type)(using Context): Boolean =
+    isSimdType(tpe) && simdClass(tpe).isEmpty
+
+  def isSimdType(tpe: Type)(using Context): Boolean = {
+    val sym = tpe.widenDealias.typeSymbol
+    sym.isOpaqueAlias && {
+      val name = sym.name.toString
+      name == "Simd" || name == "Mask"
+    } && sym.enclosingPackageClass.fullName.toString == "scala.scalanative.simd"
+  }
+
+  @tu lazy val ObjectsModuleClass = requiredModule("java.util.Objects").moduleClass
 
   private lazy val CFuncPtrNNames = (0 to 22).map("scala.scalanative.unsafe.CFuncPtr" + _)
   @tu lazy val CFuncPtrClass = requiredClass("scala.scalanative.unsafe.CFuncPtr")

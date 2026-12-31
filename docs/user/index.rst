@@ -11,6 +11,7 @@ User's Guide
   cli
   lang
   interop
+  simd
   embedding
   native
   testing

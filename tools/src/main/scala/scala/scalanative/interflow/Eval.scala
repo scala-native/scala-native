@@ -273,11 +273,11 @@ private[interflow] trait Eval { self: Interflow =>
           case _ =>
             result
         }
-      case op @ nir.Op.Load(ty, ptr, _, _) =>
+      case op @ nir.Op.Load(ty, ptr, _, _, _) =>
         emit(
           op.copy(ptr = materialize(eval(ptr)))
         )
-      case op @ nir.Op.Store(ty, ptr, value, _, _) =>
+      case op @ nir.Op.Store(ty, ptr, value, _, _, _) =>
         emit(
           op.copy(
             ptr = materialize(eval(ptr)),
@@ -303,6 +303,35 @@ private[interflow] trait Eval { self: Interflow =>
           emit(nir.Op.Store(ty, slot, nir.Val.Zero(ty).canonicalize))
           slot
         } else emit(op)
+      // Constant vectors. Other operations on vectors are left to LLVM, they are
+      // neither folded nor delayed
+      case op @ nir.Op.VectorInsert(vec, value, idx) =>
+        (eval(vec), eval(value), eval(idx)) match {
+          case (ConstantLanes(lanes), value, nir.Val.Int(idx))
+              if value.isCanonical && lanes.isDefinedAt(idx) =>
+            nir.Val.VectorValue(value.ty, lanes.updated(idx, value))
+          case _ =>
+            emit(op.mapVals(v => materialize(eval(v))))
+        }
+      case op @ nir.Op.VectorShuffle(l, r, mask) =>
+        (eval(l), eval(r)) match {
+          case (ConstantLanes(left), ConstantLanes(right)) =>
+            nir.Val.VectorValue(
+              nir.Type.laneType(l.ty),
+              mask.map(left ++ right)
+            )
+          case _ =>
+            emit(op.mapVals(v => materialize(eval(v))))
+        }
+      case op: nir.Op.VectorExtract =>
+        emit(op.mapVals(v => materialize(eval(v))))
+      case op @ nir.Op.Bin(_, _: nir.Type.Vector, l, r) =>
+        emit(op.copy(l = materialize(eval(l)), r = materialize(eval(r))))
+      case op @ nir.Op.Comp(_, _: nir.Type.Vector, l, r) =>
+        emit(op.copy(l = materialize(eval(l)), r = materialize(eval(r))))
+      case op @ nir.Op.Conv(_, ty, value)
+          if Seq(ty, value.ty).exists(_.isInstanceOf[nir.Type.Vector]) =>
+        emit(op.copy(value = materialize(eval(value))))
       case op @ nir.Op.Bin(bin, ty, l, r) =>
         (eval(l), eval(r)) match {
           case (l, r) if l.isCanonical && r.isCanonical =>
@@ -1023,6 +1052,9 @@ private[interflow] trait Eval { self: Interflow =>
         }
       case nir.Conv.Sext =>
         (value, ty) match {
+          case (nir.Val.Bool(v), _: nir.Type.FixedSizeI)
+              if ty != nir.Type.Int128 =>
+            nir.Val.integer(ty, if (v) -1 else 0)
           case (nir.Val.Byte(v), nir.Type.Short) => nir.Val.Short(v.toShort)
           case (nir.Val.Byte(v), nir.Type.Char)  => nir.Val.Char(v.toChar)
           case (nir.Val.Byte(v), nir.Type.Int)   => nir.Val.Int(v.toInt)
@@ -1125,6 +1157,16 @@ private[interflow] trait Eval { self: Interflow =>
           case _ =>
             bailOut
         }
+    }
+  }
+
+  /** Lanes of a vector known when compiling. */
+  private object ConstantLanes {
+    def unapply(value: nir.Val): Option[Seq[nir.Val]] = value match {
+      case nir.Val.VectorValue(_, lanes)          => Some(lanes)
+      case nir.Val.Zero(nir.Type.Vector(lane, n)) =>
+        Some(Seq.fill(n)(nir.Val.Zero(lane).canonicalize))
+      case _ => None
     }
   }
 

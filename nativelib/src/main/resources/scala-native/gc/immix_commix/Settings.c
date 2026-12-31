@@ -67,6 +67,14 @@ void Settings_Init(void) {
 
     // Initialize sync timeout settings
     SharedSettings_Init();
+#if !SCALANATIVE_GC_CONFIG_STATS_ENABLED
+    const char *statsFile = getenv(GC_STATS_FILE_SETTING);
+    if (statsFile != NULL && statsFile[0] != '\0') {
+        GC_LOG_WARN("Ignoring %s=%s because GC statistics are disabled, see "
+                    "GarbageCollectorConfig.statsEnabled",
+                    GC_STATS_FILE_SETTING, statsFile);
+    }
+#endif
 }
 
 #endif // SCALANATIVE_GC_IMMIX || SCALANATIVE_GC_COMMIX
