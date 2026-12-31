@@ -50,7 +50,7 @@ pkg_add scala-sbt
 
 Scala Native requires Clang, which is part of the
 [LLVM](https://llvm.org) toolchain. LLVM/Clang 15 is the minimum supported
-version, and LLVM/Clang 17 is the default version used in CI. We recommend
+version, and LLVM/Clang 18 is the default version used in Linux CI. We recommend
 using the latest LLVM/Clang release. Versions older than 17 are deprecated
 and may cause issues with continuations.
 
