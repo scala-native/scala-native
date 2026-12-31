@@ -1,0 +1,140 @@
+// format: off
+
+// BEWARE: This file is generated - direct edits will be lost.
+// Do not edit this it directly other than to remove
+// personally identifiable information in sourceLocation lines.
+// All direct edits to this file will be lost the next time it
+// is generated.
+//
+// See nativelib runtime/Arrays.scala.gyb for details.
+
+package scala.scalanative
+package runtime
+
+import scala.scalanative.annotation.alwaysinline
+import scala.scalanative.meta.LinktimeInfo
+import scala.scalanative.unsafe.{extern, name}
+
+%{ from gyb_simd import * }%
+%{
+   def llvm_type(kind, bits, n): return 'v%d%s%d' % (n, 'f' if kind == 'Float' else 'i', bits)
+}%
+/** Operations on vectors that have no counterpart in NIR, or one that is slower
+ *  on some targets. Unlike the ones of `SimdIntrinsics` they are ordinary methods, and published code calls them:
+ *  in Scala 3 operations of `simd.Simd` are inlined. They cannot be removed, which
+ *  MiMa does not check because they are private.
+ */
+private[scalanative] object SimdFunctions {
+  @extern private object LLVM {
+% for (V, kind, T, bits, n) in vectors:
+%   suffix = llvm_type(kind, bits, n)
+%   if kind == 'Float':
+    @name("llvm.sqrt.${suffix}")
+    def sqrt${V}(v: Raw${V}): Raw${V} = extern
+    @name("llvm.fma.${suffix}")
+    def fma${V}(a: Raw${V}, b: Raw${V}, c: Raw${V}): Raw${V} = extern
+%   else:
+%     sign = 'u' if kind == 'UInt' else 's'
+    @name("llvm.${sign}add.sat.${suffix}")
+    def saturatingAdd${V}(a: Raw${V}, b: Raw${V}): Raw${V} = extern
+    @name("llvm.${sign}sub.sat.${suffix}")
+    def saturatingSub${V}(a: Raw${V}, b: Raw${V}): Raw${V} = extern
+%     for (op, f) in [('sum', 'add'), ('reduceMin', sign + 'min'), ('reduceMax', sign + 'max')]:
+    @name("llvm.vector.reduce.${f}.${suffix}")
+    def ${op}${V}(v: Raw${V}): ${T} = extern
+%     end
+%   end
+% end
+  }
+
+  @extern private object Neon {
+    @name("llvm.aarch64.neon.tbl1.v16i8")
+    def lookup(table: RawUInt8x16, indices: RawUInt8x16): RawUInt8x16 = extern
+    @name("llvm.aarch64.neon.tbl1.v8i8")
+    def lookup8(table: RawUInt8x16, indices: RawUInt8x8): RawUInt8x8 = extern
+% for (V, kind, T, bits, n) in vectors:
+%   if kind == 'Float':
+%     suffix = llvm_type(kind, bits, n)
+%     for (op, f) in [('min', 'minimum'), ('max', 'maximum')]:
+    @name("llvm.${f}.${suffix}")
+    def ${op}${V}(a: Raw${V}, b: Raw${V}): Raw${V} = extern
+    @name("llvm.aarch64.neon.f${op}v.f${bits}.${suffix}")
+    def reduce${op.capitalize()}${V}(v: Raw${V}): ${T} = extern
+%     end
+%   end
+% end
+  }
+% for (V, kind, T, bits, n) in vectors:
+
+  // ${V}
+%   R = 'Raw' + V
+%   if kind == 'Float':
+%     for op in ['min', 'max']:
+
+  @alwaysinline def ${op}(a: ${R}, b: ${R}): ${R} =
+    if (LinktimeInfo.target.arch == "aarch64") Neon.${op}${V}(a, b)
+    else SimdIntrinsics.${op}(a, b)
+%     end
+%     for op in ['reduceMin', 'reduceMax']:
+
+  @alwaysinline def ${op}(v: ${R}): ${T} =
+    if (LinktimeInfo.target.arch == "aarch64") Neon.${op}${V}(v)
+    else SimdIntrinsics.${op}(v)
+%     end
+
+  @alwaysinline def sqrt(v: ${R}): ${R} = LLVM.sqrt${V}(v)
+
+  /** `a * b + c`, rounded once. */
+  @alwaysinline def fma(a: ${R}, b: ${R}, c: ${R}): ${R} = LLVM.fma${V}(a, b, c)
+%   else:
+
+  /** Results out of range of a lane become the closest value. */
+  @alwaysinline def saturatingAdd(a: ${R}, b: ${R}): ${R} = LLVM.saturatingAdd${V}(a, b)
+  @alwaysinline def saturatingSub(a: ${R}, b: ${R}): ${R} = LLVM.saturatingSub${V}(a, b)
+
+  // All lanes joined to a single value
+%     for op in ['sum', 'reduceMin', 'reduceMax']:
+  @alwaysinline def ${op}(v: ${R}): ${T} = LLVM.${op}${V}(v)
+%     end
+%   end
+%   if bits == 8:
+%{
+   Indices = 'RawUInt8x%d' % n
+   def bytes(value): return value if kind == 'UInt' else 'SimdIntrinsics.reinterpretUInt8x%d(%s)' % (n, value)
+   def result(value): return value if kind == 'UInt' else 'SimdIntrinsics.reinterpret%s(%s)' % (V, value)
+}%
+
+  /** Lanes of `v` selected by `indices`, 0 for the ones that do not exist. */
+  @alwaysinline def swizzle(v: ${R}, indices: ${Indices}): ${R} =
+    if (LinktimeInfo.target.arch == "aarch64")
+%     if n == 16:
+      ${result('Neon.lookup(%s, indices)' % bytes('v'))}
+%     else:
+      ${result('Neon.lookup8(SimdIntrinsics.concat(%s, SimdIntrinsics.zeroUInt8x8()), indices)' % bytes('v'))}
+%     end
+    else ${result('lookup(%s, indices)' % bytes('v'))}
+%   end
+% end
+% for n in [8, 16]:
+
+  @noinline private def lookup(
+      table: RawUInt8x${n},
+      indices: RawUInt8x${n}
+  ): RawUInt8x${n} = {
+    // The last element is 0, for indices out of range
+    val values = Intrinsics.stackalloc[Byte](Intrinsics.castIntToRawSize(${n + 1}))
+    val lanes = Intrinsics.stackalloc[Byte](Intrinsics.castIntToRawSize(${n}))
+    SimdIntrinsics.store(values, table)
+    SimdIntrinsics.store(lanes, indices)
+    var i = 0
+    while (i < ${n}) {
+      val lane = Intrinsics.elemRawPtr(lanes, i)
+      val index = Intrinsics.loadByte(lane) & 0xff
+      val existing = if (index < ${n}) index else ${n}
+      Intrinsics.storeByte(lane, Intrinsics.loadByte(Intrinsics.elemRawPtr(values, existing)))
+      i += 1
+    }
+    SimdIntrinsics.loadUInt8x${n}(lanes)
+  }
+% end
+}

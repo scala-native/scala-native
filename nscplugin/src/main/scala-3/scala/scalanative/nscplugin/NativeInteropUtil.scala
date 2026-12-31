@@ -22,11 +22,12 @@ trait NativeInteropUtil { self: PluginPhase =>
 
   protected class DealiasTypeMapper(using Context) extends TypeMap {
     override def apply(tp: Type): Type =
-      val sym = tp.typeSymbol
-      val dealiased =
-        if sym.isOpaqueAlias then sym.opaqueAlias
-        else tp
-      dealiased.widenDealias match
+      val dealiased = tp.widenDealias match
+        // Unlike the alias of its symbol, it has type arguments applied
+        case tpe: TypeProxy if tpe.typeSymbol.isOpaqueAlias =>
+          tpe.translucentSuperType.normalized.widenDealias
+        case tpe => tpe
+      dealiased match
         case AppliedType(tycon, args) =>
           AppliedType(this(tycon), args.map(this))
         case ty if ty != tp => this(ty)

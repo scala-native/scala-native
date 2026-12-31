@@ -141,6 +141,7 @@ object LambdaDescriptor {
   def normalizeCaptureType(ty: Type): Option[Type] = ty match {
     case _: Type.RefKind            => Some(Rt.Object)
     case Type.Size | Type.Ptr       => Some(ty)
+    case _: Type.Vector             => Some(ty)
     case _ if boxTypes.contains(ty) => Some(ty)
     case _                          => None
   }
@@ -159,6 +160,8 @@ object LambdaDescriptor {
     case Type.Double => "D"
     case Type.Size   => "N"
     case Type.Ptr    => "P"
-    case _           => "O"
+    // Mangled, vectors of other sizes or lanes have other layouts
+    case _: Type.Vector => ty.mangle
+    case _              => "O"
   }
 }

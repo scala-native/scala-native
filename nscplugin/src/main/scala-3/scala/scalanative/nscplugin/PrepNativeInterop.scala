@@ -321,7 +321,7 @@ class PrepNativeInterop extends PluginPhase with NativeInteropUtil {
         thisSym: ClassSymbol,
         nameOrig: Symbol,
         intParam: Option[Tree]
-    ) = {
+    )(using Context) = {
       val defaultName: String = nameOrig.asTerm.accessedFieldOrGetter.name.show
 
       // Construct the following tree

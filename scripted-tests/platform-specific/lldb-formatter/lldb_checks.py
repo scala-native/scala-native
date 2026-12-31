@@ -410,6 +410,8 @@ def check_frames(c):
     c.expect_no_output('sn bt 1', 'Test$.outer')
     c.expect_command('sn demangle _SM5Test$D4mainLAL16java.lang.String_uEO',
                      'Test$.main(Array[java.lang.String]): Unit')
+    c.expect_command('sn demangle _SM5Test$D3sumVi4_iEO',
+                     'Test$.sum(<4 x Int>): Int')
     c.expect_command('sn help', 'sn bt', 'sn break', 'sn catch', 'sn print')
     # Fields and elements as written in Scala, references need no `->`
     c.expect_command('sn print label', '(java.lang.String *) label = "deep"')

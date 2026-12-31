@@ -116,11 +116,12 @@ class InstructionBuilder(implicit fresh: Fresh) {
       ptr: Val,
       unwind: Next,
       memoryOrder: Option[MemoryOrder] = None,
-      access: MemoryAccess = MemoryAccess.Raw
+      access: MemoryAccess = MemoryAccess.Raw,
+      alignment: Option[Int] = None
   )(implicit pos: SourcePosition, scope: ScopeId): Val.Local =
-    let(Op.Load(ty, ptr, memoryOrder, access), unwind)
+    let(Op.Load(ty, ptr, memoryOrder, access, alignment), unwind)
 
-  // Without `access`, for code compiled against older 0.5.x versions
+  // For code compiled against older 0.5.x versions
   def load(
       ty: Type,
       ptr: Val,
@@ -135,11 +136,12 @@ class InstructionBuilder(implicit fresh: Fresh) {
       value: Val,
       unwind: Next,
       memoryOrder: Option[MemoryOrder] = None,
-      access: MemoryAccess = MemoryAccess.Raw
+      access: MemoryAccess = MemoryAccess.Raw,
+      alignment: Option[Int] = None
   )(implicit pos: SourcePosition, scope: ScopeId): Val.Local =
-    let(Op.Store(ty, ptr, value, memoryOrder, access), unwind)
+    let(Op.Store(ty, ptr, value, memoryOrder, access, alignment), unwind)
 
-  // Without `access`, for code compiled against older 0.5.x versions
+  // For code compiled against older 0.5.x versions
   def store(
       ty: Type,
       ptr: Val,
@@ -356,6 +358,21 @@ class InstructionBuilder(implicit fresh: Fresh) {
       pos: SourcePosition,
       scope: ScopeId
   ): Val = let(Op.AtomicFence(order, singleThread), Next.None)
+
+  def vectorExtract(vec: Val, idx: Val, unwind: Next)(implicit
+      pos: SourcePosition,
+      scope: ScopeId
+  ): Val.Local = let(Op.VectorExtract(vec, idx), unwind)
+
+  def vectorInsert(vec: Val, value: Val, idx: Val, unwind: Next)(implicit
+      pos: SourcePosition,
+      scope: ScopeId
+  ): Val.Local = let(Op.VectorInsert(vec, value, idx), unwind)
+
+  def vectorShuffle(l: Val, r: Val, mask: Seq[Int], unwind: Next)(implicit
+      pos: SourcePosition,
+      scope: ScopeId
+  ): Val.Local = let(Op.VectorShuffle(l, r, mask), unwind)
 
   def fence(
       memoryOrder: MemoryOrder

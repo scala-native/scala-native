@@ -393,18 +393,19 @@ private[interflow] final class State(
     }
 
     def reachOp(op: nir.Op): Unit = op match {
-      case nir.Op.Call(_, v, vs)         => reachVal(v); vs.foreach(reachVal)
-      case nir.Op.Load(_, v, _, _)       => reachVal(v)
-      case nir.Op.Store(_, v1, v2, _, _) => reachVal(v1); reachVal(v2)
-      case nir.Op.Elem(_, v, vs)         => reachVal(v); vs.foreach(reachVal)
-      case nir.Op.Extract(v, _)          => reachVal(v)
-      case nir.Op.Insert(v1, v2, _)      => reachVal(v1); reachVal(v2)
-      case nir.Op.Stackalloc(_, v)       => reachVal(v)
-      case nir.Op.Bin(_, _, v1, v2)      => reachVal(v1); reachVal(v2)
-      case nir.Op.Comp(_, _, v1, v2)     => reachVal(v1); reachVal(v2)
-      case nir.Op.Conv(_, _, v)          => reachVal(v)
-      case nir.Op.Fence(_)               => ()
-      case op: nir.Op.Atomic             => op.vals.foreach(reachVal)
+      case nir.Op.Call(_, v, vs)            => reachVal(v); vs.foreach(reachVal)
+      case nir.Op.Load(_, v, _, _, _)       => reachVal(v)
+      case nir.Op.Store(_, v1, v2, _, _, _) => reachVal(v1); reachVal(v2)
+      case nir.Op.Elem(_, v, vs)            => reachVal(v); vs.foreach(reachVal)
+      case nir.Op.Extract(v, _)             => reachVal(v)
+      case nir.Op.Insert(v1, v2, _)         => reachVal(v1); reachVal(v2)
+      case nir.Op.Stackalloc(_, v)          => reachVal(v)
+      case nir.Op.Bin(_, _, v1, v2)         => reachVal(v1); reachVal(v2)
+      case nir.Op.Comp(_, _, v1, v2)        => reachVal(v1); reachVal(v2)
+      case nir.Op.Conv(_, _, v)             => reachVal(v)
+      case nir.Op.Fence(_)                  => ()
+      case op: nir.Op.Atomic                => op.vals.foreach(reachVal)
+      case op: nir.Op.Vector                => op.vals.foreach(reachVal)
 
       case nir.Op.Classalloc(_, zh)        => zh.foreach(reachVal)
       case nir.Op.Fieldload(_, v, _)       => reachVal(v)
@@ -783,18 +784,19 @@ private[interflow] final class State(
     }
 
     def reachOp(op: nir.Op): Unit = op match {
-      case nir.Op.Call(_, v, vs)         => reachVal(v); vs.foreach(reachVal)
-      case nir.Op.Load(_, v, _, _)       => reachVal(v)
-      case nir.Op.Store(_, v1, v2, _, _) => reachVal(v1); reachVal(v2)
-      case nir.Op.Elem(_, v, vs)         => reachVal(v); vs.foreach(reachVal)
-      case nir.Op.Extract(v, _)          => reachVal(v)
-      case nir.Op.Insert(v1, v2, _)      => reachVal(v1); reachVal(v2)
-      case nir.Op.Stackalloc(_, v)       => reachVal(v)
-      case nir.Op.Bin(_, _, v1, v2)      => reachVal(v1); reachVal(v2)
-      case nir.Op.Comp(_, _, v1, v2)     => reachVal(v1); reachVal(v2)
-      case nir.Op.Conv(_, _, v)          => reachVal(v)
-      case nir.Op.Fence(_)               => ()
-      case op: nir.Op.Atomic             => op.vals.foreach(reachVal)
+      case nir.Op.Call(_, v, vs)            => reachVal(v); vs.foreach(reachVal)
+      case nir.Op.Load(_, v, _, _, _)       => reachVal(v)
+      case nir.Op.Store(_, v1, v2, _, _, _) => reachVal(v1); reachVal(v2)
+      case nir.Op.Elem(_, v, vs)            => reachVal(v); vs.foreach(reachVal)
+      case nir.Op.Extract(v, _)             => reachVal(v)
+      case nir.Op.Insert(v1, v2, _)         => reachVal(v1); reachVal(v2)
+      case nir.Op.Stackalloc(_, v)          => reachVal(v)
+      case nir.Op.Bin(_, _, v1, v2)         => reachVal(v1); reachVal(v2)
+      case nir.Op.Comp(_, _, v1, v2)        => reachVal(v1); reachVal(v2)
+      case nir.Op.Conv(_, _, v)             => reachVal(v)
+      case nir.Op.Fence(_)                  => ()
+      case op: nir.Op.Atomic                => op.vals.foreach(reachVal)
+      case op: nir.Op.Vector                => op.vals.foreach(reachVal)
 
       case nir.Op.Classalloc(_, zh)        => zh.foreach(reachVal)
       case nir.Op.Fieldload(_, v, _)       => reachVal(v)
@@ -831,9 +833,9 @@ private[interflow] final class State(
     def escapedOp(op: nir.Op): nir.Op = op match {
       case nir.Op.Call(ty, v, vs) =>
         nir.Op.Call(ty, escapedVal(v), vs.map(escapedVal))
-      case op @ nir.Op.Load(_, v, _, _) =>
+      case op @ nir.Op.Load(_, v, _, _, _) =>
         op.copy(ptr = escapedVal(v))
-      case op @ nir.Op.Store(_, v1, v2, _, _) =>
+      case op @ nir.Op.Store(_, v1, v2, _, _, _) =>
         op.copy(ptr = escapedVal(v1), value = escapedVal(v2))
       case nir.Op.Elem(ty, v, vs) =>
         nir.Op.Elem(ty, escapedVal(v), vs.map(escapedVal))
@@ -851,6 +853,7 @@ private[interflow] final class State(
         nir.Op.Conv(conv, ty, escapedVal(v))
       case nir.Op.Fence(_)   => op
       case op: nir.Op.Atomic => op.mapVals(escapedVal)
+      case op: nir.Op.Vector => op.mapVals(escapedVal)
 
       case op: nir.Op.Classalloc =>
         op

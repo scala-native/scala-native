@@ -94,7 +94,8 @@ trait NirGenName[G <: Global with Singleton] {
         nir.Sig.Scope.Private(owner)
       else nir.Sig.Scope.Public
 
-    val paramTypes = tpe.params.toSeq.map(p => genType(p.info))
+    val params = tpe.params.map(_.info)
+    val paramTypes = params.map(genType(_))
 
     def isExtern = sym.isExtern
 
@@ -106,9 +107,28 @@ trait NirGenName[G <: Global with Singleton] {
       owner.member(nir.Sig.Ctor(paramTypes))
     else {
       val retType = genType(tpe.resultType)
-      owner.member(nir.Sig.Method(id, paramTypes :+ retType, scope))
+      val name = nameWithVectors(id, params, paramTypes)
+      owner.member(nir.Sig.Method(name, paramTypes :+ retType, scope))
     }
   }
+
+  /** Types of vectors are the same in NIR for signed and unsigned lanes, and
+   *  for masks. The names of methods have to differ instead, otherwise one
+   *  could overwrite or override the other.
+   */
+  private def nameWithVectors(
+      id: String,
+      params: List[Type],
+      types: List[nir.Type]
+  ): String =
+    if (!types.exists(_.isInstanceOf[nir.Type.Vector])) id
+    else
+      id + SimdOps.nameSuffix(
+        params
+          .map(_.typeSymbol)
+          .filter(RawSimdTypes.contains)
+          .map(_.name.toString)
+      )
 
   def genExternSig(sym: Symbol): nir.Sig.Extern =
     genExternSigImpl(sym, nativeIdOf(sym))
@@ -142,11 +162,12 @@ trait NirGenName[G <: Global with Singleton] {
       else nir.Sig.Scope.PublicStatic
 
     val tpe = sym.tpe.widen
-    val paramTypes = tpe.params.toSeq.map(p => genType(p.info))
+    val params = tpe.params.map(_.info)
+    val paramTypes = params.map(genType(_))
     val retType = genType(sym.info.resultType)
 
-    val name = sym.name
-    val sig = nir.Sig.Method(id, paramTypes :+ retType, scope)
+    val name = nameWithVectors(id, params, paramTypes)
+    val sig = nir.Sig.Method(name, paramTypes :+ retType, scope)
     owner.member(sig)
   }
 

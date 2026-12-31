@@ -936,10 +936,10 @@ private[linker] class Reach(
       reachType(ty)
       reachVal(ptrv)
       argvs.foreach(reachVal)
-    case nir.Op.Load(ty, ptrv, _, _) =>
+    case nir.Op.Load(ty, ptrv, _, _, _) =>
       reachType(ty)
       reachVal(ptrv)
-    case nir.Op.Store(ty, ptrv, v, _, _) =>
+    case nir.Op.Store(ty, ptrv, v, _, _, _) =>
       reachType(ty)
       reachVal(ptrv)
       reachVal(v)
@@ -970,6 +970,8 @@ private[linker] class Reach(
     case nir.Op.Fence(attrs) => ()
     case op: nir.Op.Atomic   =>
       reachType(op.ty)
+      op.vals.foreach(reachVal)
+    case op: nir.Op.Vector =>
       op.vals.foreach(reachVal)
 
     case nir.Op.Classalloc(n, zoneHandle) =>
