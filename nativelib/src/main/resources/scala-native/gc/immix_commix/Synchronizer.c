@@ -3,6 +3,7 @@
 
 #include "string_constants.h"
 #include "immix_commix/Synchronizer.h"
+#include "signalMask.h"
 #include "shared/ScalaNativeGC.h"
 #include <stdio.h>
 #include <stdatomic.h>
@@ -222,7 +223,8 @@ static void SetupYieldPointTrapHandler(void) {
 #else
     struct sigaction sa;
     memset(&sa, 0, sizeof(struct sigaction));
-    sigemptyset(&sa.sa_mask);
+    // Safepoint traps cannot nest
+    scalanative_blockableSignals(&sa.sa_mask);
     sa.sa_sigaction = &SafepointTrapHandler;
     sa.sa_flags = SA_SIGINFO | SA_RESTART;
     if (sigaction(SIGSEGV, &sa, &previousSigsegvHandler) == -1) {
@@ -470,6 +472,12 @@ void Synchronizer_init(void) {
 void Synchronizer_yield(void) {
     SpillCalleeSavedRegisters();
     MutatorThread *self = currentMutatorThread;
+#ifndef _WIN32
+    // A signal handler written in Scala would wait for the collection while
+    // this thread can hold the lock needed to resume it
+    sigset_t signalMask;
+    scalanative_blockSignals(&signalMask);
+#endif
     // An unmanaged thread's published snapshot may be under scan already.
     if (atomic_load_explicit(&self->state, memory_order_relaxed) !=
         GC_MutatorThreadState_Unmanaged)
@@ -493,6 +501,9 @@ void Synchronizer_yield(void) {
     atomic_fetch_sub_explicit(&Synchronizer_lifecycleWaiters, 1,
                               memory_order_release);
     atomic_thread_fence(memory_order_seq_cst);
+#ifndef _WIN32
+    pthread_sigmask(SIG_SETMASK, &signalMask, NULL);
+#endif
 }
 
 /* Let mutators resumed by the previous collection, or waiting to register or
@@ -508,6 +519,11 @@ static void Synchronizer_awaitLifecycleWaiters(void) {
     }
 }
 
+#ifndef _WIN32
+// Mask of the collecting thread, guarded by synchronizerLock
+static sigset_t collectorSignalMask;
+#endif
+
 static bool Synchronizer_acquireGeneration(atomic_uint_fast64_t *completed,
                                            uint64_t generation) {
     if (!mutex_tryLock(&synchronizerLock)) {
@@ -521,6 +537,10 @@ static bool Synchronizer_acquireGeneration(atomic_uint_fast64_t *completed,
         mutex_unlock(&synchronizerLock);
         return false;
     }
+#ifndef _WIN32
+    // A signal handler written in Scala would wait for this collection
+    scalanative_blockSignals(&collectorSignalMask);
+#endif
     Synchronizer_awaitLifecycleWaiters();
 
     // Don't allow for registration of any new threads
@@ -613,7 +633,13 @@ void Synchronizer_release(void) {
     MutatorThread_switchState(currentMutatorThread,
                               GC_MutatorThreadState_Managed);
     MutatorThreads_unlockRead();
+#ifndef _WIN32
+    sigset_t signalMask = collectorSignalMask;
+#endif
     mutex_unlock(&synchronizerLock);
+#ifndef _WIN32
+    pthread_sigmask(SIG_SETMASK, &signalMask, NULL);
+#endif
 }
 
 #endif
