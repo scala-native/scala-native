@@ -9,6 +9,7 @@ import java.util.concurrent.{Future, TimeUnit}
 
 import scala.scalanative.nio.SelectorWait
 import scala.scalanative.nio.net.{Net, NetFd, NetOptions}
+import scala.scalanative.posix.sys.socket.{SHUT_RD, SHUT_WR}
 import scala.scalanative.runtime.io.EventQueue
 
 /* An asynchronous TCP channel over the net core. Operations are AsyncOps:
@@ -20,7 +21,7 @@ private[channels] final class AsynchronousSocketChannelImpl private (
     provider: AsynchronousChannelProvider,
     private[channels] val group: AsynchronousChannelGroupImpl,
     private[channels] val nfd: NetFd,
-    protected val family: Int,
+    protected val family: Net.Family,
     acceptedFrom: SocketAddress
 ) extends AsynchronousSocketChannel(provider)
     with AsyncNetChannelSupport {
@@ -28,7 +29,7 @@ private[channels] final class AsynchronousSocketChannelImpl private (
 
   @volatile private var state =
     if (acceptedFrom != null) Connected else Unconnected
-  if (acceptedFrom != null) localAddr = Net.localAddress(nfd, family)
+  if (acceptedFrom != null) localAddr = Net.localAddress(nfd)
   @volatile private var remoteAddr: SocketAddress = acceptedFrom
 
   protected def options: java.util.Set[SocketOption[_]] =
@@ -61,13 +62,13 @@ private[channels] final class AsynchronousSocketChannelImpl private (
   private val reads = new Direction(
     "Reading",
     SelectorWait.Interest.Read,
-    Net.SHUT_RD,
+    SHUT_RD,
     () => new ReadPendingException()
   )
   private val writes = new Direction(
     "Writing",
     SelectorWait.Interest.Write,
-    Net.SHUT_WR,
+    SHUT_WR,
     () => new WritePendingException()
   )
 
@@ -163,7 +164,7 @@ private[channels] final class AsynchronousSocketChannelImpl private (
       if (!connected) AsyncOp.WouldBlock
       else {
         locked {
-          localAddr = Net.localAddress(nfd, family)
+          localAddr = Net.localAddress(nfd)
           state = Connected
         }
         null
@@ -230,12 +231,7 @@ private[channels] final class AsynchronousSocketChannelImpl private (
       attachment: A,
       handler: CompletionHandler[java.lang.Long, _ >: A]
   ): Unit = {
-    SocketChannelImpl.checkBounds(dsts, offset, length)
-    var i = offset
-    while (i < offset + length) {
-      checkWritable(dsts(i))
-      i += 1
-    }
+    BufferVector.checkDestinations(dsts, offset, length)
     new ScatterOp(dsts, offset, length)
       .start(attachment, handler, timeout, unit)
   }
@@ -248,7 +244,7 @@ private[channels] final class AsynchronousSocketChannelImpl private (
     protected def attempt(): AnyRef =
       if (reads.shut) java.lang.Long.valueOf(-1L)
       else {
-        val v = SocketChannelImpl.vectorOf(dsts, offset, length)
+        val v = BufferVector.of(dsts, offset, length)
         if (v.count == 0) java.lang.Long.valueOf(0L)
         else {
           val n = Net.readv(nfd, v.addrs, v.lens, v.count, blocking = false)
@@ -301,7 +297,7 @@ private[channels] final class AsynchronousSocketChannelImpl private (
       attachment: A,
       handler: CompletionHandler[java.lang.Long, _ >: A]
   ): Unit = {
-    SocketChannelImpl.checkBounds(srcs, offset, length)
+    BufferVector.checkBounds(srcs, offset, length)
     new GatherOp(srcs, offset, length)
       .start(attachment, handler, timeout, unit)
   }
@@ -314,7 +310,7 @@ private[channels] final class AsynchronousSocketChannelImpl private (
     protected def attempt(): AnyRef =
       if (writes.shut) throw new ClosedChannelException()
       else {
-        val v = SocketChannelImpl.vectorOf(srcs, offset, length)
+        val v = BufferVector.of(srcs, offset, length)
         if (v.count == 0) java.lang.Long.valueOf(0L)
         else {
           val n = Net.writev(nfd, v.addrs, v.lens, v.count, blocking = false)
@@ -356,7 +352,7 @@ private[channels] object AsynchronousSocketChannelImpl {
       provider: AsynchronousChannelProvider,
       group: AsynchronousChannelGroupImpl
   ): AsynchronousSocketChannelImpl = {
-    val family = Net.family(Net.ipv6Available)
+    val family = Net.Family.of(Net.ipv6Available)
     create(provider, group, Net.openStreamSocket(family), family, null)
   }
 
@@ -365,7 +361,7 @@ private[channels] object AsynchronousSocketChannelImpl {
       provider: AsynchronousChannelProvider,
       group: AsynchronousChannelGroupImpl,
       fd: Int,
-      family: Int,
+      family: Net.Family,
       remote: SocketAddress
   ): AsynchronousSocketChannelImpl =
     AsyncNetChannelSupport.bound(group, fd) { nfd =>

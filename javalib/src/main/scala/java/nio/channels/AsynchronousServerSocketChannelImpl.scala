@@ -17,7 +17,7 @@ private[channels] final class AsynchronousServerSocketChannelImpl private (
     provider: AsynchronousChannelProvider,
     private[channels] val group: AsynchronousChannelGroupImpl,
     private[channels] val nfd: NetFd,
-    protected val family: Int
+    protected val family: Net.Family
 ) extends AsynchronousServerSocketChannel(provider)
     with AsyncNetChannelSupport {
 
@@ -106,7 +106,7 @@ private[channels] object AsynchronousServerSocketChannelImpl {
       provider: AsynchronousChannelProvider,
       group: AsynchronousChannelGroupImpl
   ): AsynchronousServerSocketChannelImpl = {
-    val family = Net.family(Net.ipv6Available)
+    val family = Net.Family.of(Net.ipv6Available)
     val fd = Net.openStreamSocket(family)
     Net.reuseListenerAddress(fd)
     AsyncNetChannelSupport.bound(group, fd) { nfd =>

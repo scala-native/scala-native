@@ -13,14 +13,14 @@ import scala.scalanative.nio.net.{Net, NetFd, NetOptions}
 private[channels] trait AsyncNetChannelSupport extends AsynchronousChannel {
   private[channels] def nfd: NetFd
   private[channels] def group: AsynchronousChannelGroupImpl
-  protected def family: Int
+  protected def family: Net.Family
   protected def options: java.util.Set[SocketOption[_]]
 
   private val stateLock = new ReentrantLock()
   @volatile private var closed = false
   @volatile protected var localAddr: SocketAddress = null
 
-  protected final def ipv6: Boolean = family == Net.INET6
+  protected final def ipv6: Boolean = family == Net.Family.Inet6
 
   protected final def locked[T](body: => T): T = {
     stateLock.lock()
@@ -53,7 +53,7 @@ private[channels] trait AsyncNetChannelSupport extends AsynchronousChannel {
       if (local == null) Net.anyAddress(ipv6, 0)
       else Net.checkAddress(local, ipv6)
     Net.bind(nfd, ipv6, isa)
-    localAddr = Net.localAddress(nfd, family)
+    localAddr = Net.localAddress(nfd)
   }
 
   final def getLocalAddress(): SocketAddress = {
