@@ -1,5 +1,6 @@
 package org.scalanative.testsuite.javalib.util
 
+import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.{CountDownLatch, TimeUnit}
 import java.util.{Date, Timer, TimerTask}
@@ -22,6 +23,8 @@ object TimerTest {
  */
 class TimerTest {
   private val timers = new java.util.ArrayList[Timer]()
+  // Not to be kept reachable by the test
+  private val idleTimers = new java.util.ArrayList[WeakReference[Timer]]()
 
   private def timer(): Timer = {
     val t = new Timer(true)
@@ -32,6 +35,10 @@ class TimerTest {
   @After def cancelTimers(): Unit = {
     val it = timers.iterator()
     while (it.hasNext()) it.next().cancel()
+    idleTimers.forEach { ref =>
+      val timer = ref.get()
+      if (timer != null) timer.cancel()
+    }
   }
 
   private def task(body: => Unit = ()): TimerTask = new TimerTask {
@@ -375,6 +382,7 @@ class TimerTest {
     val creator = new Thread(() => {
       paddingSink = new Array[Byte](padding)
       val t = new Timer(true)
+      idleTimers.add(new WeakReference(t))
       if (keep != null) keep(0) = t
       val ran = new CountDownLatch(1)
       t.schedule(

@@ -6,11 +6,12 @@ import java.util.concurrent.locks.LockSupport
 import scala.annotation.tailrec
 
 import scala.scalanative.concurrent.atomic._
-import scala.scalanative.libc.string.memset
 import scala.scalanative.meta.LinktimeInfo
+import scala.scalanative.runtime.Intrinsics.{
+  atomicLoadByte, castIntToRawSize, stackalloc
+}
+import scala.scalanative.runtime.RawPtr
 import scala.scalanative.runtime.javalib.Proxy
-import scala.scalanative.unsafe._
-import scala.scalanative.unsigned._
 
 /* Lock-free list of the references with a queue. After a collection that
  * cleared referents, the GC callback enqueues the cleared references. A scan
@@ -133,24 +134,22 @@ private[java] object ReferenceRegistry {
   // The scan leaves pointers to live referents on the stack. The GC scans it
   // conservatively: they would stay reachable for as long as the thread is
   // parked.
-  @noinline private def clearStack(): Unit = {
-    val size = 4096
-    val buffer = stackalloc[scala.Byte](size)
-    memset(buffer, 0, size.toCSize)
-    keep(buffer)
-  }
+  @noinline private def clearStack(): Unit =
+    keep(stackalloc[scala.Byte](castIntToRawSize(4096))) // zeroed
 
   // `clearStack` does not clear the top of its own frame, the padding keeps
   // the frames of the scan below it
   @noinline private def scanBelowPadding(): Unit = {
-    val padding = stackalloc[scala.Byte](256)
+    val padding = stackalloc[scala.Byte](castIntToRawSize(256))
     handleCollectedReferences()
     keep(padding)
   }
 
-  // Keeps the buffer, always zeroed, and the stores to it
-  @noinline private def keep(buffer: Ptr[scala.Byte]): Unit =
-    if (!buffer != 0) throw new IllegalStateException
+  // Keeps the zeroed buffer. The load is atomic, otherwise LTO can pass the
+  // byte instead of the pointer and drop the buffer.
+  @noinline private def keep(buffer: RawPtr): Unit =
+    if (atomicLoadByte(buffer, MemoryOrder.SeqCst) != 0)
+      throw new IllegalStateException
 
   // Scans the references outside of a collection
   private def requestScan(): Unit =
