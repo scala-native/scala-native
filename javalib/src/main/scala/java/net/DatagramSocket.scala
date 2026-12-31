@@ -4,15 +4,9 @@ import java.io.{Closeable, IOException}
 import java.nio.channels.{DatagramChannel, DatagramSocketAdapters}
 import java.util.{Objects, Set => JSet}
 
-/* A datagram socket is a front for a delegate that does the work:
- *   - the system default is a socket of a private DatagramChannel
- *     (java.nio.channels.DatagramSocketAdapter) with java.net rules for
- *     interrupts;
- *   - a socket over a DatagramSocketImpl (ImplDatagramSocket): the factory's
- *     or a user's through the protected constructor.
- * DatagramChannel.socket() returns an adapter directly. Delegates are
- * DatagramSocket subclasses that override every public method, so they have
- * no delegate of their own.
+/* A front for a delegate that does the work: by default an adapter over a
+ * private DatagramChannel, or an ImplDatagramSocket over a DatagramSocketImpl.
+ * Delegates override every public method and have no delegate of their own.
  */
 class DatagramSocket private[java] (private[java] val delegate: DatagramSocket)
     extends Closeable {

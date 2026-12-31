@@ -5,22 +5,23 @@ import java.nio.channels.DatagramChannel
 import java.util.concurrent.locks.ReentrantLock
 import java.util.{Collections, HashSet, Set => JSet}
 
-/* The delegate of a DatagramSocket over a DatagramSocketImpl: one from the
- * factory or a user's (the protected constructor). It keeps the java.net state (created, bound, connected, closed)
- * and checks arguments; the impl does the IO. Options reach the impl through
- * the int-keyed SocketOptions API, which every DatagramSocketImpl has.
- *
- * `lock` guards state changes and is never held across send or receive.
+import scala.scalanative.nio.net.NetOptions
+
+/* The delegate of a DatagramSocket over a DatagramSocketImpl (the factory's
+ * or a user's). It keeps the java.net state and checks arguments; the impl
+ * does the IO, with options through the int-keyed SocketOptions API. `lock`
+ * guards state changes and is never held across send or receive.
  */
 private[net] final class ImplDatagramSocket(impl: DatagramSocketImpl)
     extends DatagramSocket(null: DatagramSocket) {
   import ImplDatagramSocket._
 
   private val lock = new ReentrantLock()
+
+  @inline private def bound: Boolean = localAddr != null
   @volatile private var created = false
-  @volatile private var bound = false
   @volatile private var closed = false
-  @volatile private var localAddr: InetAddress = null
+  @volatile private var localAddr: InetAddress = null // non-null once bound
   // The peer, kept after close as the javadoc requires.
   @volatile private var remote: InetSocketAddress = null
   @volatile private var timeout = 0
@@ -69,7 +70,6 @@ private[net] final class ImplDatagramSocket(impl: DatagramSocketImpl)
         else isa.getAddress
       i.implBind(isa.getPort, host)
       localAddr = host
-      bound = true
     }
   }
 
@@ -228,9 +228,7 @@ private[net] final class ImplDatagramSocket(impl: DatagramSocketImpl)
   override def getTrafficClass(): Int = getInt(SocketOptions.IP_TOS)
 
   override def setOption[T](name: SocketOption[T], value: T): DatagramSocket = {
-    if (name == null) throw new NullPointerException()
-    if (!supported.contains(name))
-      throw new UnsupportedOperationException(s"'$name' not supported")
+    NetOptions.checkSupported(name, supported)
     val i = ensureCreated()
     if (value == null || !name.`type`.isInstance(value))
       throw new IllegalArgumentException(s"Invalid value '$value'")
@@ -264,9 +262,7 @@ private[net] final class ImplDatagramSocket(impl: DatagramSocketImpl)
   }
 
   override def getOption[T](name: SocketOption[T]): T = {
-    if (name == null) throw new NullPointerException()
-    if (!supported.contains(name))
-      throw new UnsupportedOperationException(s"'$name' not supported")
+    NetOptions.checkSupported(name, supported)
     val i = ensureCreated()
     import StandardSocketOptions._
     val v: AnyRef = name match {

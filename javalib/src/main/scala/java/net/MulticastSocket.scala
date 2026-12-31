@@ -95,8 +95,7 @@ class MulticastSocket private (d: DatagramSocket) extends DatagramSocket(d) {
 }
 
 private object MulticastSocket {
-  private def anyLocalAddress: InetAddress =
-    InetAddress.getByAddress(new Array[Byte](4))
+  private def anyLocalAddress: InetAddress = Socket.anyLocal()
 
   /* No interface set: an interface with index 0 and the wildcard address, as
    * the javadoc describes.

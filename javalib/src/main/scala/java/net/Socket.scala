@@ -417,7 +417,7 @@ object Socket {
     else newImpl()
 
   /** Closes `c` because of `e`, which takes any failure as suppressed. */
-  private[net] def closeAfter(e: Throwable, c: Closeable): Unit =
+  private[java] def closeAfter(e: Throwable, c: Closeable): Unit =
     try c.close()
     catch { case s: IOException => e.addSuppressed(s) }
 

@@ -10,7 +10,7 @@ import scala.scalanative.meta.LinktimeInfo.{isLinux, isMac, isWindows}
 import scala.scalanative.nio.SelectorWait
 import scala.scalanative.nio.net.{Net, NetDatagram, NetFd, NetOptions}
 import scala.scalanative.runtime.ByteArray
-import scala.scalanative.runtime.io.{EventQueue, IOWait}
+import scala.scalanative.runtime.io.EventQueue
 import scala.scalanative.unsafe.Ptr
 
 /* A UDP channel over the net core (scala.scalanative.nio.net).
@@ -143,10 +143,8 @@ private[channels] final class DatagramChannelImpl private (
   }
 
   // ---------------------------------------------------------------------------
-  // For DatagramSocketAdapter. With `channelRules` an operation runs as a
-  // channel operation (interrupts close the channel, non-blocking mode is
-  // refused); without, it is a plain blocking call and the adapter handles
-  // interrupts itself.
+  // For DatagramSocketAdapter: `channelRules` makes a call a channel operation;
+  // without, it is a plain blocking call.
 
   private[channels] def boundAddress: InetSocketAddress = localAddr
 
@@ -168,22 +166,20 @@ private[channels] final class DatagramChannelImpl private (
   @inline private def arrayPtr(b: Array[Byte], off: Int, len: Int): Ptr[Byte] =
     if (len == 0) null else b.asInstanceOf[ByteArray].at(off)
 
-  /** Receives one datagram into `b(off until off + len)`, waiting at most
+  /** Receives one datagram into `p` (at most `len` bytes), waiting at most
    *  `timeoutMillis` (0: no limit). A connected channel skips datagrams of
    *  other sources still queued from before the connect.
    */
   private[channels] def socketReceive(
-      b: Array[Byte],
-      off: Int,
+      p: DatagramPacket,
       len: Int,
       timeoutMillis: Int,
       channelRules: Boolean
-  ): NetDatagram.Received = socketOp(readLock, channelRules) {
+  ): Unit = socketOp(readLock, channelRules) {
     ensureBound()
     val deadline = Net.deadline(timeoutMillis)
-    val ptr = arrayPtr(b, off, len)
-    // Returned to the caller after the lock is released: not `received`.
-    val r = new NetDatagram.Received(0, null)
+    val ptr = arrayPtr(p.getData(), p.getOffset(), len)
+    val r = received
     var done = false
     while (!done) {
       NetDatagram.receive(nfd, ptr, len, blocking = true, r, deadline)
@@ -194,7 +190,7 @@ private[channels] final class DatagramChannelImpl private (
           peer
         )
     }
-    r
+    p.setReceived(r.count, r.source.asInstanceOf[InetSocketAddress])
   }
 
   /** Sends `b(off until off + len)` as one datagram to `target`, or to the
@@ -236,7 +232,20 @@ private[channels] final class DatagramChannelImpl private (
   private[channels] def socketJoin(
       group: InetAddress,
       interf: NetworkInterface
-  ): MembershipKey = joinImpl(group, interf, null, anyInterface = true)
+  ): MembershipKey = joinImpl(group, interf, null)
+
+  /** The any-source membership of `group` on `interf`, or null. */
+  private[channels] def socketMembership(
+      group: InetAddress,
+      interf: NetworkInterface
+  ): MembershipKey = locked(stateLock) {
+    var found: MembershipKey = null
+    memberships.forEach { k =>
+      if (k.group() == group && k.networkInterface() == interf &&
+          k.sourceAddress() == null) found = k
+    }
+    found
+  }
 
   // Connection
 
@@ -485,7 +494,7 @@ private[channels] final class DatagramChannelImpl private (
   // Multicast
 
   def join(group: InetAddress, interf: NetworkInterface): MembershipKey =
-    joinImpl(group, interf, null)
+    joinImpl(group, Objects.requireNonNull(interf, "interf"), null)
 
   def join(
       group: InetAddress,
@@ -493,7 +502,7 @@ private[channels] final class DatagramChannelImpl private (
       source: InetAddress
   ): MembershipKey = {
     Objects.requireNonNull(source, "source")
-    joinImpl(group, interf, source)
+    joinImpl(group, Objects.requireNonNull(interf, "interf"), source)
   }
 
   private def sameFamily(a: InetAddress, b: InetAddress): Boolean =
@@ -511,11 +520,9 @@ private[channels] final class DatagramChannelImpl private (
   private def joinImpl(
       group: InetAddress,
       interf: NetworkInterface,
-      source: InetAddress,
-      anyInterface: Boolean = false
+      source: InetAddress
   ): MembershipKey = {
     Objects.requireNonNull(group, "group")
-    if (!anyInterface) Objects.requireNonNull(interf, "interf")
     if (!group.isMulticastAddress())
       throw new IllegalArgumentException(s"$group is not a multicast address")
     if (group.isInstanceOf[Inet6Address] && !ipv6)
