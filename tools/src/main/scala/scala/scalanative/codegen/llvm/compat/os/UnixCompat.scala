@@ -24,6 +24,7 @@ private[codegen] class UnixCompat(codegen: AbstractCodeGen)
   private var personalityFn: ir.GlobalId = _
   // C++ exceptions
   private var typeidFor, beginCatch, endCatch, exceptionWrapper: ir.GlobalId = _
+  private var frameAddress: ir.GlobalId = _
   // Scala Native exceptions
   private var scalanativeCatch, scalanativeEnterCleanup,
       scalanativeRethrow: ir.GlobalId = _
@@ -46,6 +47,8 @@ private[codegen] class UnixCompat(codegen: AbstractCodeGen)
       endCatch = declare("__cxa_end_catch", types.void, Nil)
       exceptionWrapper = declareExceptionWrapper()
     } else {
+      if (codegen.meta.sanitizesAddress)
+        frameAddress = declare("llvm.frameaddress.p0", ptr, Seq(types.i32))
       scalanativeCatch = declare("scalanative_catch", ptr, Seq(ptr))
       scalanativeEnterCleanup =
         declare("scalanative_enter_cleanup", ptr, Seq(ptr, ptr))
@@ -63,8 +66,19 @@ private[codegen] class UnixCompat(codegen: AbstractCodeGen)
   }
 
   override def genBlockAlloca(block: nir.ControlFlow.Block): Unit =
-    if (block.isEntry && codegen.hasCleanupPads)
-      functionBuilder.alloca(types.i8, codegen.cleanupFrameLocal)
+    if (block.isEntry && codegen.hasCleanupPads) {
+      // ASan would move the slot out of the frame, see
+      // Metadata.sanitizesRelocatedFrames
+      if (codegen.meta.sanitizesAddress)
+        functionBuilder.call(
+          frameAddress,
+          ir.Values(
+            ir.Value.const(moduleBuilder.constants.int(types.i32, 0))
+          ),
+          codegen.cleanupFrameLocal
+        )
+      else functionBuilder.alloca(types.i8, codegen.cleanupFrameLocal)
+    }
 
   def genLandingPad(
       unwind: nir.Next.Unwind,

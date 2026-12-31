@@ -56,6 +56,7 @@ private[scalanative] object AttributeKind {
   val ReadOnly = kind("readonly", Code.AttributeKind.ReadOnly, Form.Enum)
   val Returned = kind("returned", Code.AttributeKind.Returned, Form.Enum)
   val SExt = kind("signext", Code.AttributeKind.SExt, Form.Enum)
+  val SanitizeAddress = kind("sanitize_address", Code.AttributeKind.SanitizeAddress, Form.Enum)
   val StructRet = kind("sret", Code.AttributeKind.StructRet, Form.Type)
   val UWTable = kind("uwtable", Code.AttributeKind.UWTable, Form.Int)
   val ZExt = kind("zeroext", Code.AttributeKind.ZExt, Form.Enum)

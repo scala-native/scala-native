@@ -30,6 +30,11 @@ sealed abstract class Tag[T] {
 
 object Tag {
   @alwaysinline def SizeOfPtr = castRawSizeToInt(Intrinsics.sizeOf[unsafe.Ptr[_]])
+
+  // Clears no more than the `size` bytes of a value smaller than a pointer
+  @alwaysinline private[unsafe] def storeNull(dst: RawPtr, size: Int): Unit =
+    if (size >= SizeOfPtr) storeRawPtr(dst, null)
+    else ffi.memset(dst, 0, castIntToRawSizeUnsigned(size))
   @alwaysinline def AlignOf64Bit =
     castRawSizeToInt(Intrinsics.alignmentOf[scala.Long])
 
@@ -416,7 +421,7 @@ object Tag {
       if (value != null) {
         val src = value.rawptr
         ffi.memcpy(dst, src, castIntToRawSizeUnsigned(size))
-      } else storeRawPtr(dst, null)
+      } else Tag.storeNull(dst, size)
     }
   }
   
@@ -454,7 +459,7 @@ object Tag {
       if (value != null) {
         val src = value.rawptr
         ffi.memcpy(dst, src, castIntToRawSizeUnsigned(size))
-      } else storeRawPtr(dst, null)
+      } else Tag.storeNull(dst, size)
     }
   }
 
@@ -487,7 +492,7 @@ object Tag {
       if (value != null) {
         val src = value.rawptr
         ffi.memcpy(dst, src, castIntToRawSizeUnsigned(size))
-      } else storeRawPtr(dst, null)
+      } else Tag.storeNull(dst, size)
     }
   }
 
@@ -525,7 +530,7 @@ object Tag {
       if (value != null) {
         val src = value.rawptr
         ffi.memcpy(dst, src, castIntToRawSizeUnsigned(size))
-      } else storeRawPtr(dst, null)
+      } else Tag.storeNull(dst, size)
     }
   }
 
@@ -568,7 +573,7 @@ object Tag {
       if (value != null) {
         val src = value.rawptr
         ffi.memcpy(dst, src, castIntToRawSizeUnsigned(size))
-      } else storeRawPtr(dst, null)
+      } else Tag.storeNull(dst, size)
     }
   }
 
@@ -616,7 +621,7 @@ object Tag {
       if (value != null) {
         val src = value.rawptr
         ffi.memcpy(dst, src, castIntToRawSizeUnsigned(size))
-      } else storeRawPtr(dst, null)
+      } else Tag.storeNull(dst, size)
     }
   }
 
@@ -669,7 +674,7 @@ object Tag {
       if (value != null) {
         val src = value.rawptr
         ffi.memcpy(dst, src, castIntToRawSizeUnsigned(size))
-      } else storeRawPtr(dst, null)
+      } else Tag.storeNull(dst, size)
     }
   }
 
@@ -727,7 +732,7 @@ object Tag {
       if (value != null) {
         val src = value.rawptr
         ffi.memcpy(dst, src, castIntToRawSizeUnsigned(size))
-      } else storeRawPtr(dst, null)
+      } else Tag.storeNull(dst, size)
     }
   }
 
@@ -790,7 +795,7 @@ object Tag {
       if (value != null) {
         val src = value.rawptr
         ffi.memcpy(dst, src, castIntToRawSizeUnsigned(size))
-      } else storeRawPtr(dst, null)
+      } else Tag.storeNull(dst, size)
     }
   }
 
@@ -858,7 +863,7 @@ object Tag {
       if (value != null) {
         val src = value.rawptr
         ffi.memcpy(dst, src, castIntToRawSizeUnsigned(size))
-      } else storeRawPtr(dst, null)
+      } else Tag.storeNull(dst, size)
     }
   }
 
@@ -931,7 +936,7 @@ object Tag {
       if (value != null) {
         val src = value.rawptr
         ffi.memcpy(dst, src, castIntToRawSizeUnsigned(size))
-      } else storeRawPtr(dst, null)
+      } else Tag.storeNull(dst, size)
     }
   }
 
@@ -1009,7 +1014,7 @@ object Tag {
       if (value != null) {
         val src = value.rawptr
         ffi.memcpy(dst, src, castIntToRawSizeUnsigned(size))
-      } else storeRawPtr(dst, null)
+      } else Tag.storeNull(dst, size)
     }
   }
 
@@ -1092,7 +1097,7 @@ object Tag {
       if (value != null) {
         val src = value.rawptr
         ffi.memcpy(dst, src, castIntToRawSizeUnsigned(size))
-      } else storeRawPtr(dst, null)
+      } else Tag.storeNull(dst, size)
     }
   }
 
@@ -1180,7 +1185,7 @@ object Tag {
       if (value != null) {
         val src = value.rawptr
         ffi.memcpy(dst, src, castIntToRawSizeUnsigned(size))
-      } else storeRawPtr(dst, null)
+      } else Tag.storeNull(dst, size)
     }
   }
 
@@ -1273,7 +1278,7 @@ object Tag {
       if (value != null) {
         val src = value.rawptr
         ffi.memcpy(dst, src, castIntToRawSizeUnsigned(size))
-      } else storeRawPtr(dst, null)
+      } else Tag.storeNull(dst, size)
     }
   }
 
@@ -1371,7 +1376,7 @@ object Tag {
       if (value != null) {
         val src = value.rawptr
         ffi.memcpy(dst, src, castIntToRawSizeUnsigned(size))
-      } else storeRawPtr(dst, null)
+      } else Tag.storeNull(dst, size)
     }
   }
 
@@ -1474,7 +1479,7 @@ object Tag {
       if (value != null) {
         val src = value.rawptr
         ffi.memcpy(dst, src, castIntToRawSizeUnsigned(size))
-      } else storeRawPtr(dst, null)
+      } else Tag.storeNull(dst, size)
     }
   }
 
@@ -1582,7 +1587,7 @@ object Tag {
       if (value != null) {
         val src = value.rawptr
         ffi.memcpy(dst, src, castIntToRawSizeUnsigned(size))
-      } else storeRawPtr(dst, null)
+      } else Tag.storeNull(dst, size)
     }
   }
 
@@ -1695,7 +1700,7 @@ object Tag {
       if (value != null) {
         val src = value.rawptr
         ffi.memcpy(dst, src, castIntToRawSizeUnsigned(size))
-      } else storeRawPtr(dst, null)
+      } else Tag.storeNull(dst, size)
     }
   }
 
@@ -1813,7 +1818,7 @@ object Tag {
       if (value != null) {
         val src = value.rawptr
         ffi.memcpy(dst, src, castIntToRawSizeUnsigned(size))
-      } else storeRawPtr(dst, null)
+      } else Tag.storeNull(dst, size)
     }
   }
 
@@ -1936,7 +1941,7 @@ object Tag {
       if (value != null) {
         val src = value.rawptr
         ffi.memcpy(dst, src, castIntToRawSizeUnsigned(size))
-      } else storeRawPtr(dst, null)
+      } else Tag.storeNull(dst, size)
     }
   }
 
@@ -2064,7 +2069,7 @@ object Tag {
       if (value != null) {
         val src = value.rawptr
         ffi.memcpy(dst, src, castIntToRawSizeUnsigned(size))
-      } else storeRawPtr(dst, null)
+      } else Tag.storeNull(dst, size)
     }
   }
 
@@ -2197,7 +2202,7 @@ object Tag {
       if (value != null) {
         val src = value.rawptr
         ffi.memcpy(dst, src, castIntToRawSizeUnsigned(size))
-      } else storeRawPtr(dst, null)
+      } else Tag.storeNull(dst, size)
     }
   }
 
@@ -2335,7 +2340,7 @@ object Tag {
       if (value != null) {
         val src = value.rawptr
         ffi.memcpy(dst, src, castIntToRawSizeUnsigned(size))
-      } else storeRawPtr(dst, null)
+      } else Tag.storeNull(dst, size)
     }
   }
 
