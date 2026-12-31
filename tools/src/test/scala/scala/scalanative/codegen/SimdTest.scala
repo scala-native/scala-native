@@ -28,7 +28,7 @@ class SimdTest extends CodeGenSpec {
 
   /** Lines of the definition of the only function with `name` in its symbol. */
   private def function(ir: String, name: String): Seq[String] = {
-    val lines = ir.linesIterator.toSeq
+    val lines = ir.linesIterator.toIndexedSeq
     val defined = lines.indices.filter { idx =>
       lines(idx).startsWith("define") && lines(idx).contains(name)
     }
