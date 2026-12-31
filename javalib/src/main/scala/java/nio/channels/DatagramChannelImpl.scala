@@ -176,16 +176,17 @@ private[channels] final class DatagramChannelImpl private (
     ensureBound()
     val deadline = Net.deadline(timeoutMillis)
     val ptr = arrayPtr(b, off, len)
-    var r: NetDatagram.Received = null
-    while (r == null) {
-      r = NetDatagram.receive(nfd, ptr, len, blocking = true, deadline)
+    // Returned to the caller after the lock is released: not `received`.
+    val r = new NetDatagram.Received(0, null)
+    var done = false
+    while (!done) {
+      NetDatagram.receive(nfd, ptr, len, blocking = true, r, deadline)
       val peer = remoteAddr
-      if (peer != null &&
-          !InetSocketAddress.sameEndpoint(
-            r.source.asInstanceOf[InetSocketAddress],
-            peer
-          ))
-        r = null
+      done = peer == null ||
+        InetSocketAddress.sameEndpoint(
+          r.source.asInstanceOf[InetSocketAddress],
+          peer
+        )
     }
     r
   }
