@@ -67,14 +67,27 @@ class SelectorReadinessTest {
       withSelector { sel =>
         val key = a.register(sel, OP_WRITE)
         val chunk = ByteBuffer.allocate(64 * 1024)
-        // Fill the buffers until the socket stays unwritable.
-        while (sel.select(SettleMillis) > 0) {
+        def fill(): Unit = {
+          var written = 0L
+          while ({
+            chunk.clear()
+            val n = a.write(chunk)
+            written += n
+            n > 0
+          }) ()
+          assertTrue("reported writable, but wrote nothing", written > 0)
           sel.selectedKeys().clear()
-          while ({ chunk.clear(); a.write(chunk) > 0 }) ()
         }
+
+        while (sel.select(SettleMillis) > 0) fill()
         key.interestOps(OP_READ | OP_WRITE)
         b.shutdownOutput()
-        assertEquals(1, sel.select(Bound))
+        awaitReady(sel, key, OP_READ)
+        // The kernel may still free some send space; that is real readiness.
+        while (key.isWritable()) {
+          fill()
+          assertEquals(1, sel.select(Bound))
+        }
         assertEquals(OP_READ, key.readyOps())
       }
   }
