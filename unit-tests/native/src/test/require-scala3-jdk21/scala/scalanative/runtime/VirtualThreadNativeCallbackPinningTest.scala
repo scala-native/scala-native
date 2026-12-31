@@ -59,17 +59,10 @@ class VirtualThreadNativeCallbackPinningTest {
       }
     }
 
-    val previous = VirtualThread.defaultScheduler
-    val vt =
-      try {
-        VirtualThread.setDefaultScheduler(scheduler)
-        Thread
-          .ofVirtual()
-          .unstarted(() => {
-            assertEquals(1, testlib.exec0(NativeCallbackBlocking.callback))
-            completed.countDown()
-          })
-      } finally VirtualThread.setDefaultScheduler(previous)
+    val vt = CustomScheduler.unstarted(scheduler) {
+      assertEquals(1, testlib.exec0(NativeCallbackBlocking.callback))
+      completed.countDown()
+    }
 
     vt.start()
     if (mode != Mode.TimedPark) {

@@ -1,22 +1,15 @@
 <#include "VarHandleCommon.ftl">
 <#list types as T>
-<#assign default = (T == "AnyRef")?then("null", literal(T, 0, false))>
-<#assign classToken = (T == "AnyRef")?then("classOf[AnyRef]", "java.lang." + wrappers[T] + ".TYPE")>
-<#if isStatic>
-class ${fixture(T)}
-object ${fixture(T)} {
-  @static var value: ${T} = ${default}
-<#else>
-class ${fixture(T)} {
-  var value: ${T} = ${default}
-</#if>
-  val handle: VarHandle = MethodHandles.lookup()
-    .${isStatic?then("findStaticVarHandle", "findVarHandle")}(classOf[${fixture(T)}], "value", ${classToken})
-}
-
+<@defineFixture T />
 class VarHandle${label(T)}${shape}MatrixTest {
   protected def invocationHandle(handle: VarHandle): VarHandle = handle
 
+<#if isStatic>
+  // The subclass testing exact invocations uses the same static field
+  @Before def lockFixture(): Unit = ${fixture(T)}.lock.lock()
+  @After def unlockFixture(): Unit = ${fixture(T)}.lock.unlock()
+
+</#if>
   private def assertValue(expected: ${T}, actual: ${T}): Unit = {
 <@assertValue T "expected" "actual" />
   }

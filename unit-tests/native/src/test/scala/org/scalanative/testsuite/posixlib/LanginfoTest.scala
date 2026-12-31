@@ -21,6 +21,7 @@ object LanginfoTest {
   @BeforeClass
   def beforeClass(): Unit = {
     if (!isWindows) {
+      ProcessLocale.acquire()
       val entryLocale = setlocale(LC_ALL, null)
       assertNotNull(
         "setlocale() could not determine locale at start of test.",
@@ -43,7 +44,7 @@ object LanginfoTest {
 
   @AfterClass
   def afterClass(): Unit = {
-    if (!isWindows) {
+    if (!isWindows) try {
       savedLocale.map { sl =>
         // Restore Locale as recorded on entry.
         val restoredLocale = setlocale(LC_ALL, sl)
@@ -53,7 +54,7 @@ object LanginfoTest {
         if (restoredLocale == null)
           fail("setlocale() was unable to restore the locale.")
       }
-    }
+    } finally ProcessLocale.release()
   }
 }
 

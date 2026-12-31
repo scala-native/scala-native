@@ -33,7 +33,9 @@
 <#assign methods = reads + writes + cas + rmw>
 
 <#function label T><#return (T == "AnyRef")?then("Reference", T)></#function>
-<#function fixture T><#return "VarHandle" + label(T) + shape + "Fixture"></#function>
+<#-- Each test class has its own fixture, named after `matrix`: classes sharing a static field could not run in parallel. -->
+<#assign matrix = "">
+<#function fixture T><#return "VarHandle" + label(T) + shape + matrix + "Fixture"></#function>
 <#function owner T><#return isStatic?then(fixture(T), "box")></#function>
 <#function field T><#return owner(T) + ".value"></#function>
 <#function literal T value booleanValue=true>
@@ -74,6 +76,23 @@
     assertEquals(${expected}, ${actual})
 </#if>
 </#macro>
+<#macro defineFixture T>
+<#local default = (T == "AnyRef")?then("null", literal(T, 0, false))>
+<#local classToken = (T == "AnyRef")?then("classOf[AnyRef]", "java.lang." + wrappers[T] + ".TYPE")>
+<#if isStatic>
+class ${fixture(T)}
+object ${fixture(T)} {
+  @static var value: ${T} = ${default}
+  val lock = new java.util.concurrent.locks.ReentrantLock()
+<#else>
+class ${fixture(T)} {
+  var value: ${T} = ${default}
+</#if>
+  val handle: VarHandle = MethodHandles.lookup()
+    .${isStatic?then("findStaticVarHandle", "findVarHandle")}(classOf[${fixture(T)}], "value", ${classToken})
+}
+
+</#macro>
 <#macro setup T initial desired useInvocationHandle=false>
 <#if !isStatic>
     val box = new ${fixture(T)}
@@ -92,7 +111,7 @@ package org.scalanative.testsuite.javalib.invoke
 // format: off
 import java.lang.invoke.{MethodHandles, VarHandle, WrongMethodTypeException}
 import org.junit.Assert._
-import org.junit.Test
+import org.junit.{After, Before, Test}
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 <#if isStatic>
 import scala.annotation.static

@@ -4,6 +4,8 @@
 <#list primitives as input>
 <#if input == T || (widening[input]![])?seq_contains(T)>
 <#-- Bound JUnit dispatcher depth by separating the input-type dimensions. -->
+<#assign matrix = input + "Operand">
+<@defineFixture T />
 class VarHandle${T}${shape}${input}OperandMatrixTest {
 <#assign flavors = ["Primitive", "Boxed", "Erased"] + (input == T)?then(["MixedExpected", "MixedDesired"], [])>
 <#list flavors as flavor>
@@ -59,6 +61,8 @@ class VarHandle${T}${shape}${input}OperandMatrixTest {
 
 </#if>
 </#list>
+<#assign matrix = "Operand">
+<@defineFixture T />
 class VarHandle${T}${shape}OperandMatrixTest {
 <#list operandMethods as method>
 <#if compare(method)>

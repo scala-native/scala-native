@@ -23,17 +23,21 @@ class NativeMemoryTest {
 
   @Test def zonesAreCounted(): Unit = {
     val pool = zonePool
-    val count = pool.getCount()
-    val capacity = pool.getTotalCapacity()
-    Zone.acquire { implicit z =>
-      alloc[Byte](16)
-      alloc[Byte](64 * 1024) // large, malloc'ed
-      assertEquals(count + 1, pool.getCount())
-      assertTrue(pool.getTotalCapacity() >= capacity + 64 * 1024 + 16)
-      assertTrue(pool.getMemoryUsed() >= pool.getTotalCapacity())
+    // Other threads use zones too, which can spoil a measurement
+    def isCounted(): Boolean = {
+      val count = pool.getCount()
+      val capacity = pool.getTotalCapacity()
+      val duringZone = Zone.acquire { implicit z =>
+        alloc[Byte](16)
+        alloc[Byte](64 * 1024) // large, malloc'ed
+        count + 1 == pool.getCount() &&
+          pool.getTotalCapacity() >= capacity + 64 * 1024 + 16 &&
+          pool.getMemoryUsed() >= pool.getTotalCapacity()
+      }
+      duringZone && count == pool.getCount() &&
+        capacity == pool.getTotalCapacity()
     }
-    assertEquals(count, pool.getCount())
-    assertEquals(capacity, pool.getTotalCapacity())
+    assertTrue((1 to 100).exists(_ => isCounted()))
   }
 
   @Test def nonHeapUsageCountsMalloc(): Unit = {

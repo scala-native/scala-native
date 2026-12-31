@@ -1,5 +1,7 @@
 <#include "VarHandleCommon.ftl">
+<#assign matrix = "Discarded">
 <#list types as T>
+<@defineFixture T />
 class VarHandle${label(T)}${shape}DiscardedMatrixTest {
 <#list rmw as method>
 <#list [true, false] as statement>

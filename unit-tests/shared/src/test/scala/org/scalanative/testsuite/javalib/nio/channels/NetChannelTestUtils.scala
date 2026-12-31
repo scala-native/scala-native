@@ -3,6 +3,7 @@ package org.scalanative.testsuite.javalib.nio.channels
 import java.net.{InetAddress, InetSocketAddress}
 import java.nio.ByteBuffer
 import java.nio.channels._
+import java.util.concurrent.{CountDownLatch, TimeUnit}
 
 import org.junit.Assert._
 
@@ -156,12 +157,14 @@ object NetChannelTestUtils {
       name: String,
       start: (String, Runnable) => Thread = startDaemon(_, _)
   )(op: => Unit) {
+    private val started = new CountDownLatch(1)
     @volatile var done = false
     @volatile var failure: Throwable = _
     @volatile var interruptedAtEnd = false
     val thread: Thread = start(
       name,
       () => {
+        started.countDown()
         try op
         catch { case e: Throwable => failure = e }
         finally {
@@ -170,6 +173,15 @@ object NetChannelTestUtils {
         }
       }
     )
+
+    /** Gives `op` time to block, once its thread runs. */
+    def settle(millis: Long = SettleMillis): Unit = {
+      assertTrue(
+        s"$name did not start",
+        started.await(Bound, TimeUnit.MILLISECONDS)
+      )
+      Thread.sleep(millis)
+    }
 
     def awaitDone(): Unit = {
       thread.join(Bound)

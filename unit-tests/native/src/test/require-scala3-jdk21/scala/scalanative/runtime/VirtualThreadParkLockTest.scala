@@ -60,24 +60,18 @@ class VirtualThreadParkLockTest {
       }
     }
 
-    val previous = VirtualThread.defaultScheduler
-    val vt = try {
-      VirtualThread.setDefaultScheduler(scheduler)
-      Thread
-        .ofVirtual()
-        .unstarted(() => {
-          val native = NativeThread.currentNativeThread
-          // Drain any startup permit and initialize the timed-park path.
-          native.parkNanos(1L)
-          // There are no blocking calls between arming the hook and native park.
-          // Use the carrier's park directly to avoid VT suspension and stack walks.
-          armed.set(true)
-          if (timed) native.parkNanos(timeoutNanos)
-          else native.park()
-          armed.set(false)
-          completed.countDown()
-        })
-    } finally VirtualThread.setDefaultScheduler(previous)
+    val vt = CustomScheduler.unstarted(scheduler) {
+      val native = NativeThread.currentNativeThread
+      // Drain any startup permit and initialize the timed-park path.
+      native.parkNanos(1L)
+      // There are no blocking calls between arming the hook and native park.
+      // Use the carrier's park directly to avoid VT suspension and stack walks.
+      armed.set(true)
+      if (timed) native.parkNanos(timeoutNanos)
+      else native.park()
+      armed.set(false)
+      completed.countDown()
+    }
 
     vt.start()
     assertTrue(

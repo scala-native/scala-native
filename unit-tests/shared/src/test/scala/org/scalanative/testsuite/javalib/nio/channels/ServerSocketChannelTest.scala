@@ -121,7 +121,7 @@ class ServerSocketChannelTest {
     assumeMultithreadingIsEnabled()
     @volatile var accepted: SocketChannel = null
     val acceptor = new Blocked("acceptor")({ accepted = server.accept() })
-    Thread.sleep(SettleMillis)
+    acceptor.settle()
     assertFalse("accept returned without a client", acceptor.done)
     val client = SocketChannel.open(serverAddress(server))
     try {

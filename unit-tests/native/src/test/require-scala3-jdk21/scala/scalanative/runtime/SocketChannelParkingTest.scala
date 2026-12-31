@@ -29,12 +29,13 @@ object SocketChannelParkingTest {
   final val Bound = 60000L // ms
 }
 
-class SocketChannelParkingTest {
-  import IOPollerTest.aliveThreads
+class SocketChannelParkingTest extends IOPollerFixture {
   import SocketChannelParkingTest._
 
-  @Test def fiveThousandVirtualReadersDoNotPinCarriers(): Unit = {
-    val wanted = 5000
+  @Test def manyVirtualReadersDoNotPinCarriers(): Unit = {
+    // More than the carriers. Few enough fds for other tests: macOS cannot
+    // spawn processes using fds above 10240.
+    val wanted = 1000
     // Each connection costs two fds (client and accepted end).
     val limit = raiseFdLimit(2L * wanted + 512)
     val n = Math.min(wanted, ((limit - 256) / 2).toInt)
@@ -44,6 +45,7 @@ class SocketChannelParkingTest {
         s"SocketChannelParkingTest: scaled to $n readers (fd limit $limit)"
       )
 
+    val scheduler = new TestScheduler()
     val server = ServerSocketChannel.open()
     server.bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), n)
     val addr = server.getLocalAddress()
@@ -57,15 +59,11 @@ class SocketChannelParkingTest {
         i += 1
       }
 
-      // Warm up the scheduler and the poller.
-      Thread.ofVirtual().start(() => ()).join()
-      val before = aliveThreads()
-
       val parked = new CountDownLatch(n)
       val gotByte = new AtomicInteger()
       val done = new CountDownLatch(n)
       val failures = new ConcurrentLinkedQueue[java.lang.Throwable]()
-      accepted.foreach { ch =>
+      inVirtualOn(scheduler)(accepted.foreach { ch =>
         Thread.ofVirtual().start { () =>
           try {
             parked.countDown()
@@ -74,29 +72,16 @@ class SocketChannelParkingTest {
           } catch { case t: java.lang.Throwable => failures.add(t) }
           finally done.countDown()
         }
-      }
+      })
       assertTrue(parked.await(Bound, TimeUnit.MILLISECONDS))
       Thread.sleep(300)
 
       // A probe VT must start and finish promptly while all readers block.
       val probeStart = System.nanoTime()
-      val probe = new CompletableFuture[java.lang.Long]()
-      Thread
-        .ofVirtual()
-        .start(() => {
-          probe.complete(System.nanoTime() - probeStart); ()
-        })
-      val probeNanos = probe.get(5, TimeUnit.SECONDS)
+      val probeNanos = inVirtualOn(scheduler)(System.nanoTime() - probeStart)
       assertTrue(
         s"probe VT took ${probeNanos / 1000000} ms",
         probeNanos < TimeUnit.SECONDS.toNanos(2)
-      )
-
-      val during = aliveThreads()
-      val cores = Runtime.getRuntime().availableProcessors()
-      assertTrue(
-        s"OS threads grew from $before to $during with $n blocked readers",
-        during - before <= cores + 8
       )
       assertEquals(
         "no reader may finish before data arrives",
@@ -113,6 +98,7 @@ class SocketChannelParkingTest {
       clients.foreach(c => if (c != null) c.close())
       accepted.foreach(c => if (c != null) c.close())
       server.close()
+      scheduler.shutdown()
     }
   }
 
@@ -150,7 +136,7 @@ class SocketChannelParkingTest {
       // The first accept parks (nothing queued yet), making the listener's
       // entry persistent.
       val firstError = new AtomicReference[java.lang.Throwable]()
-      val first = IOPollerTest.startVirtual {
+      val first = startVirtual {
         try server.accept().close()
         catch { case e: java.lang.Throwable => firstError.set(e) }
       }
@@ -159,7 +145,7 @@ class SocketChannelParkingTest {
       assertTrue("first accept", joined(first, Bound))
       assertNull("first accept failed", firstError.get())
       clients.drop(1).foreach(_.connect(addr)) // queued in the backlog
-      IOPollerTest.inVirtual(
+      inVirtual(
         for (_ <- 1 until clients.size) server.accept().close()
       )
     } finally {

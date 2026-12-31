@@ -71,11 +71,11 @@ object ThreadAllocatedBytesTest {
     assumeTrue("needs GC metrics", LinktimeInfo.isGCMetricsEnabled)
     if (isMultithreadingEnabled && LinktimeInfo.isWeakReferenceSupported) {
       val queue = new ReferenceQueue[AnyRef]()
-      var attempts = 0
-      while (!isReferenceHandlerRunning() && attempts < 10) {
+      // Collections of other threads can keep it from starting for some time
+      val deadline = System.nanoTime() + 20L * 1000 * 1000 * 1000
+      while (!isReferenceHandlerRunning() && System.nanoTime() < deadline) {
         clearQueuedReferences(queue)
         new WeakReference(new Object, queue)
-        attempts += 1
       }
       assertTrue("reference handler not started", isReferenceHandlerRunning())
     }

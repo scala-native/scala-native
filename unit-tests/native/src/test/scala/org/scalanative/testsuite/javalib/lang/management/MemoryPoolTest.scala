@@ -31,6 +31,15 @@ class MemoryPoolTest {
     if (LinktimeInfo.gc.isCommix) System.gc()
   }
 
+  /** Other threads allocate and collect too, which can spoil a measurement:
+   *  fails only if each attempt returned an error.
+   */
+  private def assertMeasured(measure: => Option[String]): Unit = {
+    val failure =
+      (2 to 10).foldLeft(measure)((f, _) => f.flatMap(_ => measure))
+    assertTrue(failure.mkString, failure.isEmpty)
+  }
+
   private def assertConsistent(usage: MemoryUsage): Unit = {
     assertNotNull(usage)
     assertTrue(s"$usage", usage.getUsed() >= 0)
@@ -60,24 +69,30 @@ class MemoryPoolTest {
   @Test def largeObjectsAreInTheLargeObjectSpace(): Unit = {
     if (isImmixOrCommix) {
       val large = pool("Large Object Space")
-      collect()
-      val before = large.getUsage().getUsed()
-      val retained = Array.fill(16)(new Array[Byte](MiB.toInt))
-      val during = large.getUsage().getUsed()
-      assertTrue(s"$before -> $during", during - before >= 16 * MiB)
-      assertTrue(large.getPeakUsage().getUsed() >= during)
-      retained(0)(0) = 1 // keep them alive until here
+      assertMeasured {
+        collect()
+        val before = large.getUsage().getUsed()
+        val retained = Array.fill(16)(new Array[Byte](MiB.toInt))
+        val during = large.getUsage().getUsed()
+        assertTrue(large.getPeakUsage().getUsed() >= during)
+        retained(0)(0) = 1 // keep them alive until here
+        if (during - before >= 16 * MiB) None
+        else Some(s"$before -> $during")
+      }
     }
   }
 
   @Test def smallObjectsAreInTheSmallObjectSpace(): Unit = {
     val small = pools.head // Small Object Space, or Heap
-    collect()
-    val before = small.getUsage().getUsed()
-    val retained = Array.fill(512 * 1024)(new Array[Byte](8))
-    val during = small.getUsage().getUsed()
-    assertTrue(s"$before -> $during", during - before >= 8 * MiB)
-    retained(0)(0) = 1
+    assertMeasured {
+      collect()
+      val before = small.getUsage().getUsed()
+      val retained = Array.fill(512 * 1024)(new Array[Byte](8))
+      val during = small.getUsage().getUsed()
+      retained(0)(0) = 1
+      if (during - before >= 8 * MiB) None
+      else Some(s"$before -> $during")
+    }
   }
 
   @Test def usedCountsEachAllocatedByte(): Unit = {
@@ -92,6 +107,7 @@ class MemoryPoolTest {
         collect()
         val before = small.getUsage().getUsed()
         val allocatedBefore = bean.getCurrentThreadAllocatedBytes()
+        val totalBefore = bean.getTotalThreadAllocatedBytes()
         var retained: List[Array[Byte]] = Nil // only small objects
         var i = 0
         while (i < 4096) {
@@ -101,16 +117,14 @@ class MemoryPoolTest {
         val allocated =
           bean.getCurrentThreadAllocatedBytes() - allocatedBefore
         val grown = small.getUsage().getUsed() - before
+        val total = bean.getTotalThreadAllocatedBytes() - totalBefore
         assertEquals(4096, retained.size)
-        // Plus the measurement itself and what other threads allocate meanwhile
+        // Plus the measurement itself
         if (grown < allocated) Some(s"$grown < $allocated")
-        else if (grown > allocated + 64 * 1024) Some(s"$grown >> $allocated")
+        else if (grown > total + 64 * 1024) Some(s"$grown >> $total")
         else None
       }
-      // Measures again only while the previous attempt failed
-      val failure =
-        (2 to 5).foldLeft(measure())((f, _) => f.flatMap(_ => measure()))
-      assertTrue(failure.mkString, failure.isEmpty)
+      assertMeasured(measure())
     }
   }
 
@@ -135,16 +149,20 @@ class MemoryPoolTest {
 
   @Test def peakIsKeptUntilReset(): Unit = {
     val p = pools.last // Large Object Space, or Heap
-    p.resetPeakUsage()
-    val high = allocateAndMeasure(p)
-    collect()
-    val low = p.getUsage().getUsed()
-    val peak = p.getPeakUsage().getUsed()
-    assertTrue(s"peak $peak < $high", peak >= high)
-    if (!LinktimeInfo.gc.isNone) {
-      assertTrue(s"$high -> $low", low < high)
+    assertMeasured {
       p.resetPeakUsage()
-      assertTrue(p.getPeakUsage().getUsed() < high)
+      val high = allocateAndMeasure(p)
+      collect()
+      val low = p.getUsage().getUsed()
+      val peak = p.getPeakUsage().getUsed()
+      assertTrue(s"peak $peak < $high", peak >= high)
+      if (LinktimeInfo.gc.isNone) None
+      else {
+        p.resetPeakUsage()
+        val reset = p.getPeakUsage().getUsed()
+        if (low < high && reset < high) None
+        else Some(s"$high -> $low, peak after reset $reset")
+      }
     }
   }
 

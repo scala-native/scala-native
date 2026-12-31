@@ -16,7 +16,7 @@ import scala.scalanative.runtime.io.{EventQueue, QueuePoller}
  *  an edge-triggered mode, an owned fd keeps a persistent registration;
  *  otherwise every park registers it anew.
  */
-abstract class IOPollerOwnedParkSuite {
+abstract class IOPollerOwnedParkSuite extends IOPollerFixture {
   import IOPollerTest._
 
   def backend: Backend

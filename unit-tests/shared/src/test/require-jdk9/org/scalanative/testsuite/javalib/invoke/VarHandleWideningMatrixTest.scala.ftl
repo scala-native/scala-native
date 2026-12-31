@@ -1,5 +1,7 @@
 <#include "VarHandleCommon.ftl">
+<#assign matrix = "Widening">
 <#list primitives as T>
+<@defineFixture T />
 class VarHandle${T}${shape}WideningMatrixTest {
 <#list primitives as target>
 <#if target != T>

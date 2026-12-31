@@ -31,7 +31,7 @@ class SocketChannelAsyncCloseTest {
   @Test def closeWakesBlockedRead(): Unit = withPair { (_, b) =>
     assumeMultithreadingIsEnabled()
     val reader = blockedRead(b)
-    Thread.sleep(SettleMillis)
+    reader.settle()
     assertFalse(reader.done)
     b.close()
     reader.assertFailedWith(classOf[AsynchronousCloseException])
@@ -41,7 +41,7 @@ class SocketChannelAsyncCloseTest {
   @Test def closeWakesBlockedWrite(): Unit = withPair { (a, _) =>
     assumeMultithreadingIsEnabled()
     val writer = blockedWrite(a)
-    Thread.sleep(SettleMillis * 3)
+    writer.settle(SettleMillis * 3)
     assertFalse(writer.done)
     a.close()
     // The JDK may finish the blocked write short and fail the next one.
@@ -51,7 +51,7 @@ class SocketChannelAsyncCloseTest {
   @Test def closeWakesBlockedAccept(): Unit = withServer { server =>
     assumeMultithreadingIsEnabled()
     val acceptor = new Blocked("acceptor")(server.accept())
-    Thread.sleep(SettleMillis)
+    acceptor.settle()
     assertFalse(acceptor.done)
     server.close()
     acceptor.assertFailedWith(classOf[AsynchronousCloseException])
@@ -63,7 +63,7 @@ class SocketChannelAsyncCloseTest {
     val ch = SocketChannel.open()
     val target = new InetSocketAddress("10.255.255.1", 9)
     val connector = new Blocked("connector")(ch.connect(target))
-    Thread.sleep(SettleMillis * 3)
+    connector.settle(SettleMillis * 3)
     if (!connector.done) {
       ch.close()
       connector.assertFailedWith(classOf[AsynchronousCloseException])
@@ -73,7 +73,7 @@ class SocketChannelAsyncCloseTest {
   @Test def closedChannelReleasesItsPort(): Unit = withPair { (a, b) =>
     assumeMultithreadingIsEnabled()
     val reader = blockedRead(b)
-    Thread.sleep(SettleMillis)
+    reader.settle()
     b.close()
     reader.awaitDone()
     // The peer sees EOF once the deferred close has happened.
@@ -84,7 +84,7 @@ class SocketChannelAsyncCloseTest {
   @Test def interruptClosesChannelAndKeepsStatus(): Unit = withPair { (_, b) =>
     assumeMultithreadingIsEnabled()
     val reader = blockedRead(b)
-    Thread.sleep(SettleMillis)
+    reader.settle()
     reader.thread.interrupt()
     reader.assertFailedWith(classOf[ClosedByInterruptException])
     assertTrue("interrupt status must be kept", reader.interruptedAtEnd)
@@ -94,7 +94,7 @@ class SocketChannelAsyncCloseTest {
   @Test def interruptWakesBlockedAccept(): Unit = withServer { server =>
     assumeMultithreadingIsEnabled()
     val acceptor = new Blocked("acceptor")(server.accept())
-    Thread.sleep(SettleMillis)
+    acceptor.settle()
     acceptor.thread.interrupt()
     acceptor.assertFailedWith(classOf[ClosedByInterruptException])
     assertTrue(acceptor.interruptedAtEnd)
@@ -125,7 +125,8 @@ class SocketChannelAsyncCloseTest {
     // closes the channel, so the writer sees AsynchronousCloseException.
     val reader = blockedRead(b)
     val writer = blockedWrite(b)
-    Thread.sleep(SettleMillis * 3)
+    reader.settle()
+    writer.settle(SettleMillis * 3)
     reader.thread.interrupt()
     reader.assertFailedWith(classOf[ClosedByInterruptException])
     // As in closeWakesBlockedWrite, the JDK may fail the next write instead.
@@ -199,7 +200,7 @@ class SocketChannelAsyncCloseTest {
     assumeMultithreadingIsEnabled()
     val reader =
       new Blocked("reader")(assertEquals("ping", string(readFully(b, 4))))
-    Thread.sleep(SettleMillis)
+    reader.settle()
     a.write(bytes("ping"))
     reader.assertSucceeded()
   }

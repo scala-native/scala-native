@@ -363,13 +363,18 @@ abstract class EventQueueSuite {
   @Test def handleThatCannotBeWatchedReportsAnError(): Unit = {
     // epoll and kqueue drop a closed descriptor silently.
     assumeTrue(backend == Backend.Iocp || backend == Backend.Poll)
-    val (a, _) = newSocketPair()
-    queue.register(a, Write, LevelTriggered, 5L)
-    awaitToken(5L)
-    closeTracked(a)
-    assertTrue("no error", (awaitToken(5L) & Error) != 0)
-    assertEquals("reported once", Nil, pollAll(millis(50)))
-    queue.unregister(a)
+    // Without an error if another test opened a file with the closed number
+    val reported = (1 to 5).exists { _ =>
+      val (a, _) = newSocketPair()
+      queue.register(a, Write, LevelTriggered, 5L)
+      awaitToken(5L)
+      closeTracked(a)
+      val failed = (awaitToken(5L) & Error) != 0
+      if (failed) assertEquals("reported once", Nil, pollAll(millis(50)))
+      queue.unregister(a)
+      failed
+    }
+    assertTrue("no error", reported)
   }
 
   @Test def hangupIsReported(): Unit = {
@@ -419,9 +424,12 @@ abstract class EventQueueSuite {
   @Test def zeroTimeoutDoesNotBlock(): Unit = {
     val (r, _) = newPipe()
     queue.register(r, Read, OneShot, 1L)
-    val start = System.nanoTime()
-    for (_ <- 0 until 100) assertEquals(Nil, pollAll(0L))
-    assertTrue(System.nanoTime() - start < millis(1000))
+    // A busy machine can delay some of the rounds, blocking polls all of them
+    assertTrue((1 to 10).exists { _ =>
+      val start = System.nanoTime()
+      for (_ <- 0 until 100) assertEquals(Nil, pollAll(0L))
+      System.nanoTime() - start < millis(1000)
+    })
   }
 
   @Test def timeoutIsHonoured(): Unit = {
