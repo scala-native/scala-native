@@ -19,7 +19,7 @@ private[channels] object DefaultAsynchronousChannelProvider
       this,
       Executors.newFixedThreadPool(nThreads, threadFactory),
       nThreads,
-      ownsExecutor = true
+      isDefault = false
     )
   }
 
@@ -32,7 +32,7 @@ private[channels] object DefaultAsynchronousChannelProvider
       this,
       executor,
       drainersFor(initialSize),
-      ownsExecutor = true
+      isDefault = false
     )
   }
 
@@ -83,7 +83,7 @@ private[channels] object DefaultAsynchronousChannelProvider
       this,
       defaultExecutor,
       drainersFor(initialSize),
-      ownsExecutor = false
+      isDefault = true
     )
   }
 }

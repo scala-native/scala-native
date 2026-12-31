@@ -8,7 +8,6 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 import scala.scalanative.nio.SelectorWait
 import scala.scalanative.nio.net.{Net, NetFd, NetOptions}
-import scala.scalanative.runtime.io.EventQueue
 
 /* An asynchronous TCP listener: accept is an AsyncOp on the listening NetFd.
  * Its handler never runs on the initiating thread (javadoc).

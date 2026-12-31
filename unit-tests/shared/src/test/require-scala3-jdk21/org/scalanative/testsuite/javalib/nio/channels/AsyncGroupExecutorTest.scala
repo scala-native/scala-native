@@ -73,7 +73,11 @@ class AsyncGroupExecutorTest {
             echoed.complete(new String(buf.array()))
           } catch { case t: Throwable => echoed.completeExceptionally(t) }
         }
-        Thread.sleep(100) // the reader parks
+        // Write only once the reader has parked, so the poller must wake it.
+        val parkedBy = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+        while (vt.getState() != Thread.State.WAITING &&
+            System.nanoTime() < parkedBy) Thread.sleep(1)
+        assertEquals(Thread.State.WAITING, vt.getState())
         c.write(ByteBuffer.wrap("pong".getBytes()))
         try assertEquals("pong", echoed.get(10, TimeUnit.SECONDS))
         finally {

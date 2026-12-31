@@ -10,7 +10,6 @@ import java.util.concurrent.{Future, TimeUnit}
 import scala.scalanative.nio.SelectorWait
 import scala.scalanative.nio.net.{Net, NetFd, NetOptions}
 import scala.scalanative.posix.sys.socket.{SHUT_RD, SHUT_WR}
-import scala.scalanative.runtime.io.EventQueue
 
 /* An asynchronous TCP channel over the net core. Operations are AsyncOps:
  * non-blocking attempts on the channel's NetFd, retried on the group's
@@ -25,10 +24,10 @@ private[channels] final class AsynchronousSocketChannelImpl private (
     acceptedFrom: SocketAddress
 ) extends AsynchronousSocketChannel(provider)
     with AsyncNetChannelSupport {
-  import AsynchronousSocketChannelImpl._
+  import SocketChannelImpl.State
 
-  @volatile private var state =
-    if (acceptedFrom != null) Connected else Unconnected
+  @volatile private var state: State =
+    if (acceptedFrom != null) State.Connected else State.Unconnected
   if (acceptedFrom != null) localAddr = Net.localAddress(nfd)
   @volatile private var remoteAddr: SocketAddress = acceptedFrom
 
@@ -38,12 +37,10 @@ private[channels] final class AsynchronousSocketChannelImpl private (
   /* One direction: its pending flag, its shutdown, and the javadoc's error
    * state, set when a cancelled operation may have moved bytes.
    */
-  private final class Direction(
-      what: String,
-      val events: Int,
-      val how: Int, // for shutdown(2)
-      pendingException: () => IllegalStateException
-  ) {
+  private final class Direction(isRead: Boolean) {
+    val events: SelectorWait.Interest =
+      if (isRead) SelectorWait.Interest.Read else SelectorWait.Interest.Write
+    val how: Int = if (isRead) SHUT_RD else SHUT_WR // for shutdown(2)
     private val pending = new AtomicBoolean(false)
     @volatile var broken = false
     @volatile var shut = false
@@ -52,34 +49,27 @@ private[channels] final class AsynchronousSocketChannelImpl private (
       if (isOpen()) ensureConnected()
       if (broken)
         throw new IllegalStateException(
-          s"$what not allowed due to cancellation"
+          (if (isRead) "Reading" else "Writing") +
+            " not allowed due to cancellation"
         )
-      if (!pending.compareAndSet(false, true)) throw pendingException()
+      if (!pending.compareAndSet(false, true))
+        throw (if (isRead) new ReadPendingException()
+               else new WritePendingException())
     }
 
     def release(): Unit = pending.set(false)
   }
-  private val reads = new Direction(
-    "Reading",
-    SelectorWait.Interest.Read,
-    SHUT_RD,
-    () => new ReadPendingException()
-  )
-  private val writes = new Direction(
-    "Writing",
-    SelectorWait.Interest.Write,
-    SHUT_WR,
-    () => new WritePendingException()
-  )
+  private val reads = new Direction(isRead = true)
+  private val writes = new Direction(isRead = false)
 
   // NetworkChannel
 
   def bind(local: SocketAddress): AsynchronousSocketChannel = {
     locked {
       ensureOpen()
-      if (state == Pending) throw new ConnectionPendingException()
+      if (state == State.Pending) throw new ConnectionPendingException()
       if (localAddr != null) throw new AlreadyBoundException()
-      if (state == Connected) throw new AlreadyConnectedException()
+      if (state == State.Connected) throw new AlreadyConnectedException()
       bindLocal(local)
     }
     this
@@ -117,7 +107,7 @@ private[channels] final class AsynchronousSocketChannelImpl private (
   }
 
   private def ensureConnected(): Unit =
-    if (state != Connected) throw new NotYetConnectedException()
+    if (state != State.Connected) throw new NotYetConnectedException()
 
   // Connect
 
@@ -142,16 +132,16 @@ private[channels] final class AsynchronousSocketChannelImpl private (
 
     protected def claim(): Unit = locked {
       if (isOpen()) {
-        if (state == Connected) throw new AlreadyConnectedException()
-        if (state == Pending) throw new ConnectionPendingException()
+        if (state == State.Connected) throw new AlreadyConnectedException()
+        if (state == State.Pending) throw new ConnectionPendingException()
         remoteAddr = target
-        state = Pending
+        state = State.Pending
       }
     }
 
     // A connection that failed, or was cancelled half-way, closes the channel.
     protected def release(): Unit =
-      if (state != Connected)
+      if (state != State.Connected)
         try close()
         catch { case _: IOException => () }
 
@@ -165,7 +155,7 @@ private[channels] final class AsynchronousSocketChannelImpl private (
       else {
         locked {
           localAddr = Net.localAddress(nfd)
-          state = Connected
+          state = State.Connected
         }
         null
       }
@@ -175,12 +165,56 @@ private[channels] final class AsynchronousSocketChannelImpl private (
       if (isOpen()) t else new AsynchronousCloseException()
   }
 
-  /** A read or write: what every one of them does besides its attempt. */
+  /** A read or write; subclasses supply the transfer and its result type. */
   private abstract class TransferOp[V <: AnyRef](dir: Direction)
       extends AsyncOp[V](AsynchronousSocketChannelImpl.this, dir.events) {
     protected def claim(): Unit = dir.claim()
     protected def release(): Unit = dir.release()
     override protected def onLostResult(result: V): Unit = dir.broken = true
+
+    /** False when there are no bytes to move. */
+    protected def prepare(): Boolean
+
+    /** One non-blocking transfer: the count, 0 when it would block. */
+    protected def transfer(): Long
+    protected def advance(n: Long): Unit
+    protected def box(n: Long): V
+
+    protected final def attempt(): AnyRef =
+      if (dir.shut) {
+        if (dir eq reads) box(-1L) else throw new ClosedChannelException()
+      } else if (!prepare()) box(0L)
+      else {
+        val n = transfer()
+        if (n == 0) AsyncOp.WouldBlock
+        else {
+          if (n > 0) advance(n)
+          box(n)
+        }
+      }
+  }
+
+  private abstract class SingleOp(buf: ByteBuffer, dir: Direction)
+      extends TransferOp[Integer](dir) {
+    protected def prepare(): Boolean = buf.hasRemaining()
+    protected def advance(n: Long): Unit =
+      buf.position(buf.position() + n.toInt)
+    protected def box(n: Long): Integer = Integer.valueOf(n.toInt)
+  }
+
+  private abstract class VectorOp(
+      bufs: Array[ByteBuffer],
+      offset: Int,
+      length: Int,
+      dir: Direction
+  ) extends TransferOp[java.lang.Long](dir) {
+    protected var v: BufferVector = null
+    protected def prepare(): Boolean = {
+      v = BufferVector.of(bufs, offset, length)
+      v.count > 0
+    }
+    protected def advance(n: Long): Unit = v.advance(n)
+    protected def box(n: Long): java.lang.Long = java.lang.Long.valueOf(n)
   }
 
   // Reading
@@ -203,23 +237,9 @@ private[channels] final class AsynchronousSocketChannelImpl private (
     new ReadOp(dst)
   }
 
-  private final class ReadOp(dst: ByteBuffer)
-      extends TransferOp[Integer](reads) {
-    protected def attempt(): AnyRef =
-      if (reads.shut) Integer.valueOf(-1)
-      else {
-        val pos = dst.position()
-        val rem = dst.remaining()
-        if (rem == 0) Integer.valueOf(0)
-        else {
-          val n = Net.read(nfd, dst.address + pos, rem, blocking = false)
-          if (n == 0) AsyncOp.WouldBlock
-          else {
-            if (n > 0) dst.position(pos + n)
-            Integer.valueOf(n)
-          }
-        }
-      }
+  private final class ReadOp(dst: ByteBuffer) extends SingleOp(dst, reads) {
+    protected def transfer(): Long =
+      Net.read(nfd, dst.address + dst.position(), dst.remaining(), false)
   }
 
   def read[A](
@@ -240,21 +260,9 @@ private[channels] final class AsynchronousSocketChannelImpl private (
       dsts: Array[ByteBuffer],
       offset: Int,
       length: Int
-  ) extends TransferOp[java.lang.Long](reads) {
-    protected def attempt(): AnyRef =
-      if (reads.shut) java.lang.Long.valueOf(-1L)
-      else {
-        val v = BufferVector.of(dsts, offset, length)
-        if (v.count == 0) java.lang.Long.valueOf(0L)
-        else {
-          val n = Net.readv(nfd, v.addrs, v.lens, v.count, blocking = false)
-          if (n == 0) AsyncOp.WouldBlock
-          else {
-            if (n > 0) v.advance(n)
-            java.lang.Long.valueOf(n)
-          }
-        }
-      }
+  ) extends VectorOp(dsts, offset, length, reads) {
+    protected def transfer(): Long =
+      Net.readv(nfd, v.addrs, v.lens, v.count, blocking = false)
   }
 
   // Writing
@@ -269,23 +277,9 @@ private[channels] final class AsynchronousSocketChannelImpl private (
 
   def write(src: ByteBuffer): Future[Integer] = new WriteOp(src).startFuture()
 
-  private final class WriteOp(src: ByteBuffer)
-      extends TransferOp[Integer](writes) {
-    protected def attempt(): AnyRef =
-      if (writes.shut) throw new ClosedChannelException()
-      else {
-        val pos = src.position()
-        val rem = src.remaining()
-        if (rem == 0) Integer.valueOf(0)
-        else {
-          val n = Net.write(nfd, src.address + pos, rem, blocking = false)
-          if (n == 0) AsyncOp.WouldBlock
-          else {
-            src.position(pos + n)
-            Integer.valueOf(n)
-          }
-        }
-      }
+  private final class WriteOp(src: ByteBuffer) extends SingleOp(src, writes) {
+    protected def transfer(): Long =
+      Net.write(nfd, src.address + src.position(), src.remaining(), false)
   }
 
   def write[A](
@@ -306,21 +300,9 @@ private[channels] final class AsynchronousSocketChannelImpl private (
       srcs: Array[ByteBuffer],
       offset: Int,
       length: Int
-  ) extends TransferOp[java.lang.Long](writes) {
-    protected def attempt(): AnyRef =
-      if (writes.shut) throw new ClosedChannelException()
-      else {
-        val v = BufferVector.of(srcs, offset, length)
-        if (v.count == 0) java.lang.Long.valueOf(0L)
-        else {
-          val n = Net.writev(nfd, v.addrs, v.lens, v.count, blocking = false)
-          if (n == 0) AsyncOp.WouldBlock
-          else {
-            v.advance(n)
-            java.lang.Long.valueOf(n)
-          }
-        }
-      }
+  ) extends VectorOp(srcs, offset, length, writes) {
+    protected def transfer(): Long =
+      Net.writev(nfd, v.addrs, v.lens, v.count, blocking = false)
   }
 
   override def toString(): String = {
@@ -329,12 +311,12 @@ private[channels] final class AsynchronousSocketChannelImpl private (
     if (!isOpen()) sb.append("closed")
     else {
       state match {
-        case Connected =>
+        case State.Connected =>
           sb.append("connected")
           if (reads.shut) sb.append(" ishut")
           if (writes.shut) sb.append(" oshut")
-        case Pending => sb.append("connection-pending")
-        case _       => sb.append("unconnected")
+        case State.Pending => sb.append("connection-pending")
+        case _             => sb.append("unconnected")
       }
       if (localAddr != null) sb.append(" local=").append(localAddr)
       if (remoteAddr != null) sb.append(" remote=").append(remoteAddr)
@@ -344,10 +326,6 @@ private[channels] final class AsynchronousSocketChannelImpl private (
 }
 
 private[channels] object AsynchronousSocketChannelImpl {
-  final val Unconnected = 0
-  final val Pending = 1
-  final val Connected = 2
-
   def open(
       provider: AsynchronousChannelProvider,
       group: AsynchronousChannelGroupImpl

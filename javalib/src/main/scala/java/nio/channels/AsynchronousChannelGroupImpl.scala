@@ -6,29 +6,17 @@ import java.util.concurrent._
 import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger}
 import java.util.concurrent.locks.{LockSupport, ReentrantLock}
 
-/* A group's threads run tasks from one ready queue: retries of operations
- * whose descriptor became ready, and completion handlers. Nothing waits for
- * readiness on them: the builtin IOPoller's thread only enqueues here, so a
- * handler that blocks never delays readiness for other channels.
- *
- * Only the group's own threads call a user's executor: from any other thread
- * (the poller, the timer) a hand-off thread of the group does, so an executor
- * that runs tasks on the caller or blocks holds up only that thread.
- *
- * The queue is drained by at most `maxDrainers` tasks submitted to the
- * executor. A drainer that takes a task while more are queued starts another
- * one first (below the cap), so a handler that blocks holds back only its own
- * thread, and a burst of completions does not turn into a thread per task.
- *
- * A thread running a drainer is one of the group's pooled threads: an
- * operation it starts that completes at once may run its handler on the spot,
- * up to MaxDirectDepth nested handlers deep.
+/* A group's threads drain one ready queue of operation retries and handlers;
+ * the IOPoller thread only enqueues. A user's executor is called only from
+ * group threads, otherwise through the group's hand-off thread. At most
+ * `maxDrainers` drainers run, and a handler that completes at once may run on
+ * the spot, up to MaxDirectDepth deep.
  */
 private[channels] final class AsynchronousChannelGroupImpl(
     provider: AsynchronousChannelProvider,
     executor: ExecutorService,
     maxDrainers: Int,
-    ownsExecutor: Boolean // false for the default group: it never terminates
+    isDefault: Boolean // the default group never terminates and owns its pool
 ) extends AsynchronousChannelGroup(provider) {
   import AsynchronousChannelGroupImpl._
 
@@ -45,14 +33,10 @@ private[channels] final class AsynchronousChannelGroupImpl(
 
   private val drainer: Runnable = () => drain()
 
-  // The default group never terminates: it tracks neither channels nor
-  // operations.
-  private val tracked = ownsExecutor
-
   // Channels
 
   /** Binds a new channel; throws if the group is shut down. */
-  def register(ch: Closeable): Unit = if (tracked) {
+  def register(ch: Closeable): Unit = if (!isDefault) {
     channels.add(ch)
     // After the add, so a concurrent shutdownNow either sees the channel or
     // this sees the flag.
@@ -62,17 +46,17 @@ private[channels] final class AsynchronousChannelGroupImpl(
     }
   }
 
-  def unregister(ch: Closeable): Unit = if (tracked) {
+  def unregister(ch: Closeable): Unit = if (!isDefault) {
     channels.remove(ch)
     tryTerminate()
   }
 
   // Operations
 
-  def opStarted(): Unit = if (tracked) outstanding.incrementAndGet()
+  def opStarted(): Unit = if (!isDefault) outstanding.incrementAndGet()
 
   def opFinished(): Unit =
-    if (tracked && outstanding.decrementAndGet() == 0) tryTerminate()
+    if (!isDefault && outstanding.decrementAndGet() == 0) tryTerminate()
 
   /** For handler forms: they throw once the group has terminated. */
   def checkNotTerminated(): Unit =
@@ -83,7 +67,7 @@ private[channels] final class AsynchronousChannelGroupImpl(
    */
   def execute(task: Runnable): Unit = {
     queue.add(task)
-    if (!ownsExecutor || onGroupThread) signal() // the default pool is ours
+    if (isDefault || onGroupThread) signal()
     else handOff()
   }
 
@@ -185,7 +169,7 @@ private[channels] final class AsynchronousChannelGroupImpl(
   private def isTerminating: Boolean = terminationStarted.getCount() == 0
 
   def isTerminated(): Boolean =
-    isTerminating && (!ownsExecutor || executor.isTerminated())
+    isTerminating && (isDefault || executor.isTerminated())
 
   def shutdown(): Unit = {
     shut = true
@@ -208,7 +192,7 @@ private[channels] final class AsynchronousChannelGroupImpl(
     val deadline = System.nanoTime() + Math.max(0L, unit.toNanos(timeout))
     def remaining = Math.max(0L, deadline - System.nanoTime())
     terminationStarted.await(remaining, TimeUnit.NANOSECONDS) &&
-      (!ownsExecutor || executor.awaitTermination(
+      (isDefault || executor.awaitTermination(
         remaining,
         TimeUnit.NANOSECONDS
       ))
@@ -221,7 +205,7 @@ private[channels] final class AsynchronousChannelGroupImpl(
   private def tryTerminate(): Unit =
     if (shut && channels.isEmpty() && outstanding.get() == 0 &&
         queue.isEmpty() && drainers.get() == 0 && !isTerminating) {
-      if (ownsExecutor) executor.shutdown()
+      if (!isDefault) executor.shutdown()
       terminationStarted.countDown()
       val t = handOffThread
       if (t != null) LockSupport.unpark(t)

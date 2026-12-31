@@ -96,7 +96,9 @@ object AsynchronousSocketChannelTest {
 
 class AsynchronousSocketChannelTest {
   import AsynchronousSocketChannelTest._
-  import NetChannelTestUtils.{Bound, bytes, loopback, string}
+  import NetChannelTestUtils.{
+    Bound, bytes, loopback, string, withRefusedAddress
+  }
 
   @Test def echoWithCompletionHandlerChains(): Unit =
     withGroup(2, "echo-group") { group =>
@@ -397,17 +399,19 @@ class AsynchronousSocketChannelTest {
 
   @Test def connectRefusedClosesChannel(): Unit =
     withGroup(1, "refused") { group =>
-      // A bound but not listening socket refuses connections.
-      val probe = AsynchronousServerSocketChannel.open(group)
-      probe.bind(new InetSocketAddress(loopback, 0))
-      val addr = probe.getLocalAddress()
-      probe.close()
-      val ch = AsynchronousSocketChannel.open(group)
-      val r = new Recorder[Void]
-      ch.connect(addr, null, r)
-      val e = r.awaitFailure()
-      assertTrue(s"got $e", e.isInstanceOf[IOException])
-      assertFalse(ch.isOpen())
+      withRefusedAddress { addr =>
+        val ch = AsynchronousSocketChannel.open(group)
+        val r = new Recorder[Void]
+        ch.connect(addr, null, r)
+        r.await()
+        val e = r.error.get()
+        val refused = e != null
+        if (refused) {
+          assertTrue(s"got $e", e.isInstanceOf[IOException])
+          assertFalse(ch.isOpen())
+        } else ch.close() // another socket took the port
+        refused
+      }
     }
 
   @Test def acceptHandlerRunsOnGroupThread(): Unit =

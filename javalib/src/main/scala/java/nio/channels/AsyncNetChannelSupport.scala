@@ -49,10 +49,7 @@ private[channels] trait AsyncNetChannelSupport extends AsynchronousChannel {
    *  caller's state checks.
    */
   protected final def bindLocal(local: SocketAddress): Unit = {
-    val isa =
-      if (local == null) Net.anyAddress(ipv6, 0)
-      else Net.checkAddress(local, ipv6)
-    Net.bind(nfd, ipv6, isa)
+    Net.bind(nfd, ipv6, Net.bindTarget(local, ipv6))
     localAddr = Net.localAddress(nfd)
   }
 
