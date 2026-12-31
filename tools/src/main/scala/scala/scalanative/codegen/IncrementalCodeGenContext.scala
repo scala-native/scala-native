@@ -44,13 +44,7 @@ private[codegen] class IncrementalCodeGenContext(
   }
 
   def addEntry(packageName: String, defns: Seq[nir.Defn]): Unit = {
-    // Written to methods with features of their own
-    val targetFeatures =
-      if (defns.exists(_.attrs.targetFeatures.nonEmpty))
-        config.defaultTargetFeatures.##
-      else 0
-    val start = seed + targetFeatures + layoutsKey(defns)
-    val hash = defns.foldLeft(start) { (key, defn) =>
+    val hash = defns.foldLeft(seed + layoutsKey(defns)) { (key, defn) =>
       val defnHash = defn.hashCode()
       key + (
         if (generatesDebugMetadata) positionsKey(defn, defnHash) else defnHash

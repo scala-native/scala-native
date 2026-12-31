@@ -31,16 +31,6 @@ class SimdTest extends CodeGenSpec {
         emittedIr(outfiles)
     }
 
-  /** Lines of the definition of the only function with `name` in its symbol. */
-  private def function(ir: String, name: String): Seq[String] = {
-    val lines = ir.linesIterator.toIndexedSeq
-    val defined = lines.indices.filter { idx =>
-      lines(idx).startsWith("define") && lines(idx).contains(name)
-    }
-    assertEquals(s"definitions of $name", 1, defined.size)
-    lines.drop(defined.head).takeWhile(_ != "}")
-  }
-
   private def assertContains(lines: Seq[String], expected: String): Unit =
     assertTrue(
       s"No '$expected' in:\n${lines.mkString("\n")}",
@@ -254,27 +244,41 @@ class SimdTest extends CodeGenSpec {
     llvmIR(RiscV)(code(s"@alwaysinline $twice", "twice"))
   }
 
+  /** A method with features calls `helper`, which makes calls to `twice`. */
+  private def callerOfHelper(
+      twice: String,
+      call: String,
+      annotation: String = "@alwaysinline"
+  ): String =
+    s"""|object Test {
+        |  $twice
+        |  $annotation def helper(ptr: Ptr[Int]): Unit = $call.store(ptr)
+        |  @noinline @targetFeatures(X86.avx, "v")
+        |  def featured(ptr: Ptr[Int]): Unit = helper(ptr)
+        |  def main(args: Array[String]): Unit = featured(stackalloc[Int](4))
+        |}"""
+
   // `featured` would pass vectors to `twice` differently
   @Test def callersOfMethodsWithVectorsAreNotInlined(): Unit = {
-    def code(annotation: String) =
-      s"""|object Test {
-          |  @noinline def twice(v: Int32x4): Int32x4 = v + v
-          |  $annotation def helper(ptr: Ptr[Int]): Unit =
-          |    twice(Int32x4.load(ptr)).store(ptr)
-          |  @noinline @targetFeatures(X86.avx, "v")
-          |  def featured(ptr: Ptr[Int]): Unit = helper(ptr)
-          |  def main(args: Array[String]): Unit = featured(stackalloc[Int](4))
-          |}"""
+    def code(annotation: String) = callerOfHelper(
+      "@noinline def twice(v: Int32x4): Int32x4 = v + v",
+      "twice(Int32x4.load(ptr))",
+      annotation
+    )
+    def helper(ir: String) = function(ir, "5Test$D6helper").head
     def definition(triple: String, mode: Mode, annotation: String = "") =
-      function(
-        llvmIR(triple, mode)(code(annotation)),
-        "5Test$D6helper"
-      ).head
+      helper(llvmIR(triple, mode)(code(annotation)))
     // By LLVM
     val riscv = definition(RiscV, Mode.debug)
     assertTrue(riscv, riscv.contains("noinline"))
     val x86 = definition(X86_64, Mode.debug)
     assertFalse(x86, x86.contains("noinline"))
+    // No method has features
+    val withoutFeatures =
+      helper(
+        llvmIR(RiscV)(code("").replaceFirst("@targetFeatures\\(.*\\)", ""))
+      )
+    assertFalse(withoutFeatures, withoutFeatures.contains("noinline"))
     // By Interflow
     definition(RiscV, Mode.debug, "@alwaysinline")
     definition(RiscV, Mode.releaseFast)
@@ -285,17 +289,13 @@ class SimdTest extends CodeGenSpec {
    *  to be inlined.
    */
   private def assertCallerIsNotInlined(twice: String): Unit = {
-    val ir = llvmIR(RiscV) {
-      s"""|object Test {
-          |  @alwaysinline def twice(v: Int32x4, ptr: Ptr[Int]): Int32x4 =
-          |    $twice
-          |  @alwaysinline def helper(ptr: Ptr[Int]): Unit =
-          |    twice(Int32x4.load(ptr), ptr).store(ptr)
-          |  @noinline @targetFeatures(X86.avx, "v")
-          |  def featured(ptr: Ptr[Int]): Unit = helper(ptr)
-          |  def main(args: Array[String]): Unit = featured(stackalloc[Int](4))
-          |}"""
-    }
+    val signature = "def twice(v: Int32x4, ptr: Ptr[Int]): Int32x4"
+    val ir = llvmIR(RiscV)(
+      callerOfHelper(
+        s"@alwaysinline $signature = $twice",
+        "twice(Int32x4.load(ptr), ptr)"
+      )
+    )
     assertContains(function(ir, "5Test$D8featured"), "D6helper")
   }
 
@@ -307,18 +307,69 @@ class SimdTest extends CodeGenSpec {
   @Test def callersOfRecursiveMethodsWithVectorsAreNotInlined(): Unit =
     assertCallerIsNotInlined("if (ptr == null) v else twice(v, null) + v")
 
+  // `loop` is being inlined when it calls `helper`
+  @Test def callersOfMethodsBeingInlinedAreNotInlined(): Unit = {
+    val ir = llvmIR(RiscV) {
+      """|object Test {
+         |  @alwaysinline
+         |  def loop(v: Int32x4, ptr: Ptr[Int], n: Int): Int32x4 = {
+         |    if (n > 0) helper(ptr, n - 1)
+         |    v
+         |  }
+         |  @alwaysinline def helper(ptr: Ptr[Int], n: Int): Unit =
+         |    loop(Int32x4.load(ptr), ptr, n).store(ptr)
+         |  @noinline @targetFeatures(X86.avx, "v")
+         |  def featured(ptr: Ptr[Int], n: Int): Unit =
+         |    loop(Int32x4.load(ptr), ptr, n).store(ptr)
+         |  def main(args: Array[String]): Unit =
+         |    featured(stackalloc[Int](4), args.length)
+         |}"""
+    }
+    assertContains(function(ir, "5Test$D8featured"), "D6helper")
+  }
+
+  // Not inlining `twice`, which looks recursive, would leave its call
+  @Test def methodsTakingVectorsAreInlined(): Unit = {
+    val ir = llvmIR(RiscV)(
+      callerOfHelper(
+        """|@alwaysinline def twice(v: Int32x4): Int32x4 = add(v, true)
+           |  @alwaysinline def add(v: Int32x4, stop: Boolean): Int32x4 =
+           |    if (stop) v + v else twice(v)""".stripMargin,
+        "twice(Int32x4.load(ptr))"
+      ).replace(
+        "Unit = helper(ptr)",
+        "Unit = twice(Int32x4.load(ptr)).store(ptr)"
+      )
+    )
+    assertContains(function(ir, "5Test$D8featured"), "add <4 x i32>")
+  }
+
+  // Every method is called twice by the previous one
+  @Test def chainsOfCallsWithVectorsAreCheckedOnce(): Unit = {
+    val depth = 40
+    val methods = (0 until depth).map { i =>
+      s"@alwaysinline def f$i(v: Int32x4, stop: Boolean): Int32x4 = " +
+        s"if (stop) v else f${i + 1}(v, true) + f${i + 1}(v, true)"
+    } :+ s"@alwaysinline def f$depth(v: Int32x4, stop: Boolean): Int32x4 = v"
+    val ir = llvmIR(RiscV)(
+      callerOfHelper(
+        methods.mkString("\n  "),
+        "f0(Int32x4.load(ptr), ptr == null)"
+      )
+    )
+    val featured = function(ir, "5Test$D8featured")
+    assertContains(featured, "add <4 x i32>")
+    assertFalse(featured.exists(_.contains("D6helper")))
+  }
+
   @Test def methodsInliningCallsWithVectorsAreInlined(): Unit =
     Seq(Mode.debug, Mode.releaseFast).foreach { mode =>
-      val ir = llvmIR(RiscV, mode) {
-        """|object Test {
-           |  @alwaysinline def twice(v: Int32x4): Int32x4 = v + v
-           |  @alwaysinline def helper(ptr: Ptr[Int]): Unit =
-           |    twice(twice(Int32x4.load(ptr))).store(ptr)
-           |  @noinline @targetFeatures(X86.avx, "v")
-           |  def featured(ptr: Ptr[Int]): Unit = helper(ptr)
-           |  def main(args: Array[String]): Unit = featured(stackalloc[Int](4))
-           |}"""
-      }
+      val ir = llvmIR(RiscV, mode)(
+        callerOfHelper(
+          "@alwaysinline def twice(v: Int32x4): Int32x4 = v + v",
+          "twice(twice(Int32x4.load(ptr)))"
+        )
+      )
       val featured = function(ir, "5Test$D8featured")
       assertContains(featured, "add <4 x i32>")
       assertFalse(mode.toString, featured.exists(_.contains("D6helper")))

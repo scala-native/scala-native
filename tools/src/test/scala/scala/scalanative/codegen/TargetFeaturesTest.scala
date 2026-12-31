@@ -36,14 +36,9 @@ class TargetFeaturesTest extends CodeGenSpec {
 
   private val Features = "\"target-features\"=\"([^\"]*)\"".r
 
-  /** Features in the definitions of methods with `name` in the symbol. */
+  /** Features of the only method with `name` in its symbol. */
   private def featuresOf(ir: String, name: String): Option[String] =
-    ir.linesIterator
-      .filter(line => line.startsWith("define") && line.contains(name))
-      .toList match {
-      case List(line) => Features.findFirstMatchIn(line).map(_.group(1))
-      case lines      => throw new AssertionError(s"$name defined by $lines")
-    }
+    Features.findFirstMatchIn(function(ir, name).head).map(_.group(1))
 
   private def llvmIR(
       triple: String,

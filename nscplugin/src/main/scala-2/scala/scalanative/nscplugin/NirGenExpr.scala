@@ -1821,9 +1821,12 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
         case BOXED_UNIT              => nir.Val.Unit
         case USES_LINKTIME_INTRINSIC => genLinktimeIntrinsicApply(app)
         case CPU_FEATURE_CHECK       =>
-          val True = ValTree(app)(nir.Val.True)
-          val False = ValTree(app)(nir.Val.False)
-          genIf(nir.Type.Bool, app, True, False)(app.pos)
+          genIf(
+            nir.Type.Bool,
+            app,
+            Literal(Constant(true)),
+            Literal(Constant(false))
+          )(app.pos)
         case code =>
           if (isArithmeticOp(code) || isLogicalOp(code) || isComparisonOp(code))
             genSimpleOp(app, receiver :: args, code)

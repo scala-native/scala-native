@@ -1087,7 +1087,9 @@ private[codegen] abstract class AbstractCodeGen(
 
     val isDecl = insts.isEmpty
     val mn = mangled(name)
-    val callPassingVectors = findCallPassingVectors(insts)
+    val callPassingVectors =
+      if (meta.usesTargetFeatures) findCallPassingVectors(insts)
+      else None
     if (attrs.targetFeatures.nonEmpty)
       checkVectorsInSignatures(defn, sig, callPassingVectors)
     val id = globalId(name.asInstanceOf[nir.Global.Member], mn)

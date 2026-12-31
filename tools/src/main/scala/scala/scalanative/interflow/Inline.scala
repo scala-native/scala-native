@@ -1,6 +1,8 @@
 package scala.scalanative
 package interflow
 
+import scala.collection.mutable
+
 import scala.scalanative.codegen.VectorPassing
 import scala.scalanative.linker._
 import scala.scalanative.nir.Defn.Define.DebugInfo
@@ -69,9 +71,11 @@ private[interflow] trait Inline { self: Interflow =>
         // See [[Frame]]
         def stackallocWithHandlers = !mergeProcessor.frame.admits(defn)
         def lacksTargetFeatures = !mergeProcessor.frame.hasFeaturesOf(defn)
-        // The caller would pass vectors differently than the callee
+        // The caller would pass vectors differently than the callee. When the
+        // call itself passes vectors, it can only be inlined
         def changesVectorPassing =
           mergeProcessor.frame.hasMoreFeaturesThan(defn) &&
+            !VectorPassing.dependsOnFeatures(defn.ty) &&
             callsPassingVectors(defn)
         // Throw helpers are cold, inlining them only bloats the caller
         def isCold = defn.ty match {
@@ -84,7 +88,7 @@ private[interflow] trait Inline { self: Interflow =>
         def throwsToHandler = state.inTryRegion && throwsPreallocated(defn)
         val shall = mode match {
           case build.Mode.Debug =>
-            alwaysInline || isCtor
+            shallInlineInDebug(defn)
           case build.Mode.ReleaseFast =>
             alwaysInline || hintInline || isSmall || isCtor ||
               hasVirtualLambdaArgs || throwsToHandler
@@ -146,12 +150,20 @@ private[interflow] trait Inline { self: Interflow =>
       }
   }
 
+  /** Whether debug builds inline a method, unless a limit forbids it. */
+  private def shallInlineInDebug(defn: nir.Defn.Define): Boolean =
+    defn.name.sig.isCtor || defn.name.sig.isTraitInit ||
+      defn.attrs.inlineHint == nir.Attr.AlwaysInline
+
   /** Whether a method, when inlined, leaves calls that pass vectors in a way
    *  that depends on the features of the caller.
    */
   private def callsPassingVectors(defn: nir.Defn.Define)(implicit
       analysis: ReachabilityAnalysis.Result
   ): Boolean = {
+    // Methods found to leave no such calls. A method on a cycle is never one
+    // of them: reaching it again ends the search
+    val inlinable = mutable.Set.empty[nir.Global]
     def hasCalls(defn: nir.Defn.Define, inlined: Set[nir.Global]): Boolean =
       defn.insts.exists {
         case nir.Inst.Let(_, call: nir.Op.Call, _) =>
@@ -167,11 +179,15 @@ private[interflow] trait Inline { self: Interflow =>
         inlined: Set[nir.Global]
     ): Boolean =
       calledMethod(ptr, caller).flatMap(maybeOriginal).forall { callee =>
-        def shallInline = callee.name.sig.isCtor ||
-          callee.attrs.inlineHint == nir.Attr.AlwaysInline
-        def isRecursive = inlined.contains(callee.name)
-        !shallInline || callee.hasUnwind || isRecursive ||
-          hasCalls(callee, inlined)
+        // Assumes that lambdas passed to the callee, not known yet, are the same
+        def isRecursive = inlined.contains(callee.name) ||
+          inliningBacktrace.contains(callee.name)
+        def stays =
+          !shallInlineInDebug(callee) || callee.hasUnwind || isRecursive ||
+            hasCalls(callee, inlined)
+        val leavesCalls = !inlinable.contains(callee.name) && stays
+        if (!leavesCalls) inlinable += callee.name
+        leavesCalls
       }
     hasCalls(defn, Set.empty)
   }

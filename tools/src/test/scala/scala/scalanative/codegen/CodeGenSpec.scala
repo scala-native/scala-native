@@ -93,4 +93,13 @@ abstract class CodeGenSpec extends OptimizerSpec {
       .map(p => new String(Files.readAllBytes(p)))
       .mkString("\n")
 
+  /** Lines of the definition of the only function with `name` in its symbol. */
+  protected def function(ir: String, name: String): Seq[String] = {
+    val lines = ir.linesIterator.toIndexedSeq
+    val defined = lines.indices.filter { idx =>
+      lines(idx).startsWith("define") && lines(idx).contains(name)
+    }
+    assertEquals(s"definitions of $name", 1, defined.size)
+    lines.drop(defined.head).takeWhile(_ != "}")
+  }
 }

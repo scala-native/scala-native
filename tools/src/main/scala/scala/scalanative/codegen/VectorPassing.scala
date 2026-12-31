@@ -30,11 +30,7 @@ private[scalanative] object VectorPassing {
     dependsOnFeatures(call.ty) && !isIntrinsic(call.ptr)
 
   private def isIntrinsic(callee: nir.Val): Boolean = callee match {
-    case nir.Val.Global(nir.Global.Member(_, sig), _) =>
-      sig.unmangled match {
-        case nir.Sig.Extern(id) => id.startsWith("llvm.")
-        case _                  => false
-      }
-    case _ => false
+    case nir.Val.Global(nir.Global.Member(_, sig), _) => sig.isLLVMIntrinsic
+    case _                                            => false
   }
 }

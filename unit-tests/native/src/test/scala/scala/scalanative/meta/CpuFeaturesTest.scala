@@ -1,6 +1,6 @@
 package scala.scalanative.meta
 
-import java.io.{BufferedReader, FileReader, InputStreamReader, Reader}
+import scala.io.Source
 
 import org.junit.Assert._
 import org.junit.Assume._
@@ -175,7 +175,9 @@ class CpuFeaturesTest {
 
   @Test def sameAsInProcCpuinfo(): Unit = if (isLinux) {
     def flags(key: String): Set[String] =
-      lines(new FileReader("/proc/cpuinfo"))
+      Source
+        .fromFile("/proc/cpuinfo")
+        .getLines()
         .find(_.takeWhile(_ != ':').trim == key)
         .toSeq
         .flatMap(_.dropWhile(_ != ':').drop(1).trim.split("\\s+"))
@@ -282,7 +284,9 @@ class CpuFeaturesTest {
       val process = new ProcessBuilder(command: _*)
         .redirectError(ProcessBuilder.Redirect.INHERIT)
         .start()
-      val values = lines(new InputStreamReader(process.getInputStream()))
+      val values = Source
+        .fromInputStream(process.getInputStream())
+        .getLines()
         .map(_.stripPrefix("hw.optional.").split(": "))
         .collect { case Array(key, value) => key -> (value == "1") }
         .toMap
@@ -364,12 +368,6 @@ class CpuFeaturesTest {
 object CpuFeaturesTest {
   private def isX86: Boolean = target.arch == "x86_64" || target.arch == "i386"
   private def isAArch64: Boolean = target.arch == "aarch64"
-
-  private def lines(reader: Reader): List[String] = {
-    val buffered = new BufferedReader(reader)
-    try Iterator.continually(buffered.readLine()).takeWhile(_ != null).toList
-    finally buffered.close()
-  }
 
   @extern private object Intrinsics {
     @name("llvm.aarch64.crc32cw")

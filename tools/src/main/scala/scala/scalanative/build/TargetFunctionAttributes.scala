@@ -33,7 +33,7 @@ private[scalanative] object TargetFunctionAttributes {
 
   /** Compiles a C function with the options of runtime sources under LTO, or
    *  with the ones of generated code. Use `config.targetFunctionAttributes`,
-   *  which runs it once.
+   *  which keeps the result.
    */
   private[build] def probe(implicit config: Config): Seq[(String, String)] = {
     val flags =
