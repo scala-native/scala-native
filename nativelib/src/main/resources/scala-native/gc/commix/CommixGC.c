@@ -26,26 +26,26 @@
 #include "stackOverflowGuards.h"
 #include <stdatomic.h>
 
-void scalanative_afterexit() {
 #ifdef ENABLE_GC_STATS
-    int gcThreadCount = heap.gcThreads.count;
+static void forEachStats(void (*action)(Stats *)) {
+    action(heap.stats);
     GCThread *gcThreads = (GCThread *)heap.gcThreads.all;
-    // All before waiting for the first, it can use up the time of the others
-    Stats_RequestWrite(heap.stats);
-    for (int i = 0; i < gcThreadCount; i++) {
-        Stats_RequestWrite(gcThreads[i].stats);
+    for (int i = 0; i < heap.gcThreads.count; i++) {
+        action(gcThreads[i].stats);
     }
-    long long deadline_ms = Time_current_millis() + STATS_FILE_EXIT_TIMEOUT_MS;
-    Stats_AwaitWritten(heap.stats, deadline_ms);
-    for (int i = 0; i < gcThreadCount; i++) {
-        Stats_AwaitWritten(gcThreads[i].stats, deadline_ms);
-    }
-#endif
 }
 
-#if defined(ENABLE_GC_STATS) && !defined(_WIN32)
-// The files belong to the parent, and the threads writing them do not exist in
-// the child: its exit would wait for them in vain.
+// The events recorded since the last collection. The files are not closed,
+// other threads can still record.
+static void writeStatsAtExit(void) { forEachStats(Stats_WriteToFile); }
+
+#ifndef _WIN32
+// No write is in progress during a fork, the exit of the child would repeat it
+static void lockStatsBeforeFork(void) { forEachStats(Stats_Lock); }
+
+static void unlockStatsAfterFork(void) { forEachStats(Stats_Unlock); }
+
+// The files belong to the parent
 static void disableStatsAfterFork(void) {
     heap.stats = NULL;
     GCThread *gcThreads = (GCThread *)heap.gcThreads.all;
@@ -53,6 +53,7 @@ static void disableStatsAfterFork(void) {
         gcThreads[i].stats = NULL;
     }
 }
+#endif
 #endif
 
 NOINLINE void scalanative_GC_init() {
@@ -73,9 +74,10 @@ NOINLINE void scalanative_GC_init() {
     if (customRoots == NULL)
         abort();
 #ifdef ENABLE_GC_STATS
-    atexit(scalanative_afterexit);
+    atexit(writeStatsAtExit);
 #ifndef _WIN32
-    if (pthread_atfork(NULL, NULL, disableStatsAfterFork) != 0)
+    if (pthread_atfork(lockStatsBeforeFork, unlockStatsAfterFork,
+                       disableStatsAfterFork) != 0)
         abort();
 #endif
 #endif

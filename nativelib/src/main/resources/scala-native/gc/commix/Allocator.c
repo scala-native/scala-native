@@ -448,8 +448,6 @@ word_t *Allocator_lazySweep(Allocator *allocator, Heap *heap, uint32_t size) {
         object = Allocator_tryAlloc(allocator, size);
     Stats_RecordTime(stats, end_ns);
     Stats_RecordEvent(stats, event_sweep, start_ns, end_ns);
-    // The GC threads may have requested theirs before this row
-    Stats_RequestWrite(Stats_OrNull(heap->stats));
     return object;
 }
 

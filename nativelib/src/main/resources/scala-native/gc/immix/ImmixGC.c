@@ -23,11 +23,8 @@
 #include "nativeThreadTLS.h"
 #include <assert.h>
 
-void scalanative_afterexit() { Stats_OnExit(heap.stats); }
-
 #ifndef _WIN32
-// The file belongs to the parent, and the thread writing it does not exist in
-// the child: its exit would wait for that thread in vain.
+// The file belongs to the parent
 static void disableStatsAfterFork(void) { heap.stats = NULL; }
 #endif
 
@@ -50,7 +47,6 @@ NOINLINE void scalanative_GC_init() {
     customRoots = GC_Roots_Init();
     if (customRoots == NULL)
         abort();
-    atexit(scalanative_afterexit);
 #ifndef _WIN32
     if (heap.stats != NULL &&
         pthread_atfork(NULL, NULL, disableStatsAfterFork) != 0)

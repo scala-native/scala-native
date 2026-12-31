@@ -2,13 +2,13 @@
 #define IMMIX_STATS_H
 
 #include "Constants.h"
-#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <time.h>
 #include "shared/Time.h"
 #include "shared/GCConfig.h"
-#include "immix_commix/StatsFile.h"
+#include "shared/ThreadUtil.h"
 
 #define MUTATOR_THREAD_ID -1
 
@@ -49,9 +49,10 @@ typedef enum {
 } eventType;
 
 typedef struct {
-    StatsFile file;
+    FILE *outFile;
     // Mutators sweeping lazily record events of the same stats
-    atomic_flag recording;
+    mutex_t lock;
+    uint64_t events;
     int8_t gc_thread;
     uint8_t event_types[STATS_MEASUREMENTS];
     uint64_t start_ns[STATS_MEASUREMENTS];
@@ -66,9 +67,10 @@ typedef struct {
 bool Stats_Init(Stats *stats, const char *statsFile, int8_t gc_thread);
 void Stats_RecordEvent(Stats *stats, eventType eType, uint64_t start_ns,
                        uint64_t end_ns);
-// Does not wait for the write
-void Stats_RequestWrite(Stats *stats);
-void Stats_AwaitWritten(Stats *stats, long long deadline_ms);
+void Stats_WriteToFile(Stats *stats);
+// Recursive
+void Stats_Lock(Stats *stats);
+void Stats_Unlock(Stats *stats);
 
 void Stats_CollectionStarted(Stats *stats);
 
@@ -85,7 +87,7 @@ typedef void *eventType;
 // it is always NULL no need to read the expression
 #define Stats_OrNull(S) NULL
 #define Stats_DefineOrNothing(D, S)
-static inline void Stats_RequestWrite(Stats *stats) {}
+static inline void Stats_WriteToFile(Stats *stats) {}
 static inline void Stats_CollectionStarted(Stats *stats) {}
 
 #endif // ENABLE_GC_STATS

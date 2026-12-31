@@ -1,10 +1,15 @@
 #if defined(SCALANATIVE_GC_COMMIX)
 
+#ifdef _WIN32
+// fopen is deprecated in WinCRT, disable warnings
+#define _CRT_SECURE_NO_WARNINGS
+#endif
+
 #include "Stats.h"
+#include "shared/Log.h"
 #include "shared/GCTypes.h"
 #include <stdio.h>
 #include <inttypes.h>
-#include "shared/ThreadUtil.h"
 #include "shared/Time.h"
 
 #ifdef ENABLE_GC_STATS
@@ -14,21 +19,30 @@ const char *const Stats_eventNames[] = {
     "sweep_batch", "coalesce_batch", "mark_waiting", "nullify_waiting",
     "sync",        "stop_mutators",  "wait_sweep"};
 
-static int Stats_formatRow(const void *rows, uint64_t index, char *buffer,
-                           size_t size) {
-    const Stats *stats = (const Stats *)rows;
-    return snprintf(buffer, size, "%s,%" PRId8 ",%" PRIu64 ",%" PRIu64 "\n",
-                    Stats_eventNames[stats->event_types[index]],
-                    stats->gc_thread, stats->start_ns[index],
-                    stats->time_ns[index]);
+bool Stats_Init(Stats *stats, const char *statsFile, int8_t gc_thread) {
+    stats->outFile = fopen(statsFile, "w");
+    if (stats->outFile == NULL) {
+        GC_LOG_WARN("Failed to open GC stats file: %s", statsFile);
+        return false;
+    }
+    fprintf(stats->outFile, "event_type,gc_thread,start_ns,time_ns\n");
+    fflush(stats->outFile);
+    mutex_init(&stats->lock);
+    stats->gc_thread = gc_thread;
+    stats->events = 0;
+    return true;
 }
 
-bool Stats_Init(Stats *stats, const char *statsFile, int8_t gc_thread) {
-    atomic_flag_clear(&stats->recording);
-    stats->gc_thread = gc_thread;
-    return StatsFile_open(&stats->file, statsFile,
-                          "event_type,gc_thread,start_ns,time_ns\n", stats,
-                          STATS_MEASUREMENTS, Stats_formatRow);
+void Stats_Lock(Stats *stats) {
+    if (stats != NULL) {
+        mutex_lock(&stats->lock);
+    }
+}
+
+void Stats_Unlock(Stats *stats) {
+    if (stats != NULL) {
+        mutex_unlock(&stats->lock);
+    }
 }
 
 void Stats_CollectionStarted(Stats *stats) {
@@ -41,29 +55,35 @@ INLINE
 void Stats_RecordEvent(Stats *stats, eventType eType, uint64_t start_ns,
                        uint64_t end_ns) {
     if (stats != NULL && start_ns != 0) {
-        uint64_t index;
-        while (atomic_flag_test_and_set_explicit(&stats->recording,
-                                                 memory_order_acquire))
-            thread_yield();
-        if (StatsFile_nextRow(&stats->file, &index)) {
-            stats->start_ns[index] = start_ns;
-            stats->time_ns[index] = end_ns - start_ns;
-            stats->event_types[index] = eType;
-            StatsFile_recorded(&stats->file);
+        mutex_lock(&stats->lock);
+        uint64_t index = stats->events;
+        stats->start_ns[index] = start_ns;
+        stats->time_ns[index] = end_ns - start_ns;
+        stats->event_types[index] = eType;
+        stats->events += 1;
+        if (stats->events == STATS_MEASUREMENTS) {
+            Stats_WriteToFile(stats);
         }
-        atomic_flag_clear_explicit(&stats->recording, memory_order_release);
+        mutex_unlock(&stats->lock);
     }
 }
 
 INLINE
-void Stats_RequestWrite(Stats *stats) {
-    if (stats != NULL)
-        StatsFile_requestWrite(&stats->file);
-}
-
-void Stats_AwaitWritten(Stats *stats, long long deadline_ms) {
-    if (stats != NULL)
-        StatsFile_awaitWritten(&stats->file, deadline_ms);
+void Stats_WriteToFile(Stats *stats) {
+    if (stats != NULL) {
+        // Recursive, held already if the events are full
+        mutex_lock(&stats->lock);
+        uint64_t events = stats->events;
+        FILE *outFile = stats->outFile;
+        for (uint64_t i = 0; i < events; i++) {
+            fprintf(outFile, "%s,%" PRId8 ",%" PRIu64 ",%" PRIu64 "\n",
+                    Stats_eventNames[stats->event_types[i]], stats->gc_thread,
+                    stats->start_ns[i], stats->time_ns[i]);
+        }
+        fflush(outFile);
+        stats->events = 0;
+        mutex_unlock(&stats->lock);
+    }
 }
 #endif // ENABLE_GC_STATS
 
