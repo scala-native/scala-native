@@ -22,16 +22,15 @@ package java.security
 import java.nio.ByteBuffer
 import java.util.Objects
 
-abstract class MessageDigest protected (algorithm: String)
+abstract class MessageDigest protected (private var algorithm: String)
     extends MessageDigestSpi {
 
-  private[security] var mdAlgorithm: String = algorithm
   private[security] var mdProvider: Provider = null
 
   /** The provider of the digest, null for a built-in one. */
   final def getProvider(): Provider = mdProvider
 
-  final def getAlgorithm(): String = mdAlgorithm
+  final def getAlgorithm(): String = algorithm
 
   def update(input: Byte): Unit = engineUpdate(input)
 
@@ -74,8 +73,8 @@ abstract class MessageDigest protected (algorithm: String)
   def reset(): Unit = engineReset()
 
   override def toString(): String =
-    if (mdProvider == null) mdAlgorithm + " Message Digest"
-    else mdAlgorithm + " Message Digest from " + mdProvider.getName()
+    if (mdProvider == null) algorithm + " Message Digest"
+    else algorithm + " Message Digest from " + mdProvider.getName()
 
   /** The digest length, or 0 if the digest neither knows it nor can be cloned.
    */
@@ -105,7 +104,7 @@ object MessageDigest {
     if (builtin == null)
       Security.fromProviders("MessageDigest", algorithm)(create(_, algorithm))
     else {
-      builtin.mdAlgorithm = algorithm
+      builtin.algorithm = algorithm
       builtin
     }
   }

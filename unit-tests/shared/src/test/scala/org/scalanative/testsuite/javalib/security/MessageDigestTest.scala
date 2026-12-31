@@ -14,7 +14,8 @@ import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 class MessageDigestTest {
   import MessageDigestTest._
 
-  @Test def examplesOfSpecifications(): Unit =
+  @Test def examplesOfSpecifications(): Unit = {
+    val millionA = "a" * 1000000
     algorithms.foreach { alg =>
       def digest(s: String) =
         hex(MessageDigest.getInstance(alg).digest(s.getBytes("US-ASCII")))
@@ -26,8 +27,9 @@ class MessageDigestTest {
       )
       assertEquals(alg, ofBits448(alg), digest(bits448))
       assertEquals(alg, ofBits896(alg), digest(bits896))
-      assertEquals(alg, millionOfA(alg), digest("a" * 1000000))
+      assertEquals(alg, millionOfA(alg), digest(millionA))
     }
+  }
 
   /** Every way of padding, from unaligned arrays and in two parts. */
   @Test def everyLength(): Unit =
@@ -236,8 +238,6 @@ class MessageDigestTest {
     var fails = true
     val sink = new OutputStream {
       override def write(b: Int): Unit = if (fails) throw new IOException()
-      override def write(b: Array[Byte], off: Int, len: Int): Unit =
-        if (fails) throw new IOException()
     }
     val input = msg(100)
     val out = new DigestOutputStream(sink, MessageDigest.getInstance("SHA-256"))
@@ -268,14 +268,7 @@ object MessageDigestTest {
   /** A message whose bytes are `i * 7 + 3`. */
   def msg(n: Int): Array[Byte] = Array.tabulate(n)(i => (i * 7 + 3).toByte)
 
-  def hex(bytes: Array[Byte]): String = {
-    val sb = new StringBuilder
-    bytes.foreach { b =>
-      sb.append(Character.forDigit((b >> 4) & 0xf, 16))
-      sb.append(Character.forDigit(b & 0xf, 16))
-    }
-    sb.toString
-  }
+  def hex(bytes: Array[Byte]): String = bytes.map("%02x".format(_)).mkString
 
   private val bits448 =
     "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"

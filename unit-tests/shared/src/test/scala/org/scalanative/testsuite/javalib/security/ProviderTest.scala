@@ -111,9 +111,13 @@ class ProviderTest {
     assertEquals("Software", s.getAttribute("implementedin"))
     assertTrue(p.getServices().contains(s))
     assertNotEquals(p, new TestProvider("SN-Services2"))
-    assertThrows(
+    val withParameter = assertThrows(
+      classOf[NoSuchAlgorithmException],
+      p.getService("MessageDigest", "SN-MISSING").newInstance("parameter")
+    )
+    assertEquals(
       classOf[InvalidParameterException],
-      s.newInstance("parameter")
+      withParameter.getCause().getClass()
     )
     // The class name of this one cannot be instantiated
     assertThrows(
@@ -276,11 +280,8 @@ object ProviderTest {
       ju.Arrays.asList("XOR"),
       ju.Collections.singletonMap("ImplementedIn", "Software")
     ) {
-      override def newInstance(constructorParameter: Object): Object = {
-        if (constructorParameter != null)
-          throw new InvalidParameterException("no parameter")
+      override def newInstance(constructorParameter: Object): Object =
         new XorSpi()
-      }
     }
     putService(xor)
     putService(

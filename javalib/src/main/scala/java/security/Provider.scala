@@ -94,7 +94,8 @@ abstract class Provider private (
       throw new IllegalArgumentException("service of another provider")
     val k = key(s.getType(), s.getAlgorithm())
     services.synchronized {
-      removeService(services.get(k))
+      val replaced = services.get(k)
+      if (replaced != null) removeService(replaced)
       services.put(k, s)
       s.aliases.forEach(alias => aliased.put(key(s.getType(), alias), s))
     }
@@ -165,25 +166,24 @@ object Provider {
       attributeMap.get(ju.Objects.requireNonNull(name))
 
     @throws[NoSuchAlgorithmException]
-    def newInstance(constructorParameter: Object): Object = {
-      if (constructorParameter != null)
-        throw new InvalidParameterException(
-          `type` + " takes no constructor parameter"
-        )
-      try
+    def newInstance(constructorParameter: Object): Object =
+      try {
+        if (constructorParameter != null)
+          throw new InvalidParameterException(
+            `type` + " takes no constructor parameter"
+          )
         Reflect
           .lookupInstantiatableClass(className)
           .getOrElse(throw new ClassNotFoundException(className))
           .newInstance()
           .asInstanceOf[Object]
-      catch {
+      } catch {
         case e: Exception =>
           throw new NoSuchAlgorithmException(
             "Cannot create " + className + " for " + toString(),
             e
           )
       }
-    }
 
     override def toString(): String =
       provider.getName() + ": " + `type` + "." + algorithm + " -> " + className
