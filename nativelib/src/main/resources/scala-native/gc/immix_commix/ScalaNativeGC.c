@@ -193,6 +193,7 @@ typedef void *RoutineArgs;
 typedef struct {
     ThreadStartRoutine fn;
     RoutineArgs args;
+    signal_mask_t signalMask; // of the creator
 } WrappedFunctionCallArgs;
 
 extern void scalanative_StackOverflowGuards_close(void);
@@ -254,10 +255,12 @@ static ThreadRoutineReturnType ProxyThreadStartRoutine(void *args) {
     WrappedFunctionCallArgs *wrapped = (WrappedFunctionCallArgs *)args;
     ThreadStartRoutine originalFn = wrapped->fn;
     RoutineArgs originalArgs = wrapped->args;
+    signal_mask_t signalMask = wrapped->signalMask;
 
     free(args);
     if (!MutatorThread_init(stackBottom))
         abort();
+    scalanative_inheritSignals(&signalMask, originalFn);
 #ifdef _WIN32
     if (!InitOnceExecuteOnce(&proxyThreadKeyOnce, ProxyThreadKey_init, NULL,
                              NULL) ||
@@ -306,9 +309,14 @@ int scalanative_GC_pthread_create(pthread_t *thread, pthread_attr_t *attr,
         (WrappedFunctionCallArgs *)malloc(sizeof(WrappedFunctionCallArgs));
     proxyArgs->fn = routine;
     proxyArgs->args = args;
-    return pthread_create(thread, attr,
-                          (ThreadStartRoutine)&ProxyThreadStartRoutine,
-                          (RoutineArgs)proxyArgs);
+    signal_mask_t signalMask;
+    scalanative_blockSignals(&signalMask);
+    proxyArgs->signalMask = signalMask;
+    int status = pthread_create(thread, attr,
+                                (ThreadStartRoutine)&ProxyThreadStartRoutine,
+                                (RoutineArgs)proxyArgs);
+    scalanative_restoreSignals(&signalMask);
+    return status;
 }
 #endif
 

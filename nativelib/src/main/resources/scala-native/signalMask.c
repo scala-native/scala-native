@@ -1,5 +1,6 @@
 #ifndef _WIN32
 #include "signalMask.h"
+#include "gc/shared/ThreadUtil.h"
 #include <pthread.h>
 #include <stddef.h>
 
@@ -34,5 +35,25 @@ void scalanative_blockSignals(signal_mask_t *previous) {
 
 void scalanative_restoreSignals(const signal_mask_t *previous) {
     pthread_sigmask(SIG_SETMASK, previous, NULL);
+}
+
+#ifdef SCALANATIVE_MULTITHREADING_ENABLED
+extern void *scalanative_NativeThread_start(void *);
+static SN_ThreadLocal signal_mask_t creatorSignalMask;
+
+void scalanative_NativeThread_restoreSignals(void) {
+    scalanative_restoreSignals(&creatorSignalMask);
+}
+#endif
+
+void scalanative_inheritSignals(const signal_mask_t *creator,
+                                ThreadStartRoutine routine) {
+#ifdef SCALANATIVE_MULTITHREADING_ENABLED
+    if (routine == scalanative_NativeThread_start) {
+        creatorSignalMask = *creator;
+        return;
+    }
+#endif
+    scalanative_restoreSignals(creator);
 }
 #endif

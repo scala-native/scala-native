@@ -1,11 +1,5 @@
 #ifdef SCALANATIVE_MULTITHREADING_ENABLED
 
-#include "gc/shared/ScalaNativeGC.h"
-#include "gc/shared/ThreadUtil.h"
-#include "signalMask.h"
-#include <errno.h>
-#include <stdlib.h>
-
 typedef void *(*scalanative_thread_start_t)(void *);
 
 extern void *scalanative_NativeThread_start(void *);
@@ -18,48 +12,5 @@ Basically &scalanative_NativeThread_start
 scalanative_thread_start_t scalanative_NativeThread_start_fn(void) {
     return scalanative_NativeThread_start;
 }
-
-#ifndef _WIN32
-typedef struct {
-    void *nativeThread;
-    signal_mask_t signalMask;
-} NativeThreadStart;
-
-// Mask of the creator. NULL if started with scalanative_NativeThread_start_fn
-static SN_ThreadLocal const signal_mask_t *inheritedSignalMask = NULL;
-
-static void *startNativeThread(void *arg) {
-    NativeThreadStart start = *(NativeThreadStart *)arg;
-    free(arg);
-    inheritedSignalMask = &start.signalMask;
-    void *result = scalanative_NativeThread_start(start.nativeThread);
-    // The GC forgets this thread next
-    scalanative_blockSignals(NULL);
-    return result;
-}
-
-/* Signals stay blocked in the new thread until it is known to the runtime and
- * calls scalanative_NativeThread_restoreSignals. */
-int scalanative_NativeThread_create(pthread_t *thread, pthread_attr_t *attr,
-                                    void *nativeThread) {
-    NativeThreadStart *start = malloc(sizeof(NativeThreadStart));
-    if (start == NULL)
-        return EAGAIN;
-    start->nativeThread = nativeThread;
-    signal_mask_t signalMask;
-    scalanative_blockSignals(&signalMask);
-    start->signalMask = signalMask;
-    int status = scalanative_GC_pthread_create(
-        thread, attr, (ThreadStartRoutine)startNativeThread, start);
-    scalanative_restoreSignals(&signalMask);
-    if (status != 0)
-        free(start);
-    return status;
-}
-
-void scalanative_NativeThread_restoreSignals(void) {
-    scalanative_restoreSignals(inheritedSignalMask);
-}
-#endif
 
 #endif // SCALANATIVE_MULTITHREADING_ENABLED

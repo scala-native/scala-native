@@ -107,7 +107,12 @@ private[java] class PosixThread(
           pthread_attr_setstacksize(attrs, stackSize.toUInt)
         }
         checkStatus("thread create") {
-          NativeThread.createPosixThread(id, attrs, this)
+          GC.pthread_create(
+            thread = id,
+            attr = attrs,
+            startroutine = NativeThread.threadRoutine,
+            args = NativeThread.threadRoutineArgs(this)
+          )
         }
         !id
       } finally if (attrs != null) pthread_attr_destroy(attrs)
