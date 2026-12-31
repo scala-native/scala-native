@@ -65,7 +65,7 @@ class SimdTest extends CodeGenSpec {
          |    println(compute(stackalloc[Int](4), Int32x4.splat(args.length)))
          |}"""
     }
-    val compute = function(ir, "5Test$D7compute")
+    val compute = functionLines(ir, "5Test$D7compute")
     assertContains(compute, "<4 x i32> @")
     assertAlignment(compute, "load <4 x i32>, ptr", 4)
     assertContains(compute, "add <4 x i32>")
@@ -94,13 +94,13 @@ class SimdTest extends CodeGenSpec {
            |  }
            |}"""
       }
-      val compute = function(ir, "5Test$D25compute$UInt32x4_UInt32x4")
+      val compute = functionLines(ir, "5Test$D25compute$UInt32x4_UInt32x4")
       assertContains(compute, "<2 x i64> @")
       assertContains(compute, "icmp ult <4 x i32>")
       assertContains(compute, "lshr <4 x i32>")
       assertContains(compute, "uitofp <4 x i32>")
       assertContains(compute, "zext <2 x i32>")
-      val signed = function(ir, "5Test$D6signed")
+      val signed = functionLines(ir, "5Test$D6signed")
       assertContains(signed, "trunc <4 x i32>")
       assertContains(signed, "to <4 x i16>")
       assertContains(signed, "sitofp <4 x i32>")
@@ -127,13 +127,13 @@ class SimdTest extends CodeGenSpec {
          |}"""
     }
     def inserts(name: String): Int =
-      function(ir, name).count(_.contains("insertelement"))
+      functionLines(ir, name).count(_.contains("insertelement"))
     assertEquals(0, inserts("5Test$D8constant"))
     assertEquals(0, inserts("5Test$D5splat"))
     assertEquals(0, inserts("5Test$D4mask"))
     assertEquals(1, inserts("5Test$D5mixed"))
     assertContains(
-      function(ir, "5Test$D8constant"),
+      functionLines(ir, "5Test$D8constant"),
       "i32 1, i32 2, i32 3, i32 4"
     )
   }
@@ -265,7 +265,7 @@ class SimdTest extends CodeGenSpec {
       "twice(Int32x4.load(ptr))",
       annotation
     )
-    def helper(ir: String) = function(ir, "5Test$D6helper").head
+    def helper(ir: String) = functionLines(ir, "5Test$D6helper").head
     def definition(triple: String, mode: Mode, annotation: String = "") =
       helper(llvmIR(triple, mode)(code(annotation)))
     // By LLVM
@@ -296,7 +296,7 @@ class SimdTest extends CodeGenSpec {
         "twice(Int32x4.load(ptr), ptr)"
       )
     )
-    assertContains(function(ir, "5Test$D8featured"), "D6helper")
+    assertContains(functionLines(ir, "5Test$D8featured"), "D6helper")
   }
 
   @Test def callersOfMethodsWithVectorsAndHandlersAreNotInlined(): Unit =
@@ -325,7 +325,7 @@ class SimdTest extends CodeGenSpec {
          |    featured(stackalloc[Int](4), args.length)
          |}"""
     }
-    assertContains(function(ir, "5Test$D8featured"), "D6helper")
+    assertContains(functionLines(ir, "5Test$D8featured"), "D6helper")
   }
 
   // Not inlining `twice`, which looks recursive, would leave its call
@@ -341,7 +341,7 @@ class SimdTest extends CodeGenSpec {
         "Unit = twice(Int32x4.load(ptr)).store(ptr)"
       )
     )
-    assertContains(function(ir, "5Test$D8featured"), "add <4 x i32>")
+    assertContains(functionLines(ir, "5Test$D8featured"), "add <4 x i32>")
   }
 
   // Every method is called twice by the previous one
@@ -357,7 +357,7 @@ class SimdTest extends CodeGenSpec {
         "f0(Int32x4.load(ptr), ptr == null)"
       )
     )
-    val featured = function(ir, "5Test$D8featured")
+    val featured = functionLines(ir, "5Test$D8featured")
     assertContains(featured, "add <4 x i32>")
     assertFalse(featured.exists(_.contains("D6helper")))
   }
@@ -370,7 +370,7 @@ class SimdTest extends CodeGenSpec {
           "twice(twice(Int32x4.load(ptr)))"
         )
       )
-      val featured = function(ir, "5Test$D8featured")
+      val featured = functionLines(ir, "5Test$D8featured")
       assertContains(featured, "add <4 x i32>")
       assertFalse(mode.toString, featured.exists(_.contains("D6helper")))
     }

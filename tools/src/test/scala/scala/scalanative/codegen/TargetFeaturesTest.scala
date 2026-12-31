@@ -38,7 +38,7 @@ class TargetFeaturesTest extends CodeGenSpec {
 
   /** Features of the only method with `name` in its symbol. */
   private def featuresOf(ir: String, name: String): Option[String] =
-    Features.findFirstMatchIn(function(ir, name).head).map(_.group(1))
+    Features.findFirstMatchIn(functionLines(ir, name).head).map(_.group(1))
 
   private def llvmIR(
       triple: String,
