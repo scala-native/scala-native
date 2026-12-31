@@ -93,8 +93,33 @@ class LambdaTest {
     assertEquals(0, None.getOrElse(0))
     assertEquals(f.getClass, g.getClass)
   }
+
+  @Test def valueClassesInSamSignatures(): Unit = {
+    import LambdaTest._
+
+    val captured = 10
+    val unwrap: IntBoxToInt = _.value + captured
+    val wrap: IntToIntBox = value => new IntBox(value + captured)
+    val both: MapAnyBox = box => new AnyBox(s"${box.value}-$captured")
+    val name: StringBoxLength = _.value.length
+    val generic: GenericSam[IntBox] = _.value + captured
+
+    assertEquals(11, unwrap(new IntBox(1)))
+    assertEquals(12, wrap(2).value)
+    assertEquals("a-10", both(new AnyBox("a")).value)
+    assertEquals(3, name(new StringBox("abc")))
+    assertEquals(13, generic(new IntBox(3)))
+  }
 }
 
 object LambdaTest {
   final class IntBox(val value: Int) extends AnyVal
+  final class StringBox(val value: String) extends AnyVal
+  final class AnyBox(val value: Any) extends AnyVal
+
+  trait IntBoxToInt { def apply(box: IntBox): Int }
+  trait IntToIntBox { def apply(value: Int): IntBox }
+  trait MapAnyBox { def apply(box: AnyBox): AnyBox }
+  trait StringBoxLength { def apply(box: StringBox): Int }
+  trait GenericSam[T] { def apply(value: T): Int }
 }

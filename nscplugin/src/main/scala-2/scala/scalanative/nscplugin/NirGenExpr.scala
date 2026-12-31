@@ -1066,7 +1066,14 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
                   else buf.conv(nir.Conv.Bitcast, ty, param, nir.Next.None)
                 sym -> value
             }
-          genFunctionBody(tree, sigTypes, retType, params, captures)(buf, pos)
+          genFunctionBody(
+            tree,
+            samSym,
+            sigTypes,
+            retType,
+            params,
+            captures
+          )(buf, pos)
           buf.toSeq
         }
         curStatBuffer.get += new nir.Defn.Define(
@@ -1167,8 +1174,12 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
 
       // Generate methods that implement SAM interface each of the required signatures.
 
-      val samSigs = functionMethodSymbols(tree).map(sigOf)
-      (samSigs ++ reflectiveSig(tree, samSigs)).foreach { funSig =>
+      val samSyms = functionMethodSymbols(tree)
+      val samSigs = samSyms.map(sigOf)
+      val methods =
+        samSigs.zip(samSyms) ++
+          reflectiveSig(tree, samSigs).map(_ -> samSyms.head)
+      for ((funSig, samSym) <- methods) {
         val funName = anonName.member(funSig)
 
         val selfType = nir.Type.Ref(anonName)
@@ -1196,7 +1207,14 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
             case (sym, name) =>
               sym -> buf.fieldload(genType(sym.tpe), self, name, nir.Next.None)
           }
-          genFunctionBody(tree, sigTypes, retType, params, captures)(buf, pos)
+          genFunctionBody(
+            tree,
+            samSym,
+            sigTypes,
+            retType,
+            params,
+            captures
+          )(buf, pos)
           buf.toSeq
         }
 
@@ -1227,10 +1245,12 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
 
     /** Body of a method implementing SAM of given function: unboxes the
      *  parameters, calls the lifted method with captured values and boxes the
-     *  result.
+     *  result. Value classes in the signature of `samSym` itself are passed as
+     *  their underlying values, these are never boxed.
      */
     private def genFunctionBody(
         tree: Function,
+        samSym: Symbol,
         sigTypes: Seq[nir.Type],
         retType: nir.Type,
         params: Seq[nir.Val],
@@ -1241,6 +1261,10 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
         callTree @ Apply(targetTree @ Select(_, _), functionArgs)
       ) = tree: @unchecked
       val paramSyms = paramTrees.map(_.symbol)
+      val (samParamTypes, samResultType) =
+        enteringPhase(currentRun.posterasurePhase) {
+          (samSym.tpe.params.map(_.tpe), samSym.tpe.resultType)
+        }
       // At this point, the type parameter symbols are all Objects.
       // We need to transform them, so that their type conforms to
       // what the apply method expects:
@@ -1248,9 +1272,9 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
       // - otherwise, the value is cast to the appropriate type
       paramSyms
         .zip(functionArgs.takeRight(sigTypes.length))
-        .zip(params)
+        .zip(params.zip(samParamTypes))
         .foreach {
-          case ((sym, arg), value) =>
+          case ((sym, arg), (value, samParamType)) =>
             implicit val pos: nir.SourcePosition = arg.pos
 
             val result =
@@ -1259,6 +1283,12 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
                   val targetTpe = genType(tpe)
                   if (targetTpe == value.ty) value
                   else buf.unbox(genBoxType(tpe), value, nir.Next.None)
+
+                case ErasedValueType(_, underlying)
+                    if samParamType.isInstanceOf[ErasedValueType] =>
+                  val targetTpe = genType(underlying)
+                  if (targetTpe == value.ty) value
+                  else buf.genCastOp(value.ty, targetTpe, value)
 
                 case ErasedValueType(valueClazz, underlying) =>
                   val unboxMethod = valueClazz.derivedValueClassUnbox
@@ -1315,13 +1345,15 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
         enteringPhase(currentRun.posterasurePhase) {
           targetTree.symbol.tpe.resultType
         }
-      val shouldBox = retType != res.ty || {
-        resTyEnteringPosterasure match {
-          case ErasedValueType(_, tpe) =>
-            // If the underlying type is AnyRef it always needs to be boxed into value class
-            tpe != sym.tpe.resultType || tpe =:= ObjectTpe
-          case tpe =>
-            tpe != sym.tpe.resultType
+      val shouldBox = !samResultType.isInstanceOf[ErasedValueType] && {
+        retType != res.ty || {
+          resTyEnteringPosterasure match {
+            case ErasedValueType(_, tpe) =>
+              // If the underlying type is AnyRef it always needs to be boxed into value class
+              tpe != sym.tpe.resultType || tpe =:= ObjectTpe
+            case tpe =>
+              tpe != sym.tpe.resultType
+          }
         }
       }
       if (shouldBox) resTyEnteringPosterasure match {
