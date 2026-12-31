@@ -71,6 +71,11 @@ class MultiShotContinuationsTest extends ContinuationsApiTest:
     if depth == 0 then resume(arg)
     else resumeAt(depth - 1, resume, arg + 1) - 1
 
+  @noinline @nooptimize
+  private def inFrames(count: Int)(body: => Int): Int =
+    if count == 0 then body
+    else inFrames(count - 1)(body) + 1
+
   /** Resumes with the stack pointer at different distances from the place where
    *  the continuation was captured.
    */
@@ -80,18 +85,35 @@ class MultiShotContinuationsTest extends ContinuationsApiTest:
       ] ?=> Int
   ): Unit =
     val values = scala.Array.tabulate(16)(_ * 3)
-    var resume: Int => Int = null
-    assertEquals(-1, boundary[Int](suspended(values, resume = _)))
     val expected = 2 * values.sum
+    def capture(frames: Int): Int => Int =
+      var resume: Int => Int = null
+      assertEquals(
+        -1,
+        boundary[Int](inFrames(frames)(suspended(values, resume = _)))
+      )
+      resume
+
+    val resume = capture(frames = 0)
     for depth <- 0 until 8 do
       assertEquals(expected + 5, resumeAt(depth, resume, 5))
     if isMultithreadingEnabled then
-      // The large frames may not fit, they are then resumed in the heap
-      for stackSize <- Seq(64L, 512L) do
-        assertEquals(
-          expected + 7,
-          onThread(stackSize * 1024)(resumeAt(3, resume, 7))
-        )
+      assertEquals(
+        expected + 7,
+        onThread(512L * 1024)(resumeAt(3, resume, 7))
+      )
+      // At least 320 KB of frames do not fit on the stack of the thread, they
+      // are resumed in the heap. Windows refuses to resume them. Smaller stacks
+      // are not valid everywhere: glibc needs 128 KB on AArch64.
+      if !isWindows then
+        val frames = 20000
+        val large = onThread(64L * 1024 * 1024)(capture(frames))
+          .asInstanceOf[Int => Int]
+        for depth <- 0 until 8 do
+          assertEquals(
+            expected + frames + 7,
+            onThread(256L * 1024)(resumeAt(depth, large, 7))
+          )
 
   // The frames that resumed the inner continuation are moved with the outer one
   @Test def movesFramesOfResumedContinuations(): Unit =
