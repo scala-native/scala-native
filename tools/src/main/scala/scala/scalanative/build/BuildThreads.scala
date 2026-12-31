@@ -1,7 +1,9 @@
 package scala.scalanative.build
 
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.{ExecutionException, Executors}
+import java.util.concurrent.{
+  ExecutionException, LinkedBlockingQueue, ThreadPoolExecutor, TimeUnit
+}
 
 import scala.concurrent.{ExecutionContext, Future, Promise}
 
@@ -21,18 +23,28 @@ private[scalanative] object BuildThreads {
       StackSize
     )
 
-  /** For callers without a context of their own, e.g. the tests */
-  lazy val executionContext: ExecutionContext =
-    ExecutionContext.fromExecutorService(
-      Executors.newFixedThreadPool(
-        Runtime.getRuntime().availableProcessors(),
-        (task: Runnable) => {
-          val thread = newThread(task)
-          thread.setDaemon(true)
-          thread
-        }
-      )
+  /** For callers without a context of their own, e.g. the tests.
+   *
+   *  Idle threads exit: on Native the GC scans their stacks conservatively, and
+   *  what is left there of the last task may keep a whole program alive.
+   */
+  lazy val executionContext: ExecutionContext = {
+    val threads = Runtime.getRuntime().availableProcessors()
+    val executor = new ThreadPoolExecutor(
+      threads,
+      threads,
+      1L,
+      TimeUnit.SECONDS,
+      new LinkedBlockingQueue[Runnable](),
+      (task: Runnable) => {
+        val thread = newThread(task)
+        thread.setDaemon(true)
+        thread
+      }
     )
+    executor.allowCoreThreadTimeOut(true)
+    ExecutionContext.fromExecutorService(executor)
+  }
 
   /** Fails the result of `body` also on errors that futures do not capture but
    *  leave pending, e.g. `OutOfMemoryError`. They are still thrown to `ec`.
