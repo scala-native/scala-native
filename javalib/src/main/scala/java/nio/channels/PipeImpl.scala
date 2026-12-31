@@ -26,7 +26,7 @@ private[channels] final class PipeImpl private (
 private[channels] object PipeImpl {
   def open(provider: SelectorProvider): Pipe = {
     val (r, w) = if (isWindows) Net.openSocketPair() else FdIO.openPipe()
-    // Not stream sockets: close ends a blocked call with dup2 and a signal.
+    // stream: whether close can end a blocked call by shutdown (sockets only).
     val source = new NetFd(r, stream = isWindows)
     val sink = new NetFd(w, stream = isWindows)
     // Unless opened by a virtual thread: a blocking call is one syscall.

@@ -16,7 +16,7 @@ import scala.scalanative.runtime.io.EventQueue
 private[channels] final class ServerSocketChannelImpl private (
     selectorProvider: SelectorProvider,
     protected val nfd: NetFd,
-    family: Int
+    family: Net.Family
 ) extends ServerSocketChannel(selectorProvider)
     with NetChannelSupport
     with SelChImpl {
@@ -25,9 +25,9 @@ private[channels] final class ServerSocketChannelImpl private (
   private val stateLock = new ReentrantLock()
   @volatile private var localAddr: SocketAddress = null
 
-  protected def ipv6: Boolean = family == Net.INET6
+  protected def ipv6: Boolean = family == Net.Family.Inet6
 
-  private def unix: Boolean = family == Net.UNIX
+  private def unix: Boolean = family == Net.Family.Unix
 
   protected def options: java.util.Set[SocketOption[_]] =
     if (unix) NetOptions.unixListenerOptions else NetOptions.listenerOptions
@@ -42,19 +42,19 @@ private[channels] final class ServerSocketChannelImpl private (
         nfd,
         if (backlog < 1) ServerSocketChannelImpl.DefaultBacklog else backlog
       )
-      localAddr = Net.localAddress(nfd, family)
+      localAddr = Net.socketAddress(nfd)
     }
     this
   }
 
-  /* U3: null binds to a new name in the temporary directory; the file is
-   * left in place on close, like any bound UNIX socket's.
+  /* null binds to a new name in the temporary directory; the file is left in
+   * place on close, like any bound UNIX socket's.
    */
   private def bindUnix(local: SocketAddress): Unit =
     if (local == null) Net.bindTempUnix(nfd)
     else {
       val u = Net.checkUnixAddress(local)
-      if (u.getPath().toString().isEmpty())
+      if (u == Net.unnamed)
         throw new BindException("Cannot bind a listener to an unnamed address")
       Net.bind(nfd, family, u)
     }
@@ -156,10 +156,10 @@ private[channels] object ServerSocketChannelImpl {
 
   def open(
       provider: SelectorProvider,
-      family: Int
+      family: Net.Family
   ): ServerSocketChannelImpl = {
     val fd = Net.openStreamSocket(family)
-    if (family != Net.UNIX) Net.reuseListenerAddress(fd)
+    if (family != Net.Family.Unix) Net.reuseListenerAddress(fd)
     new ServerSocketChannelImpl(provider, new NetFd(fd), family)
   }
 }

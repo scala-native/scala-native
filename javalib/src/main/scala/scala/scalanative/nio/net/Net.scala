@@ -100,26 +100,29 @@ object Net {
   /** Address families of channels: what socket they own and which addresses
    *  they take.
    */
-  final val INET = 1
-  final val INET6 = 2
-  final val UNIX = 3
+  type Family = Int
+  object Family {
+    final val Inet = 1
+    final val Inet6 = 2
+    final val Unix = 3
 
-  def family(ipv6: Boolean): Int = if (ipv6) INET6 else INET
+    def of(ipv6: Boolean): Family = if (ipv6) Inet6 else Inet
+  }
 
   /** A new non-blocking, close-on-exec stream socket. */
-  def openStreamSocket(ipv6: Boolean): Int = openStreamSocket(family(ipv6))
+  def openStreamSocket(ipv6: Boolean): Int = openStreamSocket(Family.of(ipv6))
 
   /** A new non-blocking, close-on-exec stream socket of `family`. */
-  def openStreamSocket(family: Int): Int = {
+  def openStreamSocket(family: Family): Int = {
     val af =
-      if (family == INET6) socket.AF_INET6
-      else if (family == UNIX) socket.AF_UNIX
+      if (family == Family.Inet6) socket.AF_INET6
+      else if (family == Family.Unix) socket.AF_UNIX
       else socket.AF_INET
     val fd = rawSocket(af) // starts Winsock on Windows
     if (fd < 0) throw socketException("socket", lastError())
     try {
       if (!isWindows) configure(fd) // WinSock.socket did
-      if (family == INET6 &&
+      if (family == Family.Inet6 &&
           !setIntOption(fd, in.IPPROTO_IPV6, in.IPV6_V6ONLY, 0))
         throw socketException("setsockopt(IPV6_V6ONLY)", lastError())
     } catch {
@@ -161,15 +164,15 @@ object Net {
   def openSocketPair(): (Int, Int) = {
     // No socketpair on Windows: connect through a listener that lives only
     // for this call, bound to a fresh name in the temporary directory.
-    val listener = new NetFd(openStreamSocket(UNIX))
+    val listener = new NetFd(openStreamSocket(Family.Unix))
     var path: java.nio.file.Path = null
     try {
       path = bindTempUnix(listener)
       listen(listener, 1)
-      val client = openStreamSocket(UNIX)
+      val client = openStreamSocket(Family.Unix)
       try {
         val cfd = new NetFd(client) // never closed: it owns nothing then
-        if (!startConnect(cfd, UNIX, UnixDomainSocketAddress.of(path)))
+        if (!startConnect(cfd, Family.Unix, UnixDomainSocketAddress.of(path)))
           finishConnect(cfd, blocking = true)
         (client, accept(listener, blocking = true).fd)
       } catch {
@@ -196,8 +199,9 @@ object Net {
       // Short names: macOS temporary directories already take ~50 bytes.
       val name = "sn" + java.lang.Long.toHexString(rnd.nextLong() >>> 16)
       val path = java.nio.file.Paths.get(dir, Array(name))
-      try { bind(nfd, UNIX, UnixDomainSocketAddress.of(path)); bound = path }
-      catch { case _: BindException if attempts < 16 => attempts += 1 }
+      try {
+        bind(nfd, Family.Unix, UnixDomainSocketAddress.of(path)); bound = path
+      } catch { case _: BindException if attempts < 16 => attempts += 1 }
     }
     bound
   }
@@ -241,9 +245,9 @@ object Net {
   }
 
   /** Checks a user-supplied address for a channel of net-core `family`. */
-  def checkAddress(addr: SocketAddress, family: Int): SocketAddress =
-    if (family == UNIX) checkUnixAddress(addr)
-    else checkAddress(addr, family == INET6)
+  def checkAddress(addr: SocketAddress, family: Family): SocketAddress =
+    if (family == Family.Unix) checkUnixAddress(addr)
+    else checkAddress(addr, family == Family.Inet6)
 
   def checkUnixAddress(addr: SocketAddress): UnixDomainSocketAddress = {
     Objects.requireNonNull(addr)
@@ -386,6 +390,17 @@ object Net {
     }
   }
 
+  /** Encodes an IP or UNIX address for a socket of `family`. */
+  private def encodeAny(
+      addr: SocketAddress,
+      family: Family,
+      sa: Ptr[sockaddr_storage]
+  ): socklen_t = addr match {
+    case u: UnixDomainSocketAddress => encodeUnix(unixPath(u), sa)
+    case isa: InetSocketAddress     => encode(isa, family == Family.Inet6, sa)
+    case _ => throw new UnsupportedAddressTypeException()
+  }
+
   /** Decodes an AF_INET or AF_INET6 address; IPv4-mapped IPv6 addresses come
    *  back as IPv4 ones.
    */
@@ -431,110 +446,64 @@ object Net {
     a
   }
 
-  def localAddress(nfd: NetFd): InetSocketAddress = nfd.use(localAddressOf)
+  def localAddress(nfd: NetFd): InetSocketAddress =
+    socketAddress(nfd).asInstanceOf[InetSocketAddress]
 
-  /** The local address of a socket of net-core `family`. */
-  def localAddress(nfd: NetFd, family: Int): SocketAddress =
-    if (family == UNIX) nfd.use(unixLocalAddressOf)
-    else nfd.use(localAddressOf)
+  /** The local address of a socket of any family. */
+  def socketAddress(nfd: NetFd): SocketAddress = nfd.use(socketAddressOf)
 
-  private def unixLocalAddressOf(fd: Int): UnixDomainSocketAddress = {
+  private def socketAddressOf(fd: Int): SocketAddress = {
     val sa = stackalloc[sockaddr_storage]()
     memset(sa, 0, sizeof[sockaddr_storage])
     val len = stackalloc[socklen_t]()
     !len = sizeof[sockaddr_storage].toUInt
     if (socket.getsockname(fd, generic(sa), len) != 0)
       throw socketException("getsockname", lastError())
-    decodeUnix(sa, (!len).toInt)
-  }
-
-  private def localAddressOf(fd: Int): InetSocketAddress = {
-    val sa = stackalloc[sockaddr_storage]()
-    val len = stackalloc[socklen_t]()
-    !len = sizeof[sockaddr_storage].toUInt
-    if (socket.getsockname(fd, generic(sa), len) != 0)
-      throw socketException("getsockname", lastError())
-    decode(sa)
+    decodeAny(sa, (!len).toInt)
   }
 
   // ---------------------------------------------------------------------------
   // bind, listen, connect, accept
 
   def bind(nfd: NetFd, ipv6: Boolean, isa: InetSocketAddress): Unit =
-    nfd.use { fd =>
-      val sa = stackalloc[sockaddr_storage]()
-      val len = encode(isa, ipv6, sa)
-      if (socket.bind(fd, generic(sa), len) != 0)
-        throw bindException(lastError())
-    }
+    bind(nfd, Family.of(ipv6), isa)
 
   /** Binds to an IP or UNIX address, as `family` allows. */
-  def bind(nfd: NetFd, family: Int, addr: SocketAddress): Unit = addr match {
-    case u: UnixDomainSocketAddress => bindUnix(nfd, u)
-    case isa: InetSocketAddress     => bind(nfd, family == INET6, isa)
-    case _ => throw new UnsupportedAddressTypeException()
-  }
-
-  private def bindUnix(nfd: NetFd, u: UnixDomainSocketAddress): Unit = {
-    val path = unixPath(u)
+  def bind(nfd: NetFd, family: Family, addr: SocketAddress): Unit =
     nfd.use { fd =>
       val sa = stackalloc[sockaddr_storage]()
-      val len = encodeUnix(path, sa)
+      val len = encodeAny(addr, family, sa)
       if (socket.bind(fd, generic(sa), len) != 0)
         throw bindException(lastError())
     }
-  }
 
   def listen(nfd: NetFd, backlog: Int): Unit = nfd.use { fd =>
     if (socket.listen(fd, backlog) != 0)
       throw socketException("listen", lastError())
   }
 
-  /** Starts a connect; true when it completed at once, false when pending. */
   def startConnect(
       nfd: NetFd,
       ipv6: Boolean,
       isa: InetSocketAddress
-  ): Boolean = nfd.use { fd =>
-    val sa = stackalloc[sockaddr_storage]()
-    val len = encode(isa, ipv6, sa)
-    if (NonBlocking.connect(fd, generic(sa), len) == 0) true
-    else {
-      val err = lastError()
-      // After EINTR the connection is still being established.
-      if (connecting(err)) false
-      else throw connectException(err)
-    }
-  }
+  ): Boolean = startConnect(nfd, Family.of(ipv6), isa)
 
-  /** [[startConnect]] to an IP or UNIX address, as `family` allows. */
-  def startConnect(nfd: NetFd, family: Int, addr: SocketAddress): Boolean =
-    addr match {
-      case u: UnixDomainSocketAddress => startConnectUnix(nfd, u)
-      case isa: InetSocketAddress     => startConnect(nfd, family == INET6, isa)
-      case _ => throw new UnsupportedAddressTypeException()
-    }
-
-  /* On Linux a UNIX connect to a listener whose backlog is full fails with
-   * EAGAIN, with no readiness to wait for; that reaches the caller as a
-   * ConnectException, like a refused connection.
+  /** Starts a connect; true when it completed at once, false when pending. On
+   *  Linux a UNIX connect to a full backlog fails with `EAGAIN`, with no
+   *  readiness to wait for: a `ConnectException`, like a refused connection.
    */
-  private def startConnectUnix(
-      nfd: NetFd,
-      u: UnixDomainSocketAddress
-  ): Boolean = {
-    val path = unixPath(u)
+  def startConnect(nfd: NetFd, family: Family, addr: SocketAddress): Boolean =
     nfd.use { fd =>
       val sa = stackalloc[sockaddr_storage]()
-      val len = encodeUnix(path, sa)
+      val len = encodeAny(addr, family, sa)
       if (NonBlocking.connect(fd, generic(sa), len) == 0) true
       else {
         val err = lastError()
+        // After EINTR the connection is still being established.
         if (connecting(err)) false
         else throw connectException(err)
       }
     }
-  }
 
   /** A non-blocking connect is under way; Winsock says so with `EWOULDBLOCK`.
    */
@@ -634,10 +603,10 @@ object Net {
   /** [[acceptOnce]]'s result when the call should be repeated at once. */
   private val RetryAccept = new Accepted(-1, null)
 
-  /* An unnamed UNIX peer may come back with no address at all (length 0),
-   * so a short address counts as one; IP peers always have a full one.
+  /* Decodes an address of any family. An unnamed UNIX socket may have no
+   * address at all (length 0), so a short one counts as UNIX.
    */
-  private def decodePeer(sa: Ptr[sockaddr_storage], len: Int): SocketAddress =
+  private def decodeAny(sa: Ptr[sockaddr_storage], len: Int): SocketAddress =
     if (len < SunPathOffset || sa.ss_family.toInt == socket.AF_UNIX)
       decodeUnix(sa, len)
     else decode(sa)
@@ -654,7 +623,7 @@ object Net {
     if (newFd >= 0) {
       try {
         configure(newFd)
-        new Accepted(newFd, decodePeer(sa, (!len).toInt))
+        new Accepted(newFd, decodeAny(sa, (!len).toInt))
       } catch {
         case e: Throwable =>
           closeFd(newFd)

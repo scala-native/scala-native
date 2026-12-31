@@ -23,7 +23,7 @@ import scala.scalanative.runtime.io.EventQueue
 private[channels] final class SocketChannelImpl private (
     provider: SelectorProvider,
     protected val nfd: NetFd,
-    family: Int,
+    family: Net.Family,
     acceptedFrom: SocketAddress
 ) extends SocketChannel(provider)
     with NetChannelSupport
@@ -37,13 +37,12 @@ private[channels] final class SocketChannelImpl private (
   @volatile private var state: State =
     if (acceptedFrom != null) State.Connected else State.Unconnected
   @volatile private var localAddr: SocketAddress =
-    if (acceptedFrom != null) Net.localAddress(nfd, family) else null
+    if (acceptedFrom != null) Net.socketAddress(nfd) else null
   @volatile private var remoteAddr: SocketAddress = acceptedFrom
-
-  protected def ipv6: Boolean = family == Net.INET6
   @volatile private var inputShut = false
 
-  private def unix: Boolean = family == Net.UNIX
+  protected def ipv6: Boolean = family == Net.Family.Inet6
+  private def unix: Boolean = family == Net.Family.Unix
 
   protected def options: java.util.Set[SocketOption[_]] =
     if (unix) NetOptions.unixStreamOptions else NetOptions.streamOptions
@@ -58,11 +57,12 @@ private[channels] final class SocketChannelImpl private (
           if (state == State.Pending) throw new ConnectionPendingException()
           if (localAddr != null) throw new AlreadyBoundException()
           if (state == State.Connected) throw new AlreadyConnectedException()
-          if (unix) bindUnix(local)
-          else {
-            Net.bind(nfd, ipv6, Net.bindTarget(local, ipv6))
-            localAddr = Net.localAddress(nfd)
-          }
+          localAddr =
+            if (unix) bindUnix(local)
+            else {
+              Net.bind(nfd, ipv6, Net.bindTarget(local, ipv6))
+              Net.localAddress(nfd)
+            }
         }
       }
     }
@@ -72,12 +72,12 @@ private[channels] final class SocketChannelImpl private (
   /* null or the empty path leaves the socket unnamed. No bind(2) then: on
    * Linux binding just the family autobinds to an abstract name.
    */
-  private def bindUnix(local: SocketAddress): Unit = {
+  private def bindUnix(local: SocketAddress): SocketAddress = {
     val u = if (local == null) Net.unnamed else Net.checkUnixAddress(local)
-    if (u.getPath().toString().isEmpty()) localAddr = Net.unnamed
+    if (u == Net.unnamed) u
     else {
       Net.bind(nfd, family, u)
-      localAddr = Net.localAddress(nfd, family)
+      Net.socketAddress(nfd)
     }
   }
 
@@ -166,7 +166,7 @@ private[channels] final class SocketChannelImpl private (
 
   private def onConnected(): Unit = {
     locked(stateLock) {
-      localAddr = Net.localAddress(nfd, family)
+      localAddr = Net.socketAddress(nfd)
       state = State.Connected
       useBlockingModeIfPlatform()
     }
@@ -485,7 +485,7 @@ private[channels] object SocketChannelImpl {
     final val Connected = 2
   }
 
-  def open(provider: SelectorProvider, family: Int): SocketChannelImpl =
+  def open(provider: SelectorProvider, family: Net.Family): SocketChannelImpl =
     new SocketChannelImpl(
       provider,
       new NetFd(Net.openStreamSocket(family)),
@@ -496,7 +496,7 @@ private[channels] object SocketChannelImpl {
   def accepted(
       provider: SelectorProvider,
       fd: Int,
-      family: Int,
+      family: Net.Family,
       remote: SocketAddress
   ): SocketChannelImpl =
     new SocketChannelImpl(provider, new NetFd(fd), family, remote)
