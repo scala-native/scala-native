@@ -104,9 +104,8 @@ class LongAlignmentTest extends CodeGenSpec {
           .getOrElse("")
         assertTrue(s"$clue\n$cache", cache.contains(", align 8"))
 
-        val start = ir.indexOf("""define hidden i64 @"_SM5Main$D4slot""")
-        assertTrue(clue, start >= 0)
-        val slot = ir.substring(start, ir.indexOf("\n}\n", start))
+        val slot =
+          functionLines(ir, """i64 @"_SM5Main$D4slot""").mkString("\n")
         assertTrue(s"$clue\n$slot", slot.contains("alloca i64, i32 1, align 8"))
     }
 
