@@ -2,7 +2,7 @@ package java.security
 
 import scala.scalanative.annotation.TargetFeature.{AArch64, X86}
 import scala.scalanative.annotation.{alwaysinline, targetFeatures}
-import scala.scalanative.meta.CpuFeatures
+import scala.scalanative.meta.{CpuFeatures, LinktimeInfo}
 import scala.scalanative.simd._
 import scala.scalanative.unsafe._
 
@@ -26,7 +26,8 @@ private[security] object DigestInstructions {
     if (CpuFeatures.has(AArch64.sha2)) {
       OnArm.sha1(state, data, offset, count)
       true
-    } else if (CpuFeatures.has(X86.sha) && CpuFeatures.has(X86.sse41)) {
+    } else if (!LinktimeInfo.is32BitPlatform &&
+        CpuFeatures.has(X86.sha) && CpuFeatures.has(X86.sse41)) {
       OnX86.sha1(state, data, offset, count)
       true
     } else false
@@ -40,7 +41,8 @@ private[security] object DigestInstructions {
     if (CpuFeatures.has(AArch64.sha2)) {
       OnArm.sha256(state, data, offset, count)
       true
-    } else if (CpuFeatures.has(X86.sha) && CpuFeatures.has(X86.sse41)) {
+    } else if (!LinktimeInfo.is32BitPlatform &&
+        CpuFeatures.has(X86.sha) && CpuFeatures.has(X86.sse41)) {
       OnX86.sha256(state, data, offset, count)
       true
     } else false
@@ -309,6 +311,10 @@ private[security] object DigestInstructions {
 
   /** The SHA extensions of x86-64, they keep words from the last lane to the
    *  first.
+   *
+   *  Not used on 32-bit x86, where methods with target features can't call
+   *  operations on vectors: builds with the optimizer disabled do not inline
+   *  these.
    */
   private object OnX86 {
     @extern private object Intrinsics {
