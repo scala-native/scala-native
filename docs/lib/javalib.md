@@ -57,9 +57,12 @@ Other algorithms can come from a `java.security.Provider`, installed with
 `Security.addProvider` or found as a [service](service_providers):
 
 ``` scala
-nativeConfig ~= { _.withServiceProviders(
-  Map("java.security.Provider" -> Seq("com.example.MyProvider"))
-)}
+nativeConfig ~= { config =>
+  config.withServiceProviders(
+    config.serviceProviders +
+      ("java.security.Provider" -> Seq("com.example.MyProvider"))
+  )
+}
 ```
 
 The provider adds a `Provider.Service` for each algorithm with `putService`. Its
