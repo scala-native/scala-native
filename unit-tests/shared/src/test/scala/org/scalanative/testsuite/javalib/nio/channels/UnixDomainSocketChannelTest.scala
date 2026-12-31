@@ -390,7 +390,16 @@ class UnixDomainSocketChannelTest {
 
   // Binding
 
+  // The JDK defaults to /tmp, which Termux does not have.
+  private def assumeDefaultDirectoryExists(): Unit =
+    assumeTrue(
+      "no /tmp for the JDK",
+      !Platform.executingInJVM || Platform.isWindows ||
+        Files.isDirectory(Paths.get("/tmp"))
+    )
+
   @Test def serverBindNullUsesTempDirectory(): Unit = {
+    assumeDefaultDirectoryExists()
     val s = ServerSocketChannel.open(StandardProtocolFamily.UNIX)
     var path: Path = null
     try {
@@ -409,6 +418,7 @@ class UnixDomainSocketChannelTest {
   }
 
   @Test def serverBindNullTwiceGivesDistinctPaths(): Unit = {
+    assumeDefaultDirectoryExists()
     val s1 = ServerSocketChannel.open(StandardProtocolFamily.UNIX)
     val s2 = ServerSocketChannel.open(StandardProtocolFamily.UNIX)
     val paths = new java.util.ArrayList[Path]()
