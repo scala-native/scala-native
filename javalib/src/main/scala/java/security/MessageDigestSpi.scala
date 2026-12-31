@@ -62,7 +62,5 @@ abstract class MessageDigestSpi {
   protected[security] def engineReset(): Unit
 
   @throws[CloneNotSupportedException]
-  override def clone(): Object =
-    if (this.isInstanceOf[Cloneable]) super.clone()
-    else throw new CloneNotSupportedException()
+  override def clone(): Object = super.clone()
 }

@@ -3,6 +3,11 @@ package java.security
 // Written from the specifications: MD5 from RFC 1321, SHA-1 and SHA-2 from
 // FIPS PUB 180-4. Argument errors follow JDK 25.
 
+import scala.scalanative.annotation.alwaysinline
+import scala.scalanative.runtime.Intrinsics.castIntToRawSizeUnsigned
+import scala.scalanative.runtime.{ffi, toRawPtr}
+import scala.scalanative.unsafe._
+
 /** The message digests built into Scala Native, always available. */
 private[security] object Digests {
 
@@ -51,7 +56,7 @@ private[security] object Digests {
       name: String,
       digestLength: Int,
       blockLength: Int,
-      littleEndianLength: Boolean
+      littleEndian: Boolean
   ) extends MessageDigest(name)
       with Cloneable {
 
@@ -59,7 +64,12 @@ private[security] object Digests {
     private var bufferLength = 0
     private var byteCount = 0L
 
-    /** Processes `count` blocks of `blockLength` bytes starting at `offset`. */
+    /** Processes `count` blocks of `blockLength` bytes starting at `offset`.
+     *
+     *  The loop over blocks is not shared by the digests: a call of a common
+     *  method would link the portable code of SHA where the CPU always has
+     *  instructions for it.
+     */
     protected def compress(data: Array[Byte], offset: Int, count: Int): Unit
 
     /** Writes the hash value to `out` at `offset`. */
@@ -146,27 +156,34 @@ private[security] object Digests {
 
     /** Pads the input, writes the hash value and resets. */
     private def finish(out: Array[Byte], offset: Int): Unit = {
-      val lengthBytes = if (blockLength == 128) 16 else 8
-      val bits = byteCount << 3
       buffer(bufferLength) = 0x80.toByte
-      bufferLength += 1
-      if (bufferLength > blockLength - lengthBytes) {
-        java.util.Arrays.fill(buffer, bufferLength, blockLength, 0.toByte)
+      zeroBuffer(bufferLength + 1)
+      // The length takes 8 bytes, or 16 in the blocks of 128 bytes
+      if (bufferLength >= blockLength - blockLength / 8) {
         compress(buffer, 0, 1)
-        bufferLength = 0
+        zeroBuffer(0)
       }
-      java.util.Arrays.fill(buffer, bufferLength, blockLength, 0.toByte)
-      var i = 0
-      while (i < 8) {
-        val b = (bits >>> (8 * i)).toByte
-        if (littleEndianLength) buffer(blockLength - 8 + i) = b
-        else buffer(blockLength - 1 - i) = b
-        i += 1
+      val bits = byteCount << 3
+      val high = (bits >>> 32).toInt
+      if (littleEndian) {
+        putIntLE(bits.toInt, buffer, blockLength - 8)
+        putIntLE(high, buffer, blockLength - 4)
+      } else {
+        putIntBE(high, buffer, blockLength - 8)
+        putIntBE(bits.toInt, buffer, blockLength - 4)
       }
       compress(buffer, 0, 1)
       output(out, offset)
       engineReset()
     }
+
+    private def zeroBuffer(from: Int): Unit =
+      if (from < blockLength)
+        ffi.memset(
+          toRawPtr(buffer.at(from)),
+          0,
+          castIntToRawSizeUnsigned(blockLength - from)
+        )
 
     override def clone(): Object = {
       val copy = super.clone().asInstanceOf[BlockDigest]
@@ -176,46 +193,75 @@ private[security] object Digests {
     }
   }
 
-  @inline private def intBE(b: Array[Byte], off: Int): Int =
-    (b(off) << 24) | ((b(off + 1) & 0xff) << 16) |
-      ((b(off + 2) & 0xff) << 8) | (b(off + 3) & 0xff)
+  // The first check of bounds covers all bytes, without checks between them LLVM
+  // merges the accesses to one of a word
 
-  @inline private def intLE(b: Array[Byte], off: Int): Int =
-    (b(off) & 0xff) | ((b(off + 1) & 0xff) << 8) |
-      ((b(off + 2) & 0xff) << 16) | (b(off + 3) << 24)
-
-  @inline private def longBE(b: Array[Byte], off: Int): Long =
-    (intBE(b, off).toLong << 32) | (intBE(b, off + 4) & 0xffffffffL)
-
-  private def putIntBE(v: Int, out: Array[Byte], off: Int): Unit = {
-    out(off) = (v >>> 24).toByte
-    out(off + 1) = (v >>> 16).toByte
-    out(off + 2) = (v >>> 8).toByte
-    out(off + 3) = v.toByte
+  @alwaysinline private def intBE(b: Array[Byte], off: Int): Int = {
+    b(off + 3)
+    val p = b.at(off)
+    (p(0) << 24) | ((p(1) & 0xff) << 16) | ((p(2) & 0xff) << 8) | (p(3) & 0xff)
   }
 
-  private def putIntLE(v: Int, out: Array[Byte], off: Int): Unit = {
-    out(off) = v.toByte
-    out(off + 1) = (v >>> 8).toByte
-    out(off + 2) = (v >>> 16).toByte
-    out(off + 3) = (v >>> 24).toByte
+  @alwaysinline private def intLE(b: Array[Byte], off: Int): Int =
+    Integer.reverseBytes(intBE(b, off))
+
+  @alwaysinline private def longBE(b: Array[Byte], off: Int): Long =
+    (intBE(b, off).toLong << 32) | (intBE(b, off + 4) & 0xffffffffL)
+
+  @alwaysinline private def putIntBE(
+      v: Int,
+      out: Array[Byte],
+      off: Int
+  ): Unit = {
+    out(off + 3) = v.toByte
+    val p = out.at(off)
+    p(0) = (v >>> 24).toByte
+    p(1) = (v >>> 16).toByte
+    p(2) = (v >>> 8).toByte
+  }
+
+  @alwaysinline private def putIntLE(
+      v: Int,
+      out: Array[Byte],
+      off: Int
+  ): Unit = putIntBE(Integer.reverseBytes(v), out, off)
+
+  /** A digest of 32-bit words. */
+  abstract class IntDigest(
+      name: String,
+      digestLength: Int,
+      initial: Array[Int],
+      littleEndian: Boolean
+  ) extends BlockDigest(name, digestLength, 64, littleEndian) {
+    protected var state: Array[Int] = initial.clone()
+    // The message schedule, null until it is needed
+    protected var w: Array[Int] = null
+
+    override protected def resetState(): Unit =
+      ffi.memcpy(
+        toRawPtr(state.at(0)),
+        toRawPtr(initial.at(0)),
+        castIntToRawSizeUnsigned(4 * initial.length)
+      )
+
+    override protected def cloneArrays(): Unit = {
+      state = state.clone()
+      w = null
+    }
+
+    override protected def output(out: Array[Byte], offset: Int): Unit = {
+      var i = 0
+      while (4 * i < digestLength) {
+        if (littleEndian) putIntLE(state(i), out, offset + 4 * i)
+        else putIntBE(state(i), out, offset + 4 * i)
+        i += 1
+      }
+    }
   }
 
   /** MD5 (RFC 1321). */
-  final class MD5 extends BlockDigest("MD5", 16, 64, true) {
-    private var h0, h1, h2, h3 = 0
-    private var x = new Array[Int](16)
-
-    resetState()
-
-    override protected def resetState(): Unit = {
-      h0 = 0x67452301
-      h1 = 0xefcdab89
-      h2 = 0x98badcfe
-      h3 = 0x10325476
-    }
-
-    override protected def cloneArrays(): Unit = x = new Array[Int](16)
+  final class MD5 extends IntDigest("MD5", 16, MD5.initial, true) {
+    import MD5._
 
     override protected def compress(
         data: Array[Byte],
@@ -229,122 +275,153 @@ private[security] object Digests {
       }
     }
 
-    private def compressBlock(block: Array[Byte], offset: Int): Unit = {
-      val x = this.x
-      val k = MD5.K
-      val s = MD5.S
-      var i = 0
-      while (i < 16) {
-        x(i) = intLE(block, offset + 4 * i)
-        i += 1
-      }
-      var a = h0
-      var b = h1
-      var c = h2
-      var d = h3
-      i = 0
-      while (i < 16) {
-        val f = (b & c) | (~b & d)
-        val t = d
-        d = c
-        c = b
-        b += Integer.rotateLeft(a + f + k(i) + x(i), s(i))
-        a = t
-        i += 1
-      }
-      while (i < 32) {
-        val f = (d & b) | (~d & c)
-        val t = d
-        d = c
-        c = b
-        b += Integer.rotateLeft(a + f + k(i) + x((5 * i + 1) & 15), s(i))
-        a = t
-        i += 1
-      }
-      while (i < 48) {
-        val f = b ^ c ^ d
-        val t = d
-        d = c
-        c = b
-        b += Integer.rotateLeft(a + f + k(i) + x((3 * i + 5) & 15), s(i))
-        a = t
-        i += 1
-      }
-      while (i < 64) {
-        val f = c ^ (b | ~d)
-        val t = d
-        d = c
-        c = b
-        b += Integer.rotateLeft(a + f + k(i) + x((7 * i) & 15), s(i))
-        a = t
-        i += 1
-      }
-      h0 += a
-      h1 += b
-      h2 += c
-      h3 += d
-    }
+    private def compressBlock(data: Array[Byte], offset: Int): Unit = {
+      val x0 = intLE(data, offset)
+      val x1 = intLE(data, offset + 4)
+      val x2 = intLE(data, offset + 8)
+      val x3 = intLE(data, offset + 12)
+      val x4 = intLE(data, offset + 16)
+      val x5 = intLE(data, offset + 20)
+      val x6 = intLE(data, offset + 24)
+      val x7 = intLE(data, offset + 28)
+      val x8 = intLE(data, offset + 32)
+      val x9 = intLE(data, offset + 36)
+      val x10 = intLE(data, offset + 40)
+      val x11 = intLE(data, offset + 44)
+      val x12 = intLE(data, offset + 48)
+      val x13 = intLE(data, offset + 52)
+      val x14 = intLE(data, offset + 56)
+      val x15 = intLE(data, offset + 60)
+      var a = state(0)
+      var b = state(1)
+      var c = state(2)
+      var d = state(3)
 
-    override protected def output(out: Array[Byte], offset: Int): Unit = {
-      putIntLE(h0, out, offset)
-      putIntLE(h1, out, offset + 4)
-      putIntLE(h2, out, offset + 8)
-      putIntLE(h3, out, offset + 12)
+      a = step1(a, b, c, d, x0, 7, 0xd76aa478)
+      d = step1(d, a, b, c, x1, 12, 0xe8c7b756)
+      c = step1(c, d, a, b, x2, 17, 0x242070db)
+      b = step1(b, c, d, a, x3, 22, 0xc1bdceee)
+      a = step1(a, b, c, d, x4, 7, 0xf57c0faf)
+      d = step1(d, a, b, c, x5, 12, 0x4787c62a)
+      c = step1(c, d, a, b, x6, 17, 0xa8304613)
+      b = step1(b, c, d, a, x7, 22, 0xfd469501)
+      a = step1(a, b, c, d, x8, 7, 0x698098d8)
+      d = step1(d, a, b, c, x9, 12, 0x8b44f7af)
+      c = step1(c, d, a, b, x10, 17, 0xffff5bb1)
+      b = step1(b, c, d, a, x11, 22, 0x895cd7be)
+      a = step1(a, b, c, d, x12, 7, 0x6b901122)
+      d = step1(d, a, b, c, x13, 12, 0xfd987193)
+      c = step1(c, d, a, b, x14, 17, 0xa679438e)
+      b = step1(b, c, d, a, x15, 22, 0x49b40821)
+
+      a = step2(a, b, c, d, x1, 5, 0xf61e2562)
+      d = step2(d, a, b, c, x6, 9, 0xc040b340)
+      c = step2(c, d, a, b, x11, 14, 0x265e5a51)
+      b = step2(b, c, d, a, x0, 20, 0xe9b6c7aa)
+      a = step2(a, b, c, d, x5, 5, 0xd62f105d)
+      d = step2(d, a, b, c, x10, 9, 0x02441453)
+      c = step2(c, d, a, b, x15, 14, 0xd8a1e681)
+      b = step2(b, c, d, a, x4, 20, 0xe7d3fbc8)
+      a = step2(a, b, c, d, x9, 5, 0x21e1cde6)
+      d = step2(d, a, b, c, x14, 9, 0xc33707d6)
+      c = step2(c, d, a, b, x3, 14, 0xf4d50d87)
+      b = step2(b, c, d, a, x8, 20, 0x455a14ed)
+      a = step2(a, b, c, d, x13, 5, 0xa9e3e905)
+      d = step2(d, a, b, c, x2, 9, 0xfcefa3f8)
+      c = step2(c, d, a, b, x7, 14, 0x676f02d9)
+      b = step2(b, c, d, a, x12, 20, 0x8d2a4c8a)
+
+      a = step3(a, b, c, d, x5, 4, 0xfffa3942)
+      d = step3(d, a, b, c, x8, 11, 0x8771f681)
+      c = step3(c, d, a, b, x11, 16, 0x6d9d6122)
+      b = step3(b, c, d, a, x14, 23, 0xfde5380c)
+      a = step3(a, b, c, d, x1, 4, 0xa4beea44)
+      d = step3(d, a, b, c, x4, 11, 0x4bdecfa9)
+      c = step3(c, d, a, b, x7, 16, 0xf6bb4b60)
+      b = step3(b, c, d, a, x10, 23, 0xbebfbc70)
+      a = step3(a, b, c, d, x13, 4, 0x289b7ec6)
+      d = step3(d, a, b, c, x0, 11, 0xeaa127fa)
+      c = step3(c, d, a, b, x3, 16, 0xd4ef3085)
+      b = step3(b, c, d, a, x6, 23, 0x04881d05)
+      a = step3(a, b, c, d, x9, 4, 0xd9d4d039)
+      d = step3(d, a, b, c, x12, 11, 0xe6db99e5)
+      c = step3(c, d, a, b, x15, 16, 0x1fa27cf8)
+      b = step3(b, c, d, a, x2, 23, 0xc4ac5665)
+
+      a = step4(a, b, c, d, x0, 6, 0xf4292244)
+      d = step4(d, a, b, c, x7, 10, 0x432aff97)
+      c = step4(c, d, a, b, x14, 15, 0xab9423a7)
+      b = step4(b, c, d, a, x5, 21, 0xfc93a039)
+      a = step4(a, b, c, d, x12, 6, 0x655b59c3)
+      d = step4(d, a, b, c, x3, 10, 0x8f0ccc92)
+      c = step4(c, d, a, b, x10, 15, 0xffeff47d)
+      b = step4(b, c, d, a, x1, 21, 0x85845dd1)
+      a = step4(a, b, c, d, x8, 6, 0x6fa87e4f)
+      d = step4(d, a, b, c, x15, 10, 0xfe2ce6e0)
+      c = step4(c, d, a, b, x6, 15, 0xa3014314)
+      b = step4(b, c, d, a, x13, 21, 0x4e0811a1)
+      a = step4(a, b, c, d, x4, 6, 0xf7537e82)
+      d = step4(d, a, b, c, x11, 10, 0xbd3af235)
+      c = step4(c, d, a, b, x2, 15, 0x2ad7d2bb)
+      b = step4(b, c, d, a, x9, 21, 0xeb86d391)
+
+      state(0) += a
+      state(1) += b
+      state(2) += c
+      state(3) += d
     }
   }
 
   object MD5 {
+    private val initial: Array[Int] =
+      Array(0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476)
 
-    /** The shift amounts of each step (RFC 1321, section 3.4). */
-    private val S: Array[Int] = {
-      val shifts =
-        Array(7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21)
-      val s = new Array[Int](64)
-      var i = 0
-      while (i < 64) {
-        s(i) = shifts((i / 16) * 4 + i % 4)
-        i += 1
-      }
-      s
-    }
+    // A step of each round. The next step needs the result as its `b`, so what
+    // depends on `b` is added last
 
-    /** floor(abs(sin(i + 1)) * 2^32) (RFC 1321, section 3.4). */
-    private val K: Array[Int] = Array(
-      0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a,
-      0xa8304613, 0xfd469501, 0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be,
-      0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821, 0xf61e2562, 0xc040b340,
-      0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
-      0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8,
-      0x676f02d9, 0x8d2a4c8a, 0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c,
-      0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70, 0x289b7ec6, 0xeaa127fa,
-      0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
-      0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92,
-      0xffeff47d, 0x85845dd1, 0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1,
-      0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391
-    )
+    @alwaysinline private def step1(
+        a: Int,
+        b: Int,
+        c: Int,
+        d: Int,
+        x: Int,
+        s: Int,
+        k: Int
+    ): Int = b + Integer.rotateLeft((a + k + x) + (d ^ (b & (c ^ d))), s)
+
+    @alwaysinline private def step2(
+        a: Int,
+        b: Int,
+        c: Int,
+        d: Int,
+        x: Int,
+        s: Int,
+        k: Int
+    ): Int = b + Integer.rotateLeft((a + k + x + (c & ~d)) + (b & d), s)
+
+    @alwaysinline private def step3(
+        a: Int,
+        b: Int,
+        c: Int,
+        d: Int,
+        x: Int,
+        s: Int,
+        k: Int
+    ): Int = b + Integer.rotateLeft((a + k + x) + (b ^ (c ^ d)), s)
+
+    @alwaysinline private def step4(
+        a: Int,
+        b: Int,
+        c: Int,
+        d: Int,
+        x: Int,
+        s: Int,
+        k: Int
+    ): Int = b + Integer.rotateLeft((a + k + x) + (c ^ (b | ~d)), s)
   }
 
   /** SHA-1 (FIPS 180-4, section 6.1). */
-  final class SHA1 extends BlockDigest("SHA-1", 20, 64, false) {
-    private var state = new Array[Int](5)
-    // The message schedule, null until it is needed
-    private var w: Array[Int] = null
-
-    resetState()
-
-    override protected def resetState(): Unit = {
-      state(0) = 0x67452301
-      state(1) = 0xefcdab89
-      state(2) = 0x98badcfe
-      state(3) = 0x10325476
-      state(4) = 0xc3d2e1f0
-    }
-
-    override protected def cloneArrays(): Unit = {
-      state = state.clone()
-      w = null
-    }
-
+  final class SHA1 extends IntDigest("SHA-1", 20, SHA1.initial, false) {
     override protected def compress(
         data: Array[Byte],
         offset: Int,
@@ -359,11 +436,11 @@ private[security] object Digests {
         }
       }
 
-    private def compressBlock(block: Array[Byte], offset: Int): Unit = {
+    private def compressBlock(data: Array[Byte], offset: Int): Unit = {
       val w = this.w
       var t = 0
       while (t < 16) {
-        w(t) = intBE(block, offset + 4 * t)
+        w(t) = intBE(data, offset + 4 * t)
         t += 1
       }
       while (t < 80) {
@@ -424,33 +501,16 @@ private[security] object Digests {
       state(3) += d
       state(4) += e
     }
+  }
 
-    override protected def output(out: Array[Byte], offset: Int): Unit = {
-      putIntBE(state(0), out, offset)
-      putIntBE(state(1), out, offset + 4)
-      putIntBE(state(2), out, offset + 8)
-      putIntBE(state(3), out, offset + 12)
-      putIntBE(state(4), out, offset + 16)
-    }
+  object SHA1 {
+    private val initial: Array[Int] =
+      Array(0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0)
   }
 
   /** SHA-224 and SHA-256 (FIPS 180-4, sections 6.2 and 6.3). */
   final class SHA256(name: String, digestLength: Int, initial: Array[Int])
-      extends BlockDigest(name, digestLength, 64, false) {
-    private var state = new Array[Int](8)
-    // The message schedule, null until it is needed
-    private var w: Array[Int] = null
-
-    resetState()
-
-    override protected def resetState(): Unit =
-      System.arraycopy(initial, 0, state, 0, 8)
-
-    override protected def cloneArrays(): Unit = {
-      state = state.clone()
-      w = null
-    }
-
+      extends IntDigest(name, digestLength, initial, false) {
     override protected def compress(
         data: Array[Byte],
         offset: Int,
@@ -465,12 +525,12 @@ private[security] object Digests {
         }
       }
 
-    private def compressBlock(block: Array[Byte], offset: Int): Unit = {
+    private def compressBlock(data: Array[Byte], offset: Int): Unit = {
       val w = this.w
       val k = SHA256.K
       var t = 0
       while (t < 16) {
-        w(t) = intBE(block, offset + 4 * t)
+        w(t) = intBE(data, offset + 4 * t)
         t += 1
       }
       while (t < 64) {
@@ -520,17 +580,6 @@ private[security] object Digests {
       state(6) += g
       state(7) += h
     }
-
-    override protected def output(out: Array[Byte], offset: Int): Unit = {
-      putIntBE(state(0), out, offset)
-      putIntBE(state(1), out, offset + 4)
-      putIntBE(state(2), out, offset + 8)
-      putIntBE(state(3), out, offset + 12)
-      putIntBE(state(4), out, offset + 16)
-      putIntBE(state(5), out, offset + 20)
-      putIntBE(state(6), out, offset + 24)
-      if (digestLength == 32) putIntBE(state(7), out, offset + 28)
-    }
   }
 
   object SHA256 {
@@ -564,18 +613,31 @@ private[security] object Digests {
    */
   final class SHA512(name: String, digestLength: Int, initial: Array[Long])
       extends BlockDigest(name, digestLength, 128, false) {
-    private var state = new Array[Long](8)
+    private var state: Array[Long] = initial.clone()
     // The message schedule, null until it is needed
     private var w: Array[Long] = null
 
-    resetState()
-
     override protected def resetState(): Unit =
-      System.arraycopy(initial, 0, state, 0, 8)
+      ffi.memcpy(
+        toRawPtr(state.at(0)),
+        toRawPtr(initial.at(0)),
+        castIntToRawSizeUnsigned(8 * initial.length)
+      )
 
     override protected def cloneArrays(): Unit = {
       state = state.clone()
       w = null
+    }
+
+    override protected def output(out: Array[Byte], offset: Int): Unit = {
+      // SHA-512/224 has only half of its last word
+      var i = 0
+      while (4 * i < digestLength) {
+        val word = state(i >> 1)
+        val half = if ((i & 1) == 0) word >>> 32 else word
+        putIntBE(half.toInt, out, offset + 4 * i)
+        i += 1
+      }
     }
 
     override protected def compress(
@@ -592,13 +654,13 @@ private[security] object Digests {
         }
       }
 
-    private def compressBlock(block: Array[Byte], offset: Int): Unit = {
+    private def compressBlock(data: Array[Byte], offset: Int): Unit = {
       import java.lang.Long.rotateRight
       val w = this.w
       val k = SHA512.K
       var t = 0
       while (t < 16) {
-        w(t) = longBE(block, offset + 8 * t)
+        w(t) = longBE(data, offset + 8 * t)
         t += 1
       }
       while (t < 80) {
@@ -643,26 +705,6 @@ private[security] object Digests {
       state(5) += f
       state(6) += g
       state(7) += h
-    }
-
-    override protected def output(out: Array[Byte], offset: Int): Unit = {
-      var i = 0
-      while (8 * i < digestLength) {
-        putWord(state(i), out, offset, 8 * i)
-        i += 1
-      }
-    }
-
-    /** Writes the bytes of the word at `at` of the digest which it keeps,
-     *  big-endian.
-     */
-    private def putWord(v: Long, out: Array[Byte], offset: Int, at: Int) = {
-      var i = at
-      val end = Math.min(at + 8, digestLength)
-      while (i < end) {
-        out(offset + i) = (v >>> (56 - 8 * (i - at))).toByte
-        i += 1
-      }
     }
   }
 

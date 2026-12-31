@@ -40,23 +40,12 @@ class ProviderTest {
     )
   }
 
-  @Test def builtinAlgorithms(): Unit =
-    assertTrue(
-      Security
-        .getAlgorithms("messagedigest")
-        .containsAll(
-          ju.Arrays.asList(
-            "MD5",
-            "SHA-1",
-            "SHA-224",
-            "SHA-256",
-            "SHA-384",
-            "SHA-512",
-            "SHA-512/224",
-            "SHA-512/256"
-          )
-        )
+  @Test def builtinAlgorithms(): Unit = {
+    val names = Security.getAlgorithms("messagedigest")
+    MessageDigestTest.algorithms.foreach(alg =>
+      assertTrue(alg, names.contains(alg))
     )
+  }
 
   @Test def providerWhichIsNotInstalled(): Unit = {
     val p = new TestProvider("SN-NotInstalled")

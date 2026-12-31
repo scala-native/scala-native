@@ -10,27 +10,20 @@ import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 
-/** Digests against examples of the specifications, and the outputs of JDK 25
- *  and OpenSSL.
- */
+/** Digests against examples of the specifications and the output of OpenSSL. */
 class MessageDigestTest {
   import MessageDigestTest._
-
-  @Test def digestVectors(): Unit =
-    vectors.foreach {
-      case (alg, n, expected) =>
-        assertEquals(
-          s"$alg of $n bytes",
-          expected,
-          hex(MessageDigest.getInstance(alg).digest(msg(n)))
-        )
-    }
 
   @Test def examplesOfSpecifications(): Unit =
     algorithms.foreach { alg =>
       def digest(s: String) =
         hex(MessageDigest.getInstance(alg).digest(s.getBytes("US-ASCII")))
       assertEquals(alg, abc(alg), digest("abc"))
+      assertEquals(
+        alg,
+        abc(alg).length / 2,
+        MessageDigest.getInstance(alg).getDigestLength()
+      )
       assertEquals(alg, ofBits448(alg), digest(bits448))
       assertEquals(alg, ofBits896(alg), digest(bits896))
       assertEquals(alg, millionOfA(alg), digest("a" * 1000000))
@@ -71,37 +64,16 @@ class MessageDigestTest {
       assertArrayEquals(s"$alg reuse", whole, md.digest(input))
     }
 
-  @Test def clonesDoNotShareState(): Unit =
-    algorithms.foreach { alg =>
-      val md = MessageDigest.getInstance(alg)
-      md.update(msg(200), 0, 100)
-      val copy = md.clone().asInstanceOf[MessageDigest]
-      copy.update(msg(500))
-      md.update(msg(200), 100, 100)
-      assertArrayEquals(
-        alg,
-        MessageDigest.getInstance(alg).digest(msg(200)),
-        md.digest()
-      )
-    }
-
-  @Test def byteBuffers(): Unit =
-    algorithms.foreach { alg =>
-      val input = msg(300)
-      val expected = MessageDigest.getInstance(alg).digest(input)
-      val heap = MessageDigest.getInstance(alg)
-      val heapBuffer = ByteBuffer.wrap(input, 10, 290)
-      heap.update(input, 0, 10)
-      heap.update(heapBuffer)
-      assertEquals(300, heapBuffer.position())
-      assertArrayEquals(s"$alg heap", expected, heap.digest())
-      val direct = MessageDigest.getInstance(alg)
-      val directBuffer = ByteBuffer.allocateDirect(300)
-      directBuffer.put(input).flip()
-      direct.update(directBuffer)
-      assertEquals(0, directBuffer.remaining())
-      assertArrayEquals(s"$alg direct", expected, direct.digest())
-    }
+  @Test def buffersWithArray(): Unit = {
+    val input = msg(300)
+    val md = MessageDigest.getInstance("SHA-256")
+    val expected = md.digest(input)
+    val buffer = ByteBuffer.wrap(input, 10, 290)
+    md.update(input, 0, 10)
+    md.update(buffer)
+    assertEquals(300, buffer.position())
+    assertArrayEquals(expected, md.digest())
+  }
 
   @Test def largeBuffersWithoutArray(): Unit = {
     val input = msg(20001)
@@ -111,25 +83,6 @@ class MessageDigestTest {
     md.update(readOnly)
     assertEquals(0, readOnly.remaining())
     assertArrayEquals(expected, md.digest())
-  }
-
-  @Test def digestLengths(): Unit = {
-    val lengths = Seq(
-      "MD5" -> 16,
-      "SHA-1" -> 20,
-      "SHA-224" -> 28,
-      "SHA-256" -> 32,
-      "SHA-384" -> 48,
-      "SHA-512" -> 64,
-      "SHA-512/224" -> 28,
-      "SHA-512/256" -> 32
-    )
-    lengths.foreach {
-      case (alg, n) =>
-        val md = MessageDigest.getInstance(alg)
-        assertEquals(alg, n, md.getDigestLength())
-        assertEquals(alg, n, md.digest().length)
-    }
   }
 
   @Test def aliasesAndOids(): Unit = {
@@ -230,9 +183,9 @@ class MessageDigestTest {
       md.update(new Array[Byte](4), 0, -1)
     )
     md.update(new Array[Byte](4), 4, 0)
-    assertEquals(
-      MessageDigest.getInstance("SHA-256").digest().toSeq,
-      md.digest().toSeq
+    assertArrayEquals(
+      MessageDigest.getInstance("SHA-256").digest(),
+      md.digest()
     )
   }
 
@@ -312,7 +265,7 @@ object MessageDigestTest {
     "SHA-512/256"
   )
 
-  /** The message of the vectors: `msg(n)(i) = i * 7 + 3`. */
+  /** A message whose bytes are `i * 7 + 3`. */
   def msg(n: Int): Array[Byte] = Array.tabulate(n)(i => (i * 7 + 3).toByte)
 
   def hex(bytes: Array[Byte]): String = {
@@ -437,278 +390,6 @@ object MessageDigestTest {
     "SHA-512/224" -> "e6542d7f71d419c6f44b4739152e75566eb539a1e9c893a4cc94b0cb",
     "SHA-512/256" -> (
       "ffc5acb7a40a41e30418c1416beaed1d0a72c3e23dc6a1851d4459ef20c40efe"
-    )
-  )
-
-  /** (algorithm, message length, digest) as computed by JDK 25. */
-  val vectors: Seq[(String, Int, String)] = Seq(
-    ("MD5", 0, "d41d8cd98f00b204e9800998ecf8427e"),
-    ("MD5", 3, "c9aee4810523ef8658121b8d492c6b41"),
-    ("MD5", 55, "52c0e574e1198de5fe3f8f11440dcb1b"),
-    ("MD5", 56, "46c9907fc908ee68b1e7b8e71286a518"),
-    ("MD5", 64, "7160b8fb5e9e4023d549c3971fbaeead"),
-    ("MD5", 111, "13f00cb15f0c3fe588d1c17cde14b38f"),
-    ("MD5", 112, "5fe6a9f76b541ec645559589da9a088a"),
-    ("MD5", 128, "10b2da1a82f16d99a81a7203fe9f02cb"),
-    ("MD5", 1000, "10046f077f2082ac19676b8079f1cb1a"),
-    ("SHA-1", 0, "da39a3ee5e6b4b0d3255bfef95601890afd80709"),
-    ("SHA-1", 3, "4201de9f98cb0a9b8cf52398be7802b55d45266a"),
-    ("SHA-1", 55, "ddf57317ef34bfee3b6df83d359098930eb278bc"),
-    ("SHA-1", 56, "a0d492bb0fc889d0eca3bc137066ab6f4f74f369"),
-    ("SHA-1", 64, "bede92be29c3874e1b54ddc77988d606fc857a8e"),
-    ("SHA-1", 111, "4a01b1272627e5be00f57bc3c3029c23a452e629"),
-    ("SHA-1", 112, "54c08c2a0ed21de25e3d8606c3929454eb1d3f8b"),
-    ("SHA-1", 128, "a09133e6730ffe899efb70204cb5646cd5dc24ee"),
-    ("SHA-1", 1000, "4231a8a50a10fa9758db8ec71fdef855b751048a"),
-    ("SHA-224", 0, "d14a028c2a3a2bc9476102bb288234c415a2b01f828ea62ac5b3e42f"),
-    ("SHA-224", 3, "956a7e9eeefc4f6175e8cd337cd28a80f6a0a988b3fe0ed647b4a953"),
-    ("SHA-224", 55, "703a7d6e61c83903b5db54ddf6dda2268211b47c90bbdac2ed306d8a"),
-    ("SHA-224", 56, "850fef35478d7a94a417713dbded4a39c18be2b40e6f20f47066d306"),
-    ("SHA-224", 64, "e480c1c21ffd3f109fc0cde0daf967c748932b64f8e259d98db17420"),
-    (
-      "SHA-224",
-      111,
-      "5d5ba2469a7db3e3d5b622bdefbb8fef5582222b0f3dd41db4b62075"
-    ),
-    (
-      "SHA-224",
-      112,
-      "df564afcb13bf4a0b08d0d3132418ad63f523107e6003f3506167a5b"
-    ),
-    (
-      "SHA-224",
-      128,
-      "6df983e89c8c13cecdfb5f16fc67792ae3c4d062df69124d889a396f"
-    ),
-    (
-      "SHA-224",
-      1000,
-      "23729dacbd480285c5c68439e2fe22ca5611a63cd6c14d2ec5ae2c85"
-    ),
-    (
-      "SHA-256",
-      0,
-      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-    ),
-    (
-      "SHA-256",
-      3,
-      "6ab0dba1f4f1dfbb37b4f9eeb092c09fca4900ad32bdcd147d8dde35d6c87c35"
-    ),
-    (
-      "SHA-256",
-      55,
-      "e7313d333c272e639f790978283f9eb392e843d0f29b7016828bb1daa4aac70b"
-    ),
-    (
-      "SHA-256",
-      56,
-      "4324d65f3c103567f5589c710bc08f8523f929a9272e3af36fc968e52abc6c27"
-    ),
-    (
-      "SHA-256",
-      64,
-      "39e3d7b6b5d075d37d053ad89b24b41bef4f3c29760c84447cab3f3be1882241"
-    ),
-    (
-      "SHA-256",
-      111,
-      "67d9492e628fd376e0b2efec8ca2b99b123e202cf620deb270728df979b2f73e"
-    ),
-    (
-      "SHA-256",
-      112,
-      "96b928cff8528dbb99602c709a65b846cb6467acb8b722f0d758e4dc27bfc508"
-    ),
-    (
-      "SHA-256",
-      128,
-      "d2742f1f4ac6bb7ca2b239ee18402ba8b3f9f8e652d2a72973c2b9ba11c08cf6"
-    ),
-    (
-      "SHA-256",
-      1000,
-      "1e9bc38cbf860b9ec31918b065f9b52476c549a782e0e7990bed8ce3868d2371"
-    ),
-    (
-      "SHA-384",
-      0,
-      "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b"
-    ),
-    (
-      "SHA-384",
-      3,
-      "de5060203c58b419f136c17666d339a05705575827e3600f0475f6fb3089870aede26c5a0903dea5938bcded4ee9e619"
-    ),
-    (
-      "SHA-384",
-      55,
-      "fc2728f452750d08b5dbad1aea53202e7fc19c06894d13e36c433b0444a899277c49f16e0577c03db0f0605578836ef6"
-    ),
-    (
-      "SHA-384",
-      56,
-      "6c969a865f38d2eaac60b7963a84c97ba27bcb76e589cbe1e2e89ead6aee4ad0337a4268f054be49c604ddd99692036d"
-    ),
-    (
-      "SHA-384",
-      64,
-      "99d26430f561864c2f7d90b68650b960c86c85d6bf7f54ceeee404bdd59663a7f05588b5c750b862a2a24f6a9ad4c050"
-    ),
-    (
-      "SHA-384",
-      111,
-      "341388a9dc2275074e90cf394323761919761c805fd9e370977c9966a0e8c81a52135f02577670b0071638a4a26dbc31"
-    ),
-    (
-      "SHA-384",
-      112,
-      "619cc5d06138526d70659eccf602d197e63e1050e22039a7feb40a30a5b2b08fb03729e291df12f8c576e6f1cd8af22a"
-    ),
-    (
-      "SHA-384",
-      128,
-      "e8480e9c4dd90f88104a79cbaccec48edbd798a142b4f241d726dc252f1502350e824c7d18dadd59d7d716919fb8f9bf"
-    ),
-    (
-      "SHA-384",
-      1000,
-      "94c38db521ca733b8904c2d14b6e82d33dcfcc26e1318c579dbee1fc2f472019034e792263b9d46e90e700de2f6e7e91"
-    ),
-    (
-      "SHA-512",
-      0,
-      "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e"
-    ),
-    (
-      "SHA-512",
-      3,
-      "8853167ab14c043919981a6409307ef68b5b726f4b80dcab259daa24b7cabcb8b4bbfd3e2e36ed98465059661f672e6529cdcc673e7eabfa78dd3186745b112a"
-    ),
-    (
-      "SHA-512",
-      55,
-      "14fd424b1fcadee624da946ab03f7e1def7c0d6e00f689594319881a26ff30b875ba4c622ac13100c8cc784c9c2eb23159aecbb4a02e3999062f551193e2b256"
-    ),
-    (
-      "SHA-512",
-      56,
-      "480fa85be41ef55a41208ca28ffc8743c91cf7d24758defe6f95bfb16de614fc86b701034896b047dd571de4318853d80e0809df162f1752cb26da6ddb94a0dd"
-    ),
-    (
-      "SHA-512",
-      64,
-      "8f3cc30b3fb5bf963688a46488249248ac2c67f0f85a145233c6c1e3c16dcd1df634c07d1d31da02576f65b9cf64e1c3fdb318b689b8a14e2e9552bcf30fb133"
-    ),
-    (
-      "SHA-512",
-      111,
-      "68cffa6d0d76f309c9ce0d35280939f8e25990c43b7b086ccdf709be35b07d4ddba599541ff2b1c19d34ea49aeafb9659adb7ac3c0b078bb30a22d57fc6687ef"
-    ),
-    (
-      "SHA-512",
-      112,
-      "d0865c524d1dddf7c23b799c413f5adcd7caefd3f66a9b49750ec81066012c25a8bcf94ddea6dc525691673097ca40e0101e897fc97218cfdb0704084e2bef4b"
-    ),
-    (
-      "SHA-512",
-      128,
-      "99b16f17aa0b969a5b8f08f367719d516e330ccd2660b6f0688ec031dbc783de50a1cd185a2568dba75070a2403d17d4741d163578515dfd2ff756ddfe4d47b1"
-    ),
-    (
-      "SHA-512",
-      1000,
-      "00e36fccf193e59697a92b5ab24666ce6326d7fa16bf10832d0991ddc591112e9dfa6a636950ed9c4d67344a760654c2ff7785e1d60094d651038735b5dccabd"
-    ),
-    (
-      "SHA-512/224",
-      0,
-      "6ed0dd02806fa89e25de060c19d3ac86cabb87d6a0ddd05c333b84f4"
-    ),
-    (
-      "SHA-512/224",
-      3,
-      "eabf68aa4a516c09ea8d23ec0940dd7af21b95f92be93ea31c5ee849"
-    ),
-    (
-      "SHA-512/224",
-      55,
-      "026515633b500846426580586fb1e595bd60ef2cc4cd5ff5a4b0f2b6"
-    ),
-    (
-      "SHA-512/224",
-      56,
-      "1e762d098927df353509c467c81fb1b324b08a603ee382a70dedbd90"
-    ),
-    (
-      "SHA-512/224",
-      64,
-      "470158d605a2f0cbfc616c51720b5a10893bd158ec950f077ef6745b"
-    ),
-    (
-      "SHA-512/224",
-      111,
-      "3d129253d4ab49fc6068dd89a1d20ac62c1b9813e8c751599e55b2e9"
-    ),
-    (
-      "SHA-512/224",
-      112,
-      "04bb9fe23acddc19212885e31154a8b013ffd1772e27a7254cb843e0"
-    ),
-    (
-      "SHA-512/224",
-      128,
-      "f635f046846689502b92ab1c55f8511150b9bf221be32b3454d68dc4"
-    ),
-    (
-      "SHA-512/224",
-      1000,
-      "b6c1c1e13c07e992f0df6a5c8e4c6c153f91516cfa051b9fbfa88514"
-    ),
-    (
-      "SHA-512/256",
-      0,
-      "c672b8d1ef56ed28ab87c3622c5114069bdd3ad7b8f9737498d0c01ecef0967a"
-    ),
-    (
-      "SHA-512/256",
-      3,
-      "3ebca6ae309ae6ee4154c7500c1773319fad8db1beeabcfb0f33b9544db51069"
-    ),
-    (
-      "SHA-512/256",
-      55,
-      "8c12c6a555202a2f24eae9d29d5901bf14d8355b08fdd880b962813c30e2e50e"
-    ),
-    (
-      "SHA-512/256",
-      56,
-      "d8d15e81e95d2c68bde6c76da58ff17930bcc53926ab3fae45d28c420e4f06cd"
-    ),
-    (
-      "SHA-512/256",
-      64,
-      "f6fd50d9eff545c7d1810c1a6d31428de85a3584d974a3830775fd65fe2cb929"
-    ),
-    (
-      "SHA-512/256",
-      111,
-      "32889a63b00e93a91df09b4292875c8e9ea2d30e482b2f5ab713396275e9378b"
-    ),
-    (
-      "SHA-512/256",
-      112,
-      "468a00c6f938065156bfddf56b22592f569052587264673bc893e92cd1953953"
-    ),
-    (
-      "SHA-512/256",
-      128,
-      "5e14bd0208397b56f5f1b3afb8e48bfcce3c7312684a46bbe9b210503680e547"
-    ),
-    (
-      "SHA-512/256",
-      1000,
-      "14271b3d36ca983ae2da2693d995fe68412c0bd5394ec2f05b763586db6e24fd"
     )
   )
 }

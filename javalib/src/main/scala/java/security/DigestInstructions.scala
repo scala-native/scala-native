@@ -24,10 +24,10 @@ private[security] object DigestInstructions {
       count: Int
   ): Boolean =
     if (CpuFeatures.has(AArch64.sha2)) {
-      OnArm.sha1(state, data.at(offset), count)
+      OnArm.sha1(state, data, offset, count)
       true
     } else if (CpuFeatures.has(X86.sha) && CpuFeatures.has(X86.sse41)) {
-      OnX86.sha1(state, data.at(offset), count)
+      OnX86.sha1(state, data, offset, count)
       true
     } else false
 
@@ -38,11 +38,10 @@ private[security] object DigestInstructions {
       count: Int
   ): Boolean =
     if (CpuFeatures.has(AArch64.sha2)) {
-      val k = Digests.SHA256.K
-      OnArm.sha256(state, k.at(0), k.length, data.at(offset), count)
+      OnArm.sha256(state, data, offset, count)
       true
     } else if (CpuFeatures.has(X86.sha) && CpuFeatures.has(X86.sse41)) {
-      OnX86.sha256(state, Digests.SHA256.K.at(0), data.at(offset), count)
+      OnX86.sha256(state, data, offset, count)
       true
     } else false
 
@@ -53,9 +52,17 @@ private[security] object DigestInstructions {
       count: Int
   ): Boolean =
     if (CpuFeatures.has(AArch64.sha3)) {
-      OnArm.sha512(state, Digests.SHA512.K.at(0), data.at(offset), count)
+      OnArm.sha512(state, data, offset, count)
       true
     } else false
+
+  // Methods take arrays, and do not keep pointers in variables, because the
+  // pointers would be boxed
+
+  @alwaysinline private def ints(p: Ptr[Byte]): Int32x4 = {
+    val v = Int8x16.load(p)
+    v.shuffle(v, 3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12).asInt32x4
+  }
 
   /** The Cryptographic Extension of AArch64. */
   private object OnArm {
@@ -98,12 +105,6 @@ private[security] object DigestInstructions {
     }
     import Intrinsics._
 
-    @alwaysinline private def ints(p: Ptr[Byte]): Int32x4 = {
-      val v = Int8x16.load(p)
-      v.shuffle(v, 3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12)
-        .asInt32x4
-    }
-
     @alwaysinline private def longs(p: Ptr[Byte]): Int64x2 = {
       val v = Int8x16.load(p)
       v.shuffle(v, 7, 6, 5, 4, 3, 2, 1, 0, 15, 14, 13, 12, 11, 10, 9, 8)
@@ -111,16 +112,22 @@ private[security] object DigestInstructions {
     }
 
     @targetFeatures(AArch64.sha2)
-    def sha1(state: Array[Int], data: Ptr[Byte], count: Int): Unit = {
+    def sha1(
+        state: Array[Int],
+        data: Array[Byte],
+        offset: Int,
+        count: Int
+    ): Unit = {
       var abcd = Int32x4.load(state, 0)
       var e = state(4)
       val k0 = Int32x4.splat(0x5a827999)
       val k1 = Int32x4.splat(0x6ed9eba1)
       val k2 = Int32x4.splat(0x8f1bbcdc)
       val k3 = Int32x4.splat(0xca62c1d6)
-      var block = data
-      var n = count
-      while (n > 0) {
+      val first = data.at(offset)
+      var n = 0
+      while (n < count) {
+        val block = first + 64 * n
         val previousAbcd = abcd
         val previousE = e
         var w0 = ints(block)
@@ -179,8 +186,7 @@ private[security] object DigestInstructions {
         }
         abcd = abcd + previousAbcd
         e += previousE
-        block += 64
-        n -= 1
+        n += 1
       }
       abcd.store(state, 0)
       state(4) = e
@@ -191,16 +197,18 @@ private[security] object DigestInstructions {
     @targetFeatures(AArch64.sha2)
     def sha256(
         state: Array[Int],
-        k: Ptr[Int],
-        rounds: Int,
-        data: Ptr[Byte],
+        data: Array[Byte],
+        offset: Int,
         count: Int
     ): Unit = {
+      val k = Digests.SHA256.K.at(0)
+      val rounds = Digests.SHA256.K.length
       var abcd = Int32x4.load(state, 0)
       var efgh = Int32x4.load(state, 4)
-      var block = data
-      var n = count
-      while (n > 0) {
+      val first = data.at(offset)
+      var n = 0
+      while (n < count) {
+        val block = first + 64 * n
         val previousAbcd = abcd
         val previousEfgh = efgh
         var w0 = ints(block)
@@ -222,8 +230,7 @@ private[security] object DigestInstructions {
         }
         abcd = abcd + previousAbcd
         efgh = efgh + previousEfgh
-        block += 64
-        n -= 1
+        n += 1
       }
       abcd.store(state, 0)
       efgh.store(state, 4)
@@ -232,17 +239,19 @@ private[security] object DigestInstructions {
     @targetFeatures(AArch64.sha3)
     def sha512(
         state: Array[Long],
-        k: Ptr[Long],
-        data: Ptr[Byte],
+        data: Array[Byte],
+        offset: Int,
         count: Int
     ): Unit = {
+      val k = Digests.SHA512.K.at(0)
       var ab = Int64x2.load(state, 0)
       var cd = Int64x2.load(state, 2)
       var ef = Int64x2.load(state, 4)
       var gh = Int64x2.load(state, 6)
-      var block = data
-      var n = count
-      while (n > 0) {
+      val first = data.at(offset)
+      var n = 0
+      while (n < count) {
+        val block = first + 128 * n
         val previousAb = ab
         val previousCd = cd
         val previousEf = ef
@@ -289,8 +298,7 @@ private[security] object DigestInstructions {
         cd = cd + previousCd
         ef = ef + previousEf
         gh = gh + previousGh
-        block += 128
-        n -= 1
+        n += 1
       }
       ab.store(state, 0)
       cd.store(state, 2)
@@ -332,20 +340,20 @@ private[security] object DigestInstructions {
         .asInt32x4
     }
 
-    @alwaysinline private def ints(p: Ptr[Byte]): Int32x4 = {
-      val v = Int8x16.load(p)
-      v.shuffle(v, 3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12)
-        .asInt32x4
-    }
-
     @targetFeatures(X86.sha, X86.sse41)
-    def sha1(state: Array[Int], data: Ptr[Byte], count: Int): Unit = {
+    def sha1(
+        state: Array[Int],
+        data: Array[Byte],
+        offset: Int,
+        count: Int
+    ): Unit = {
       val abcd = Int32x4.load(state, 0)
       var dcba = abcd.shuffle(abcd, 3, 2, 1, 0)
       var e = Int32x4(0, 0, 0, state(4))
-      var block = data
-      var n = count
-      while (n > 0) {
+      val first = data.at(offset)
+      var n = 0
+      while (n < count) {
+        val block = first + 64 * n
         val previousDcba = dcba
         val previousE = e
         var w0 = reversedInts(block)
@@ -401,8 +409,7 @@ private[security] object DigestInstructions {
         // The last one adds e of the previous block instead of a word
         e = sha1nexte(dcba, previousE)
         dcba = sha1rnds4(dcba, ew, 3) + previousDcba
-        block += 64
-        n -= 1
+        n += 1
       }
       dcba.shuffle(dcba, 3, 2, 1, 0).store(state, 0)
       state(4) = e(3)
@@ -411,17 +418,19 @@ private[security] object DigestInstructions {
     @targetFeatures(X86.sha, X86.sse41)
     def sha256(
         state: Array[Int],
-        k: Ptr[Int],
-        data: Ptr[Byte],
+        data: Array[Byte],
+        offset: Int,
         count: Int
     ): Unit = {
+      val k = Digests.SHA256.K.at(0)
       val abcd = Int32x4.load(state, 0)
       val efgh = Int32x4.load(state, 4)
       var feba = abcd.shuffle(efgh, 5, 4, 1, 0)
       var hgdc = abcd.shuffle(efgh, 7, 6, 3, 2)
-      var block = data
-      var n = count
-      while (n > 0) {
+      val first = data.at(offset)
+      var n = 0
+      while (n < count) {
+        val block = first + 64 * n
         val previousFeba = feba
         val previousHgdc = hgdc
         var w0 = ints(block)
@@ -446,8 +455,7 @@ private[security] object DigestInstructions {
         }
         feba = feba + previousFeba
         hgdc = hgdc + previousHgdc
-        block += 64
-        n -= 1
+        n += 1
       }
       feba.shuffle(hgdc, 3, 2, 7, 6).store(state, 0)
       feba.shuffle(hgdc, 1, 0, 5, 4).store(state, 4)
