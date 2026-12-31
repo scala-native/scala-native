@@ -42,6 +42,18 @@ class SimdTest extends CodeGenSpec {
       lines.exists(_.contains(expected))
     )
 
+  /** Checks the only line with `instruction`. */
+  private def assertAlignment(
+      lines: Seq[String],
+      instruction: String,
+      expected: Int
+  ): Unit = {
+    val found = lines.filter(_.contains(instruction))
+    assertEquals(s"$instruction in ${found.mkString("\n")}", 1, found.size)
+    val alignment = found.head.split(", ").find(_.startsWith("align "))
+    assertEquals(found.head, Some(s"align $expected"), alignment)
+  }
+
   @Test def operationsUseVectorTypes(): Unit = {
     val ir = llvmIR(Linux) {
       """|@extern object Intrinsics {
@@ -60,12 +72,11 @@ class SimdTest extends CodeGenSpec {
     }
     val compute = function(ir, "5Test$D7compute")
     assertContains(compute, "<4 x i32> @")
-    assertContains(compute, "load <4 x i32>, ptr")
-    assertContains(compute, "align 4")
+    assertAlignment(compute, "load <4 x i32>, ptr", 4)
     assertContains(compute, "add <4 x i32>")
     assertContains(compute, "shufflevector <4 x i32>")
     assertContains(compute, "call <4 x i32> @\"llvm.ctpop.v4i32\"(<4 x i32>")
-    assertContains(compute, "align 16")
+    assertAlignment(compute, "store <4 x i32>", 16)
     assertContains(compute, "icmp sgt <4 x i32>")
     assertContains(compute, "sext <4 x i1>")
   }
