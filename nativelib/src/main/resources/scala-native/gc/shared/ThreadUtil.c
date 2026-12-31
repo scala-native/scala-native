@@ -1,6 +1,8 @@
 #include "shared/ThreadUtil.h"
 #include <stdio.h>
 #include <limits.h>
+#include <stdatomic.h>
+#include <stdlib.h>
 
 INLINE
 bool thread_create(thread_t *ref, routine_fn routine, void *data) {
@@ -34,15 +36,6 @@ void thread_yield() {
     SwitchToThread();
 #else
     sched_yield();
-#endif
-}
-
-INLINE
-pid_t process_getid() {
-#ifdef _WIN32
-    return (pid_t)GetCurrentProcessId();
-#else
-    return (pid_t)getpid();
 #endif
 }
 
@@ -86,16 +79,35 @@ bool mutex_unlock(mutex_t *ref) {
 #endif
 }
 
-INLINE
-bool semaphore_open(semaphore_t *ref, char *name, unsigned int initValue) {
+// The semaphore is used only by this process and is never released.
+bool semaphore_init(semaphore_t *ref, unsigned int initValue) {
 #ifdef _WIN32
     HANDLE sem = CreateSemaphore(NULL, initValue, LONG_MAX, NULL);
     *ref = sem;
     return sem != NULL;
-#else
+#elif defined(__APPLE__)
+    // Unnamed semaphores are not supported. The name is limited to 31
+    // characters, and is unlinked at once as nothing else opens it.
+    static atomic_uint counter = 0;
+    char name[32];
+    snprintf(name, sizeof(name), "sn_%d_%u", getpid(),
+             atomic_fetch_add(&counter, 1));
     sem_t *sem = sem_open(name, O_CREAT | O_EXCL, 0644, initValue);
+    if (sem == SEM_FAILED)
+        return false;
     *ref = sem;
-    return sem != SEM_FAILED;
+    return sem_unlink(name) == 0;
+#else
+    // Named semaphores would need a mounted /dev/shm on Linux
+    sem_t *sem = malloc(sizeof(sem_t));
+    if (sem == NULL)
+        return false;
+    if (sem_init(sem, 0, initValue) != 0) {
+        free(sem);
+        return false;
+    }
+    *ref = sem;
+    return true;
 #endif
 }
 

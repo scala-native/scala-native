@@ -38,7 +38,6 @@ typedef DWORD thread_id;
 typedef HANDLE mutex_t;
 typedef HANDLE semaphore_t;
 typedef SRWLOCK rwlock_t;
-typedef int pid_t;
 #else
 typedef pthread_t thread_t;
 typedef pthread_t thread_id;
@@ -52,14 +51,12 @@ thread_id thread_getid();
 bool thread_equals(thread_id l, thread_id r);
 void thread_yield();
 
-pid_t process_getid();
-
 bool mutex_init(mutex_t *ref);
 bool mutex_lock(mutex_t *ref);
 bool mutex_tryLock(mutex_t *ref);
 bool mutex_unlock(mutex_t *ref);
 
-bool semaphore_open(semaphore_t *ref, char *name, unsigned int initValue);
+bool semaphore_init(semaphore_t *ref, unsigned int initValue);
 bool semaphore_wait(semaphore_t ref);
 bool semaphore_unlock(semaphore_t ref);
 
