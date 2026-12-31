@@ -26,9 +26,13 @@ void scalanative_blockableSignals(sigset_t *signals) {
 #endif
 }
 
-void scalanative_blockSignals(sigset_t *previous) {
+void scalanative_blockSignals(signal_mask_t *previous) {
     sigset_t signals;
     scalanative_blockableSignals(&signals);
     pthread_sigmask(SIG_BLOCK, &signals, previous);
+}
+
+void scalanative_restoreSignals(const signal_mask_t *previous) {
+    pthread_sigmask(SIG_SETMASK, previous, NULL);
 }
 #endif

@@ -47,6 +47,7 @@ typedef pthread_rwlock_t rwlock_t;
 typedef sem_t *semaphore_t;
 #endif
 
+// For threads of the runtime itself: signals are blocked in them
 bool thread_create(thread_t *ref, routine_fn routine, void *data);
 thread_id thread_getid();
 bool thread_equals(thread_id l, thread_id r);

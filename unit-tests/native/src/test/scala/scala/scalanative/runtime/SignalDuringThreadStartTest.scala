@@ -37,7 +37,7 @@ class SignalDuringThreadStartTest {
           psignal.kill(unistd.getpid(), sig)
           i += 1
         }
-        // Constant signals would keep interrupted sleeps from ending
+        // Leave the new threads time to make progress
         Thread.sleep(1)
       }
     )

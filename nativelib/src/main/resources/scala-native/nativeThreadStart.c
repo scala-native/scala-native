@@ -22,11 +22,11 @@ scalanative_thread_start_t scalanative_NativeThread_start_fn(void) {
 #ifndef _WIN32
 typedef struct {
     void *nativeThread;
-    sigset_t signalMask;
+    signal_mask_t signalMask;
 } NativeThreadStart;
 
-// Mask of the creator, until the thread restores it
-static SN_ThreadLocal const sigset_t *inheritedSignalMask = NULL;
+// Mask of the creator. NULL if started with scalanative_NativeThread_start_fn
+static SN_ThreadLocal const signal_mask_t *inheritedSignalMask = NULL;
 
 static void *startNativeThread(void *arg) {
     NativeThreadStart start = *(NativeThreadStart *)arg;
@@ -38,30 +38,27 @@ static void *startNativeThread(void *arg) {
     return result;
 }
 
-/* A signal handler written in Scala would attach a thread that is not yet
- * known to the runtime as an external one. Signals stay blocked from the
- * creation of the thread until scalanative_NativeThread_restoreSignals. */
+/* Signals stay blocked in the new thread until it is known to the runtime and
+ * calls scalanative_NativeThread_restoreSignals. */
 int scalanative_NativeThread_create(pthread_t *thread, pthread_attr_t *attr,
                                     void *nativeThread) {
     NativeThreadStart *start = malloc(sizeof(NativeThreadStart));
     if (start == NULL)
         return EAGAIN;
     start->nativeThread = nativeThread;
-    sigset_t signalMask;
+    signal_mask_t signalMask;
     scalanative_blockSignals(&signalMask);
     start->signalMask = signalMask;
     int status = scalanative_GC_pthread_create(
         thread, attr, (ThreadStartRoutine)startNativeThread, start);
-    pthread_sigmask(SIG_SETMASK, &signalMask, NULL);
+    scalanative_restoreSignals(&signalMask);
     if (status != 0)
         free(start);
     return status;
 }
 
 void scalanative_NativeThread_restoreSignals(void) {
-    // NULL if started with scalanative_NativeThread_start_fn
-    if (inheritedSignalMask != NULL)
-        pthread_sigmask(SIG_SETMASK, inheritedSignalMask, NULL);
+    scalanative_restoreSignals(inheritedSignalMask);
 }
 #endif
 

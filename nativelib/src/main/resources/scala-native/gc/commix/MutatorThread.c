@@ -11,6 +11,7 @@
 #include <stdatomic.h>
 #include <stdint.h>
 #include "shared/ThreadUtil.h"
+#include "signalMask.h"
 #include "shared/Log.h"
 #include <assert.h>
 
@@ -77,7 +78,10 @@ void MutatorThread_admit(MutatorThread *self) {
         return;
 #endif
     /* GC releases this lock while waiting for sweepers.
-     * Stay unmanaged until GC resumes the threads. */
+     * Stay unmanaged until GC resumes the threads. A signal
+     * handler would wait for the lock this thread holds. */
+    signal_mask_t signalMask;
+    scalanative_blockSignals(&signalMask);
     MutatorThreads_lockWrite();
 #ifdef SCALANATIVE_MULTITHREADING_ENABLED
     while (
@@ -89,6 +93,7 @@ void MutatorThread_admit(MutatorThread *self) {
 #endif
     MutatorThread_switchState(self, GC_MutatorThreadState_Managed);
     MutatorThreads_unlockWrite();
+    scalanative_restoreSignals(&signalMask);
 }
 
 void MutatorThreads_init() {

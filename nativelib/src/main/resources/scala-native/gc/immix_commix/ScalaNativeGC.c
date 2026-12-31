@@ -227,7 +227,7 @@ static BOOL CALLBACK ProxyThreadKey_init(PINIT_ONCE once, PVOID arg,
 // Also runs on pthread_exit, which does not return to the code below.
 static void ProxyThreadCleanup(void *unused) {
     (void)unused;
-    // A signal handler could not run managed code without the mutator
+    // Also covers pthread_exit
     scalanative_blockSignals(NULL);
     scalanative_StackOverflowGuards_close();
     if (currentMutatorThread != NULL)
