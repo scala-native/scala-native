@@ -455,13 +455,14 @@ class PipeTest {
     }
   }
 
-  /* Writes after the source closed fail without a SIGPIPE. The JDK on
-   * Windows may buffer the first writes (its pipe is a socket pair).
+  /* Writes after the source closed fail without a SIGPIPE. On Windows the
+   * pipe is a socket pair, so the first writes may be buffered.
    */
   @Test def blockingWriteAfterSourceClosedFailsWithoutSignal(): Unit =
     withPipe { p =>
       p.source().close()
-      val tries = if (Platform.executingInScalaNative) 1 else 1000
+      val tries =
+        if (Platform.executingInScalaNative && !Platform.isWindows) 1 else 1000
       assertThrows(
         classOf[IOException], {
           var i = 0
