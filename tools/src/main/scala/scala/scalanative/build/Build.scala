@@ -12,7 +12,7 @@ import scala.concurrent.duration.Duration
 import scala.util.{Properties, Success, Try}
 
 import scala.scalanative.codegen.llvm.CodeGen.IRGenerators
-import scala.scalanative.linker.ReachabilityAnalysis
+import scala.scalanative.linker.{ClassLoader, ReachabilityAnalysis}
 import scala.scalanative.util.Scope
 
 import ScalaNative._
@@ -136,16 +136,23 @@ object Build {
       // validate Config
       var config = Validator.validate(initialConfig)
       config.logger.debug(config.toString())
-      def linkNIRForEntries = ScalaNative.link(config, entries(config))
+      // Shared, so that linking again doesn't read the classpath again.
+      // Lazy, as opening it is a part of the first linking
+      lazy val classLoader = ClassLoader.fromDisk(config)
+      def loadNIRForEntries() =
+        ScalaNative.load(config, entries(config), classLoader)
 
-      linkNIRForEntries
-        .flatMap { linkerResult =>
-          val (updatedConfig, needsToReload) =
-            postReachabilityAnalysisConfigUpdate(config, linkerResult)
-          config = updatedConfig
-          if (needsToReload) linkNIRForEntries
-          else Future.successful(linkerResult)
+      loadNIRForEntries()
+        .flatMap {
+          case result: ReachabilityAnalysis.Result =>
+            val (updatedConfig, needsToReload) =
+              postReachabilityAnalysisConfigUpdate(config, result)
+            config = updatedConfig
+            if (needsToReload) loadNIRForEntries()
+            else Future.successful(result)
+          case failure => Future.successful(failure)
         }
+        .flatMap(ScalaNative.checkLinked(config, _))
         .flatMap(optimize(config, _))
         .flatMap { linkerResult =>
           ScalaNative
