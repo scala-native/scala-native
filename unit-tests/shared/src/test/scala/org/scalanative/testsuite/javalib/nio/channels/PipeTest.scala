@@ -6,24 +6,41 @@ import java.nio.channels._
 import java.nio.channels.spi.SelectorProvider
 
 import org.junit.Assert._
+import org.junit.Assume.assumeFalse
 import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
+import org.scalanative.testsuite.utils.Platform
 
 import scala.scalanative.junit.utils.AssumesHelper._
 
-/* I1: Pipe.open(), SinkChannel and SourceChannel in blocking and
- * non-blocking mode, with a Selector, and under async close and interrupt.
- */
-class PipeTest {
-  import NetChannelTestUtils._
+object PipeTest {
+  def assumePipeSupported(): Unit =
+    assumeFalse(
+      "Pipe is not yet supported on Windows",
+      Platform.executingInScalaNative && Platform.isWindows
+    )
 
-  private def withPipe[T](body: Pipe => T): T = {
-    assumeChannelsSupported()
+  def withPipe[T](body: Pipe => T): T = {
+    assumePipeSupported()
     val p = Pipe.open()
     try body(p)
     finally { p.sink().close(); p.source().close() }
   }
+
+  /** Writes to `sink` until a write throws. */
+  def writeForever(sink: Pipe.SinkChannel, chunk: Int = 1024 * 1024): Unit = {
+    val buf = ByteBuffer.allocate(chunk)
+    while (true) { buf.clear(); sink.write(buf) }
+  }
+}
+
+/* Pipe.open(), SinkChannel and SourceChannel in blocking and non-blocking
+ * mode, with a Selector, and under async close and interrupt.
+ */
+class PipeTest {
+  import NetChannelTestUtils._
+  import PipeTest._
 
   private def readFully(src: Pipe.SourceChannel, n: Int): ByteBuffer = {
     val buf = ByteBuffer.allocate(n)
@@ -70,7 +87,7 @@ class PipeTest {
   }
 
   @Test def providerOpensPipe(): Unit = {
-    assumeChannelsSupported()
+    assumePipeSupported()
     val p = SelectorProvider.provider().openPipe()
     try {
       p.sink().write(bytes("x"))
@@ -141,8 +158,7 @@ class PipeTest {
       assertArrayEquals(data, got.array())
     })
     assertEquals(size, p.sink().write(ByteBuffer.wrap(data)))
-    reader.awaitDone()
-    if (reader.failure != null) throw reader.failure
+    reader.assertSucceeded()
   }
 
   @Test def closingSinkGivesEndOfStreamAfterData(): Unit = withPipe { p =>
@@ -151,19 +167,6 @@ class PipeTest {
     assertEquals("tail", string(readFully(p.source(), 4)))
     assertEquals(-1, p.source().read(ByteBuffer.allocate(4)))
     assertTrue(p.source().isOpen())
-  }
-
-  @Test def writeAfterSourceClosedFails(): Unit = withPipe { p =>
-    p.source().close()
-    // The first write may still be buffered on some systems; a later one
-    // must fail, and the process must not die of SIGPIPE.
-    assertThrows(
-      classOf[IOException], {
-        var i = 0
-        while (i < 1000) { p.sink().write(bytes("x")); i += 1 }
-      }
-    )
-    assertTrue(p.sink().isOpen())
   }
 
   @Test def closedChannelsThrow(): Unit = withPipe { p =>
@@ -193,9 +196,7 @@ class PipeTest {
     )
     p.sink().write(bytes("z"))
     val buf = ByteBuffer.allocate(4)
-    val deadline = System.currentTimeMillis() + Bound
-    while (buf.position() == 0 && System.currentTimeMillis() < deadline)
-      p.source().read(buf)
+    assertEquals(1, p.source().read(buf))
     assertEquals("z", string(buf))
   }
 
@@ -210,18 +211,13 @@ class PipeTest {
     withPipe { p =>
       p.source().configureBlocking(false)
       p.sink().close()
-      val deadline = System.currentTimeMillis() + Bound
-      var n = 0
-      while (n == 0 && System.currentTimeMillis() < deadline)
-        n = p.source().read(ByteBuffer.allocate(1))
-      assertEquals(-1, n)
+      assertEquals(-1, p.source().read(ByteBuffer.allocate(1)))
     }
 
   // Selector
 
   @Test def sourceSelectsReadableWhenDataArrives(): Unit = withPipe { p =>
-    val sel = Selector.open()
-    try {
+    withSelector { sel =>
       p.source().configureBlocking(false)
       val key = p.source().register(sel, SelectionKey.OP_READ)
       assertEquals(0, sel.selectNow())
@@ -230,12 +226,11 @@ class PipeTest {
       assertTrue(sel.selectedKeys().contains(key))
       assertTrue(key.isReadable())
       assertEquals("r", string(readFully(p.source(), 1)))
-    } finally sel.close()
+    }
   }
 
   @Test def sinkSelectsWritableAndNotWhenFull(): Unit = withPipe { p =>
-    val sel = Selector.open()
-    try {
+    withSelector { sel =>
       p.sink().configureBlocking(false)
       val key = p.sink().register(sel, SelectionKey.OP_WRITE)
       assertEquals(1, sel.select(Bound))
@@ -255,24 +250,22 @@ class PipeTest {
       }
       assertEquals(1, ready)
       assertTrue(key.isWritable())
-    } finally sel.close()
+    }
   }
 
   @Test def sinkCloseMakesSourceKeyReady(): Unit = withPipe { p =>
-    val sel = Selector.open()
-    try {
+    withSelector { sel =>
       p.source().configureBlocking(false)
       val key = p.source().register(sel, SelectionKey.OP_READ)
       p.sink().close()
       assertEquals(1, sel.select(Bound))
       assertTrue(key.isReadable())
       assertEquals(-1, p.source().read(ByteBuffer.allocate(1)))
-    } finally sel.close()
+    }
   }
 
   @Test def sourceCloseMakesSinkKeyReady(): Unit = withPipe { p =>
-    val sel = Selector.open()
-    try {
+    withSelector { sel =>
       fill(p.sink())
       val key = p.sink().register(sel, SelectionKey.OP_WRITE)
       assertEquals(0, sel.selectNow())
@@ -280,12 +273,11 @@ class PipeTest {
       assertEquals(1, sel.select(Bound))
       assertTrue(key.isWritable())
       assertThrows(classOf[IOException], p.sink().write(bytes("x")))
-    } finally sel.close()
+    }
   }
 
   @Test def registerInBlockingModeFails(): Unit = withPipe { p =>
-    val sel = Selector.open()
-    try {
+    withSelector { sel =>
       assertThrows(
         classOf[IllegalBlockingModeException],
         p.source().register(sel, SelectionKey.OP_READ)
@@ -300,25 +292,23 @@ class PipeTest {
         classOf[IllegalBlockingModeException],
         p.source().configureBlocking(true)
       )
-    } finally sel.close()
+    }
   }
 
   @Test def closingRegisteredChannelCancelsKey(): Unit = withPipe { p =>
-    val sel = Selector.open()
-    try {
+    withSelector { sel =>
       p.source().configureBlocking(false)
       val key = p.source().register(sel, SelectionKey.OP_READ)
       p.source().close()
       assertFalse(key.isValid())
       sel.selectNow()
       assertFalse(sel.keys().contains(key))
-    } finally sel.close()
+    }
   }
 
   @Test def pipeEchoThroughSelector(): Unit = withPipe { p =>
     // One selector drives both ends: write when writable, read when readable.
-    val sel = Selector.open()
-    try {
+    withSelector { sel =>
       p.sink().configureBlocking(false)
       p.source().configureBlocking(false)
       val wk = p.sink().register(sel, SelectionKey.OP_WRITE)
@@ -346,10 +336,10 @@ class PipeTest {
         assertEquals((i % 251).toByte, in.get())
         i += 1
       }
-    } finally sel.close()
+    }
   }
 
-  // Async close and interrupt (N3/N4)
+  // Async close and interrupt
 
   @Test def closeWakesBlockedRead(): Unit = withPipe { p =>
     assumeMultithreadingIsEnabled()
@@ -363,10 +353,7 @@ class PipeTest {
 
   @Test def closeWakesBlockedWrite(): Unit = withPipe { p =>
     assumeMultithreadingIsEnabled()
-    val writer = new Blocked("writer")({
-      val buf = ByteBuffer.allocate(1024 * 1024)
-      while (true) { buf.clear(); p.sink().write(buf) }
-    })
+    val writer = new Blocked("writer")(writeForever(p.sink()))
     Thread.sleep(SettleMillis * 3)
     assertFalse(writer.done)
     p.sink().close()
@@ -386,10 +373,7 @@ class PipeTest {
 
   @Test def interruptClosesBlockedWriter(): Unit = withPipe { p =>
     assumeMultithreadingIsEnabled()
-    val writer = new Blocked("writer")({
-      val buf = ByteBuffer.allocate(1024 * 1024)
-      while (true) { buf.clear(); p.sink().write(buf) }
-    })
+    val writer = new Blocked("writer")(writeForever(p.sink()))
     Thread.sleep(SettleMillis * 3)
     writer.thread.interrupt()
     writer.assertFailedWith(classOf[ClosedByInterruptException])
@@ -413,19 +397,17 @@ class PipeTest {
     // Closing a registered channel while another thread selects must not
     // hang the selector (the key is cancelled and dropped next time).
     assumeMultithreadingIsEnabled()
-    val sel = Selector.open()
-    try {
+    withSelector { sel =>
       p.source().configureBlocking(false)
       p.source().register(sel, SelectionKey.OP_READ)
       val selecting = new Blocked("selector")(sel.select())
       Thread.sleep(SettleMillis)
       p.source().close()
       sel.wakeup()
-      selecting.awaitDone()
-      assertNull(selecting.failure)
+      selecting.assertSucceeded()
       sel.selectNow()
       assertTrue(sel.keys().isEmpty())
-    } finally sel.close()
+    }
   }
 
   @Test def concurrentReadersEachGetDistinctBytes(): Unit = withPipe { p =>
@@ -442,8 +424,7 @@ class PipeTest {
     }
     Thread.sleep(SettleMillis)
     p.sink().write(ByteBuffer.wrap(Array[Byte](1, 2, 3, 4)))
-    readers.foreach(_.awaitDone())
-    readers.foreach(r => if (r.failure != null) throw r.failure)
+    readers.foreach(_.assertSucceeded())
     val all = new java.util.TreeSet[Integer](got)
     assertEquals(4, all.size())
   }
@@ -452,20 +433,14 @@ class PipeTest {
    * close must end it however the two race.
    */
   @Test def closeRacingWithBlockedReadNeverHangs(): Unit = {
-    assumeChannelsSupported()
+    assumePipeSupported()
     assumeMultithreadingIsEnabled()
     var i = 0
     while (i < 200) {
       val p = Pipe.open()
       try {
-        val started = new java.util.concurrent.CountDownLatch(1)
-        val reader = new Blocked(s"reader-$i")({
-          started.countDown()
-          p.source().read(ByteBuffer.allocate(4))
-        })
-        assertTrue(
-          started.await(Bound, java.util.concurrent.TimeUnit.MILLISECONDS)
-        )
+        val reader =
+          new Blocked(s"reader-$i")(p.source().read(ByteBuffer.allocate(4)))
         if ((i & 1) == 0) Thread.`yield`()
         p.source().close()
         reader.assertFailedWith(classOf[ClosedChannelException])
@@ -475,21 +450,14 @@ class PipeTest {
   }
 
   @Test def closeRacingWithBlockedWriteNeverHangs(): Unit = {
-    assumeChannelsSupported()
+    assumePipeSupported()
     assumeMultithreadingIsEnabled()
     var i = 0
     while (i < 50) {
       val p = Pipe.open()
       try {
-        val started = new java.util.concurrent.CountDownLatch(1)
-        val writer = new Blocked(s"writer-$i")({
-          started.countDown()
-          val buf = ByteBuffer.allocate(64 * 1024)
-          while (true) { buf.clear(); p.sink().write(buf) }
-        })
-        assertTrue(
-          started.await(Bound, java.util.concurrent.TimeUnit.MILLISECONDS)
-        )
+        val writer =
+          new Blocked(s"writer-$i")(writeForever(p.sink(), 64 * 1024))
         if ((i & 1) == 0) Thread.sleep(1)
         p.sink().close()
         writer.assertFailedWith(classOf[ClosedChannelException])
@@ -498,18 +466,17 @@ class PipeTest {
     }
   }
 
-  /* Writes after the source closed fail, and no SIGPIPE kills the process
-   * (the runtime does not ignore it). The first writes may still be
-   * buffered where a pipe is a socket pair (the JDK on Windows); once one
-   * fails, later plain and gather writes fail too.
+  /* Writes after the source closed fail without a SIGPIPE. The JDK on
+   * Windows may buffer the first writes (its pipe is a socket pair).
    */
   @Test def blockingWriteAfterSourceClosedFailsWithoutSignal(): Unit =
     withPipe { p =>
       p.source().close()
+      val tries = if (Platform.executingInScalaNative) 1 else 1000
       assertThrows(
         classOf[IOException], {
           var i = 0
-          while (i < 1000) {
+          while (i < tries) {
             p.sink().write(ByteBuffer.wrap(Array[Byte](1, 2, 3)))
             i += 1
           }
@@ -529,5 +496,6 @@ class PipeTest {
             )
           )
       )
+      assertTrue(p.sink().isOpen())
     }
 }
