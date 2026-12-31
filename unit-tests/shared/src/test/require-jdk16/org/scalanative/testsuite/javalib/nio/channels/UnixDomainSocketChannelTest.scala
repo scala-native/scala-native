@@ -31,6 +31,12 @@ class UnixDomainSocketChannelTest {
     Files.deleteIfExists(dir)
   }
 
+  private def entryCount(dir: Path): Long = {
+    val s = Files.list(dir)
+    try s.count()
+    finally s.close()
+  }
+
   private def withDir[T](body: Path => T): T = {
     val dir = tempDir()
     try body(dir)
@@ -153,12 +159,12 @@ class UnixDomainSocketChannelTest {
   }
 
   @Test def clientBindNullIsUnnamed(): Unit = withDir { dir =>
-    val before = Files.list(dir).count()
+    val before = entryCount(dir)
     val c = SocketChannel.open(StandardProtocolFamily.UNIX)
     try {
       c.bind(null)
       assertEquals(UnixDomainSocketAddress.of(""), c.getLocalAddress())
-      assertEquals(before, Files.list(dir).count())
+      assertEquals(before, entryCount(dir))
       assertThrows(classOf[AlreadyBoundException], c.bind(null))
     } finally c.close()
   }
