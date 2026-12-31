@@ -244,17 +244,20 @@ class SimdTest extends CodeGenSpec {
     llvmIR(RiscV)(code(s"@alwaysinline $twice", "twice"))
   }
 
-  /** A method with features calls `helper`, which makes calls to `twice`. */
+  /** A method with features calls `helper`, which makes a `call` that passes
+   *  vectors to the `callee`.
+   */
   private def callerOfHelper(
-      twice: String,
+      callee: String,
       call: String,
-      annotation: String = "@alwaysinline"
+      annotation: String = "@alwaysinline",
+      featured: String = "helper(ptr)"
   ): String =
     s"""|object Test {
-        |  $twice
+        |  $callee
         |  $annotation def helper(ptr: Ptr[Int]): Unit = $call.store(ptr)
         |  @noinline @targetFeatures(X86.avx, "v")
-        |  def featured(ptr: Ptr[Int]): Unit = helper(ptr)
+        |  def featured(ptr: Ptr[Int]): Unit = $featured
         |  def main(args: Array[String]): Unit = featured(stackalloc[Int](4))
         |}"""
 
@@ -285,35 +288,27 @@ class SimdTest extends CodeGenSpec {
     definition(RiscV, Mode.releaseFast, "@alwaysinline")
   }
 
-  /** Debug builds keep the calls of `twice` with this body, even though it asks
-   *  to be inlined.
-   */
-  private def assertCallerIsNotInlined(twice: String): Unit = {
-    val signature = "def twice(v: Int32x4, ptr: Ptr[Int]): Int32x4"
-    val ir = llvmIR(RiscV)(
-      callerOfHelper(
-        s"@alwaysinline $signature = $twice",
-        "twice(Int32x4.load(ptr), ptr)"
-      )
-    )
+  /** Debug builds keep the calls of `callee`, so also the one of `helper`. */
+  private def assertHelperIsNotInlined(callee: String, call: String): Unit = {
+    val ir = llvmIR(RiscV)(callerOfHelper(callee, call))
     assertContains(functionLines(ir, "5Test$D8featured"), "D6helper")
   }
 
   @Test def callersOfMethodsWithVectorsAndHandlersAreNotInlined(): Unit =
-    assertCallerIsNotInlined(
-      "try v + Int32x4.load(ptr) catch { case _: Exception => v }"
+    assertHelperIsNotInlined(
+      """|@alwaysinline def twice(v: Int32x4, ptr: Ptr[Int]): Int32x4 =
+         |    try v + Int32x4.load(ptr)
+         |    catch { case _: Exception => v }""".stripMargin,
+      "twice(Int32x4.load(ptr), ptr)"
     )
 
   @Test def callersOfConstructorsWithVectorsAreNotInlined(): Unit = {
     def check(annotation: String, stores: Int) = {
       val body = "v.store(ptr); " * stores
-      val ir = llvmIR(RiscV)(
-        callerOfHelper(
-          s"class Holder $annotation(v: Int32x4, ptr: Ptr[Int]) { $body }",
-          "{ new Holder(Int32x4.load(ptr), ptr); Int32x4.load(ptr) }"
-        )
+      assertHelperIsNotInlined(
+        s"class Holder $annotation(v: Int32x4, ptr: Ptr[Int]) { $body }",
+        "{ new Holder(Int32x4.load(ptr), ptr); Int32x4.load(ptr) }"
       )
-      assertContains(functionLines(ir, "5Test$D8featured"), "D6helper")
     }
     check("@noinline() ", stores = 1)
     // Too big to be inlined
@@ -321,7 +316,11 @@ class SimdTest extends CodeGenSpec {
   }
 
   @Test def callersOfRecursiveMethodsWithVectorsAreNotInlined(): Unit =
-    assertCallerIsNotInlined("if (ptr == null) v else twice(v, null) + v")
+    assertHelperIsNotInlined(
+      """|@alwaysinline def twice(v: Int32x4, stop: Boolean): Int32x4 =
+         |    if (stop) v else twice(v, true) + v""".stripMargin,
+      "twice(Int32x4.load(ptr), ptr == null)"
+    )
 
   // `loop` is being inlined when it calls `helper`
   @Test def callersOfMethodsBeingInlinedAreNotInlined(): Unit = {
@@ -351,10 +350,8 @@ class SimdTest extends CodeGenSpec {
         """|@alwaysinline def twice(v: Int32x4): Int32x4 = add(v, true)
            |  @alwaysinline def add(v: Int32x4, stop: Boolean): Int32x4 =
            |    if (stop) v + v else twice(v)""".stripMargin,
-        "twice(Int32x4.load(ptr))"
-      ).replace(
-        "Unit = helper(ptr)",
-        "Unit = twice(Int32x4.load(ptr)).store(ptr)"
+        "twice(Int32x4.load(ptr))",
+        featured = "twice(Int32x4.load(ptr)).store(ptr)"
       )
     )
     assertContains(functionLines(ir, "5Test$D8featured"), "add <4 x i32>")

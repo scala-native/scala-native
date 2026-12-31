@@ -51,8 +51,7 @@ private[scalanative] class Metadata(
       sanitizesRelocatedFrames,
       targetFunctionAttributes,
       // Read by an additional run of clang without LTO
-      if (usesTargetFeatures) buildConfig.defaultTargetFeatures else None,
-      usesTargetFeatures,
+      if (usesTargetFeatures) Some(buildConfig.defaultTargetFeatures) else None,
       usesCompactClassRefs,
       usesCompactHeaders,
       listsStringLiterals,

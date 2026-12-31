@@ -177,15 +177,18 @@ private[interflow] trait Inline { self: Interflow =>
         // Assumes that lambdas passed to the callee, not known yet, are the same
         def isRecursive = inlined.contains(callee.name) ||
           inliningBacktrace.contains(callee.name)
-        // Constructors are inlined too, but only within limits on the size of
-        // the caller, not known yet
-        def mayStay = callee.attrs.inlineHint != nir.Attr.AlwaysInline ||
-          callee.attrs.isExtern || callee.hasUnwind ||
-          isDenylisted(callee.name)
-        def stays = mayStay || isRecursive || hasCalls(callee, inlined)
-        val leavesCalls = !inlinable.contains(callee.name) && stays
-        if (!leavesCalls) inlinable += callee.name
-        leavesCalls
+        // The limits of `shallInline` that apply to such methods in debug
+        // builds. Constructors are inlined too, but only within limits on the
+        // size of the caller, not known yet
+        def stays = callee.attrs.inlineHint != nir.Attr.AlwaysInline ||
+          callee.hasUnwind || isDenylisted(callee.name) || isRecursive ||
+          hasCalls(callee, inlined)
+        if (inlinable.contains(callee.name)) false
+        else if (stays) true
+        else {
+          inlinable += callee.name
+          false
+        }
       }
     hasCalls(defn, Set.empty)
   }
