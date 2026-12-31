@@ -1077,7 +1077,7 @@ private[codegen] abstract class AbstractCodeGen(
       fresh: nir.Fresh,
       debugInfo: DebugInfo
   ): ir.GlobalId = {
-    import defn.{name, attrs}
+    import defn.name
 
     val sig @ nir.Type.Function(argtys, retty) = defn match {
       case defn: nir.Defn.Declare => defn.ty
@@ -1090,8 +1090,13 @@ private[codegen] abstract class AbstractCodeGen(
     val callPassingVectors =
       if (meta.usesTargetFeatures) findCallPassingVectors(insts)
       else None
-    if (attrs.targetFeatures.nonEmpty)
+    if (defn.attrs.targetFeatures.nonEmpty)
       checkVectorsInSignatures(defn, sig, callPassingVectors)
+    // LLVM may inline it into a method with features, which would then make
+    // the call
+    val attrs =
+      if (callPassingVectors.isEmpty) defn.attrs
+      else defn.attrs.withInlineHint(nir.Attr.NoInline)
     val id = globalId(name.asInstanceOf[nir.Global.Member], mn)
     val dllStorage =
       // Generate export modifier only for extern (C-ABI compliant) signatures
@@ -1107,10 +1112,7 @@ private[codegen] abstract class AbstractCodeGen(
         functionType(sig),
         ir.CallingConv.C,
         functionAttrs(
-          // LLVM may inline it into a method with features, which would then
-          // make the call
-          if (callPassingVectors.isEmpty) attrs
-          else attrs.withInlineHint(nir.Attr.NoInline),
+          attrs,
           retty,
           isDecl,
           noAddressSanitize =
