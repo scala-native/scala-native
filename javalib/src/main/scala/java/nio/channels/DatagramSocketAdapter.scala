@@ -16,7 +16,7 @@ private[java] object DatagramSocketAdapters {
   def systemDefault(): DatagramSocket = {
     val ch = DatagramChannelImpl.open(
       SelectorProvider.provider(),
-      Net.family(Net.ipv6Available)
+      Net.Family.of(Net.ipv6Available)
     )
     try {
       // java.net datagram sockets may broadcast from the start.
@@ -48,7 +48,6 @@ private[channels] final class DatagramSocketAdapter(
     channelRules: Boolean
 ) extends DatagramSocket(null: DatagramSocket)
     with Interruptible {
-  import SocketAdapters.{anyLocal, display}
 
   @volatile private var timeout = 0
   @volatile private var closedByInterrupt = false
@@ -169,7 +168,7 @@ private[channels] final class DatagramSocketAdapter(
     if (!ch.isOpen()) null
     else {
       val l = ch.boundAddress
-      if (l == null) anyLocal() else display(l.getAddress)
+      if (l == null) Socket.anyLocal() else Socket.displayAddress(l.getAddress)
     }
 
   override def getLocalPort(): Int =

@@ -133,8 +133,7 @@ object NetDatagram {
           Net.checkDeadline(deadlineNanos, "Receive timed out")
           nfd.await(events, deadlineNanos)
           Retry
-        }
-        else WouldBlock
+        } else WouldBlock
       } else if (err == EINTR) Retry
       else throw ioException(err)
     }
@@ -161,8 +160,8 @@ object NetDatagram {
   /** Receives one datagram into `buf` and `out`, which may be reused across
    *  calls (`len` may be 0: the datagram is then consumed and dropped). `false`
    *  when non-blocking and none is queued. In blocking mode it gives up with
-   *  `SocketTimeoutException` once `deadlineNanos` passes (see
-   *  `Net.deadline`); the descriptor stays usable.
+   *  `SocketTimeoutException` once `deadlineNanos` passes (see `Net.deadline`);
+   *  the descriptor stays usable.
    */
   def receive(
       nfd: NetFd,
