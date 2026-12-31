@@ -136,21 +136,16 @@ class AnonymousClassesTest extends LinkerSpec {
     }
   }
 
+  // Every compiler version needs anonymous classes for closures of CFuncPtr
   private val sources = Map(
     "Test.scala" ->
       """
         |import scala.scalanative.unsafe._
-        |class Name(val value: String) extends AnyVal
-        |trait Getter[T] { def get(): T }
-        |trait NameGetter { def get(): Name }
-        |trait NameSource extends NameGetter with Getter[Name]
         |object Test {
-        |  @noinline def nameOf(source: NameSource): String =
-        |    source.get().value + (source: Getter[Name]).get().value
         |  def main(args: Array[String]): Unit = {
-        |    val callback: CFuncPtr1[CInt, CInt] = (x: CInt) => x + 1
-        |    println(callback(1))
-        |    println(nameOf(() => new Name("name")))
+        |    val increment: CFuncPtr1[CInt, CInt] = (x: CInt) => x + 1
+        |    val negate: CFuncPtr1[CInt, CInt] = (x: CInt) => -x
+        |    println(negate(increment(1)))
         |  }
         |}
         |""".stripMargin
