@@ -12,6 +12,7 @@ object WinSocketApi {
   type Group = DWord
   type WSAProtocolInfoW = CVoidPtr
   type WSAPollFd = CStruct3[Socket, CShort, CShort]
+  type WSABuf = CStruct2[DWord, Ptr[Byte]] // len, buf
   // This structures contains additional 5 fields with different order in Win_64 and others
   // Should only be treated as read-only and never allocated in ScalaNative.
   type WSAData = CStruct2[WinWord, WinWord]
@@ -38,6 +39,30 @@ object WinSocketApi {
     extern
 
   def WSAGetLastError(): CInt = extern
+
+  def WSASetLastError(error: CInt): Unit = extern
+
+  @blocking
+  def WSARecv(
+      socket: Socket,
+      buffers: Ptr[WSABuf],
+      bufferCount: DWord,
+      bytesReceived: Ptr[DWord],
+      flags: Ptr[DWord],
+      overlapped: CVoidPtr,
+      completionRoutine: CVoidPtr
+  ): CInt = extern
+
+  @blocking
+  def WSASend(
+      socket: Socket,
+      buffers: Ptr[WSABuf],
+      bufferCount: DWord,
+      bytesSent: Ptr[DWord],
+      flags: DWord,
+      overlapped: CVoidPtr,
+      completionRoutine: CVoidPtr
+  ): CInt = extern
 
   def WSAIoctl(
       socket: Socket,
@@ -231,6 +256,14 @@ object WinSocketApiOps {
   implicit class WSADataOps(val ref: Ptr[WSAData]) extends AnyVal {
     def version: WinWord = ref._1
     def highVersion: WinWord = ref._2
+  }
+
+  implicit class WSABufOps(val ref: Ptr[WSABuf]) extends AnyVal {
+    def len: DWord = ref._1
+    def buf: Ptr[Byte] = ref._2
+
+    def len_=(v: DWord): Unit = ref._1 = v
+    def buf_=(v: Ptr[Byte]): Unit = ref._2 = v
   }
 
   implicit class WSAPollFdOps(val ref: Ptr[WSAPollFd]) extends AnyVal {
