@@ -1,9 +1,9 @@
 package org.scalanative.testsuite.javalib.nio.file
 
-import java.io.{IOException, UncheckedIOException}
+import java.io._
 import java.nio.channels.FileChannel
 import java.nio.file._
-import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.{BasicFileAttributes, FileAttribute}
 
 import org.junit.Assert._
 import org.junit.Assume.assumeFalse
@@ -71,6 +71,79 @@ class FilesOfOtherProviderTest {
       classOf[IllegalArgumentException],
       Files.getAttribute(file, "size,isDirectory")
     )
+  }
+
+  @Test def createDirectoriesAsksTheProvider(): Unit = {
+    val unsupported = new FileAttribute[String] {
+      def name(): String = "test:unsupported"
+      def value(): String = ""
+    }
+    val dir = path("/a/b/c")
+    val file = path("/a/file")
+    val missing = path("/x/y")
+
+    assertEquals(dir, Files.createDirectories(dir))
+    assertTrue(Files.isDirectory(base.resolve("a/b/c")))
+    assertEquals(dir, Files.createDirectories(dir))
+    Files.write(file, Array[Byte](1))
+    assertThrows(
+      classOf[FileAlreadyExistsException],
+      Files.createDirectories(file)
+    )
+    for (p <- Seq(dir, file, missing))
+      assertThrows(
+        p.toString,
+        classOf[UnsupportedOperationException],
+        Files.createDirectories(p, unsupported)
+      )
+    assertFalse(Files.exists(base.resolve("x")))
+  }
+
+  @Test def createDirectoriesAsksForTheTargetFirst(): Unit = {
+    def check(dir: String)(calls: String*): Unit = {
+      provider.calls = Nil
+      assertEquals(path(dir), Files.createDirectories(path(dir)))
+      assertEquals(calls.toList, provider.calls)
+      assertTrue(Files.isDirectory(base.resolve(dir.stripPrefix("/"))))
+    }
+    check("/a/b/c")(
+      "create /a/b/c",
+      "check /a/b",
+      "check /a",
+      "check /",
+      "create /a",
+      "create /a/b",
+      "create /a/b/c"
+    )
+    check("/a/b")("create /a/b", "read /a/b")
+    check("/a/d")("create /a/d")
+    check("x/y")(
+      "create x/y",
+      "check /x",
+      "check /",
+      "create /x",
+      "create /x/y"
+    )
+
+    provider.accessDenied = path("/a")
+    check("/a/b")("create /a/b", "read /a/b")
+    check("/a/e")("create /a/e")
+    assertThrows(
+      classOf[AccessDeniedException],
+      Files.createDirectories(path("/a/f/g"))
+    )
+    assertFalse(Files.exists(base.resolve("a/f")))
+  }
+
+  @Test def createDirectoriesFailsWhenTheProviderRefuses(): Unit = {
+    Files.createDirectory(path("/a"))
+    for (failure <- Seq(
+          new AccessDeniedException("refused"),
+          new ReadOnlyFileSystemException()
+        )) {
+      provider.creationFailure = failure
+      assertThrows(failure.getClass(), Files.createDirectories(path("/a")))
+    }
   }
 
   @Test def listOfDirectory(): Unit = {
@@ -195,6 +268,76 @@ class FilesOfOtherProviderTest {
       )
     )
     assertFalse(Files.exists(base.resolve("a.txt")))
+  }
+
+  @Test def failedCloseLeavesNoTarget(): Unit = {
+    val source = Files.write(base.resolve("source"), Array[Byte](1))
+    val target = path("/target")
+    provider.closeFailure = new IOException("close")
+    val copies = Seq[() => Any](
+      () => Files.copy(source, target),
+      () => Files.move(source, target),
+      () => Files.copy(new ByteArrayInputStream(Array[Byte](1)), target)
+    )
+    copies.foreach { copy =>
+      assertSame(
+        provider.closeFailure,
+        assertThrows(classOf[IOException], copy())
+      )
+      assertTrue(Files.exists(source))
+      // The JVM may leave it
+      assertEquals(executingInJVM, Files.exists(target))
+      Files.deleteIfExists(target)
+    }
+  }
+
+  @Test def closeFindingAnotherFileKeepsIt(): Unit = {
+    val source = Files.write(base.resolve("source"), Array[Byte](1))
+    provider.closeFailure = new FileAlreadyExistsException("/target")
+    assertThrows(
+      classOf[FileAlreadyExistsException],
+      Files.copy(source, path("/target"))
+    )
+    assertTrue(Files.exists(base.resolve("target")))
+  }
+
+  @Test def failedCloseDoesNotHideTheFailedRead(): Unit = {
+    provider.closeFailure = new IOException("close")
+    val failure = new IOException("read")
+    val in = new InputStream {
+      def read(): Int = throw failure
+    }
+    val thrown =
+      assertThrows(classOf[IOException], Files.copy(in, path("/target")))
+    assertSame(failure, thrown)
+    assertEquals(
+      List(provider.closeFailure),
+      thrown.getSuppressed().toList
+    )
+  }
+
+  @Test def failedCloseDoesNotHideTheFailureOfAVisitor(): Unit = {
+    Files.createDirectories(base.resolve("a/b"))
+    Files.write(base.resolve("a/b/file"), Array[Byte](1))
+    provider.closeFailure = new IOException("close")
+
+    for (stopAt <- Seq("/a", "/a/b", "/a/b/file")) {
+      val failure = new IOException(stopAt)
+      val visitor = new SimpleFileVisitor[Path] {
+        private def on(p: Path): FileVisitResult =
+          if (p.toString == stopAt) throw failure
+          else FileVisitResult.CONTINUE
+        override def preVisitDirectory(p: Path, attrs: BasicFileAttributes) =
+          on(p)
+        override def visitFile(p: Path, attrs: BasicFileAttributes) = on(p)
+      }
+      val thrown = assertThrows(
+        classOf[IOException],
+        Files.walkFileTree(path("/a"), visitor)
+      )
+      assertSame(failure, thrown)
+      assertEquals(stopAt, 0, provider.openDirectories)
+    }
   }
 
   @Test def copyFromOtherProvider(): Unit = {

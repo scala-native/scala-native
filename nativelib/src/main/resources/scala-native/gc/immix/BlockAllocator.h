@@ -26,11 +26,14 @@ typedef struct {
 void BlockAllocator_Init(BlockAllocator *blockAllocator, word_t *blockMetaStart,
                          uint32_t blockCount);
 BlockMeta *BlockAllocator_GetFreeBlock(BlockAllocator *blockAllocator);
-BlockMeta *
-BlockAllocator_GetFreeBlockForSmallAllocation(BlockAllocator *blockAllocator,
-                                              bool canUseReserve);
+// Takes up to `max` contiguous free blocks, sets their number in `count`.
+// They stay flagged free until used; a collection drops the unused.
+BlockMeta *BlockAllocator_GetFreeBlocks(BlockAllocator *blockAllocator,
+                                        bool canUseReserve, uint32_t max,
+                                        uint32_t *count);
+// Sets `zeroed` to whether the memory of the blocks is still zero
 BlockMeta *BlockAllocator_GetFreeSuperblock(BlockAllocator *blockAllocator,
-                                            uint32_t size);
+                                            uint32_t size, bool *zeroed);
 void BlockAllocator_AddFreeBlocks(BlockAllocator *blockAllocator,
                                   BlockMeta *block, uint32_t count);
 void BlockAllocator_SweepDone(BlockAllocator *blockAllocator);

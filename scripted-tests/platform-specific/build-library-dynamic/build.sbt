@@ -20,6 +20,7 @@ nativeConfig ~= {
   _.withBuildTarget(scalanative.build.BuildTarget.libraryDynamic)
     .withMode(scalanative.build.Mode.releaseFast)
     .withBaseName("test")
+    .withSourceLevelDebuggingConfig(_.enableAll)
 }
 
 val outExt = if (PlatformInfo.isWindows) "exe" else "out"

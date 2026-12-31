@@ -173,8 +173,12 @@ trait NirGenStat[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
         if (sym.isAbstract) Seq(nir.Attr.Abstract) else Seq.empty
       val finalAttr =
         if (isFinalClass(sym)) Seq(nir.Attr.Final) else Seq.empty
+      val sealedAttr =
+        if (sym.isSealed) Seq(nir.Attr.Sealed) else Seq.empty
 
-      nir.Attrs.fromSeq(annotationAttrs ++ abstractAttr ++ finalAttr)
+      nir.Attrs.fromSeq(
+        annotationAttrs ++ abstractAttr ++ finalAttr ++ sealedAttr
+      )
     }
 
     private def isFinalClass(sym: Symbol): Boolean =
@@ -513,7 +517,7 @@ trait NirGenStat[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
         // - inst is a function, which accepts an array with tpes and returns a new
         //   instance of the class.
         val ctorsInfo = exprBuf.arrayalloc(
-          nir.Type.Array(tuple2Ref),
+          tuple2Ref,
           nir.Val.Int(ctors.length),
           unwind(curFresh)
         )
@@ -625,7 +629,7 @@ trait NirGenStat[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
               jlClassRef,
               rtClasses,
               nir.Val.Int(argIdx),
-              nir.Val.ClassOf(nir.Type.typeToName(arg)),
+              nir.Val.ClassOf(nir.Type.parameterClassType(arg)),
               unwind(curFresh)
             )
           }

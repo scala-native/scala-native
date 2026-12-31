@@ -23,6 +23,9 @@ object Versions {
    */
   final val compat: Int = 6 // a.k.a. MAJOR version
   final val revision: Int = 12 // a.k.a. MINOR version
+
+  /* First revision that stores a type in Val.ClassOf, not a class name */
+  final val arrayTypesRevision: Int = 12
   case class Version(compat: Int, revision: Int)
 
   /* Current public release version of Scala Native. */

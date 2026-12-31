@@ -6,6 +6,8 @@ import java.io.File
 import os._
 
 val partestSourcesDirs = pwd / "scala-partest" / "fetchedSources"
+val partestConfigDirs = pwd / "scala-partest-tests" /
+  RelPath("src/test/resources/scala/tools/partest/scalanative")
 
 /** Tool used to check integrity of files defined in partest tests and thoose
  *  actually defined in Scala (partest) repository. It allows to check which
@@ -14,19 +16,18 @@ val partestSourcesDirs = pwd / "scala-partest" / "fetchedSources"
  */
 @main def checkAllFiles() =
   os
-    .list(partestSourcesDirs)
-    .ensuring(_.nonEmpty, "Not found any Scala sources directories")
-    .map(_.last)
+    .list(partestConfigDirs)
+    .ensuring(_.nonEmpty, "Not found any partest config directories")
     .foreach(checkFiles)
 
-def checkFiles(scalaVersion: String): Unit = {
+def checkFiles(partestTestsDir: os.Path): Unit = {
+  val scalaVersion = read(partestTestsDir / "scala-version.txt").trim
   println(s"Checking $scalaVersion")
-  val partestTestsDir = pwd / "scala-partest-tests" /
-    RelPath("src/test/resources") /
-    RelPath("scala/tools/partest/scalanative") / scalaVersion
 
   val partestSourcesDir = partestSourcesDirs / scalaVersion
-  val testFiles = partestSourcesDir / "test" / "files"
+  val testFiles =
+    if (scalaVersion.startsWith("3.")) partestSourcesDir / "tests"
+    else partestSourcesDir / "test" / "files"
 
   def showRelPath(p: os.Path): String =
     s"${p.relativeTo(pwd)} ${if exists(p) then "" else "missing!!!"}"
@@ -82,7 +83,9 @@ def checkFiles(scalaVersion: String): Unit = {
     kindDir <- list(partestTestsDir) if isDir(kindDir)
     file <- list(kindDir)
     relativePath = file.relativeTo(partestTestsDir)
-    if !exists(testFiles / relativePath)
+    // `run-dirs/test.check` defines output of the directory `run/test`
+    upstreamPath = RelPath(relativePath.toString.replace("-dirs/", "/"))
+    if !exists(testFiles / upstreamPath)
   } {
     println(s"$relativePath does not exist in upstream")
   }

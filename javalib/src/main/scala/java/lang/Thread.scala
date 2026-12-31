@@ -2,7 +2,7 @@ package java.lang
 
 import java.lang.Thread._
 import java.lang.impl._
-import java.lang.invoke.{MethodHandles, VarHandle}
+import java.lang.invoke.VarHandle
 import java.time.Duration
 import java.util.concurrent.locks.LockSupport
 import java.util.concurrent.{ThreadFactory, TimeUnit}
@@ -11,10 +11,8 @@ import scala.concurrent.duration._
 
 import scala.scalanative.annotation.alwaysinline
 import scala.scalanative.concurrent.NativeExecutionContext
-import scala.scalanative.libc.stdatomic.atomic_thread_fence
-import scala.scalanative.libc.stdatomic.memory_order._
+import scala.scalanative.concurrent.atomic._
 import scala.scalanative.meta.LinktimeInfo.{isMultithreadingEnabled, isWindows}
-import scala.scalanative.runtime.Intrinsics._
 import scala.scalanative.runtime.NativeThread.State._
 import scala.scalanative.runtime.NativeThread.{State => _, _}
 import scala.scalanative.runtime.javalib.Proxy
@@ -56,9 +54,14 @@ class Thread private[lang] (
       name = name,
       platformCtx = {
         val parent = Thread.currentThread()
+        // Not getThreadGroup(): it is null once the parent is terminated, and
+        // a terminating thread can still start one, e.g. when the monitor
+        // exit in its epilogue unparks a virtual thread whose scheduler
+        // spawns a worker.
         val threadGroup =
           if (group != null) group
-          else parent.getThreadGroup()
+          else if (parent.isVirtual()) VirtualThreadsGroup
+          else parent.platformCtx.group
         PlatformThreadContext(
           group = threadGroup,
           task = task,
@@ -170,9 +173,13 @@ class Thread private[lang] (
   def getId(): scala.Long = threadId()
 
   final def getName(): String = name
-  final def setName(name: String): Unit = {
+  final def setName(name: String): Unit = synchronized {
     if (name == null) throw new NullPointerException
     this.name = name
+    if (!isVirtual()) {
+      val nativeThread = platformCtx.nativeThread
+      if (nativeThread != null) nativeThread.setName(name)
+    }
   }
 
   final def getPriority(): Int =
@@ -191,8 +198,11 @@ class Thread private[lang] (
     }
   }
 
-  def getStackTrace(): Array[StackTraceElement] =
-    new Array[StackTraceElement](0)
+  /** Stack traces of other threads are not available, the result is then empty.
+   */
+  @noinline def getStackTrace(): Array[StackTraceElement] =
+    if (this eq Thread.currentThread()) new Throwable().getStackTrace()
+    else new Array[StackTraceElement](0)
 
   def getState(): State = threadState()
   private[lang] def threadState(): State = {
@@ -263,7 +273,7 @@ class Thread private[lang] (
   // Wakes the operation this thread is blocked in. Call after setting the flag.
   private[java] final def notifyInterruptible(): Unit = {
     // Pairs with the fence in Interruptible.beginInterruptible.
-    if (isMultithreadingEnabled) atomic_thread_fence(memory_order_seq_cst)
+    VarHandle.fullFence()
     val target = interruptible
     if (target != null) target.interruptBy(this)
   }
@@ -794,18 +804,14 @@ object Thread {
   // Counter used to generate thread's ID, 0 resevered for main
   sealed abstract class Numbering {
     protected final var cursor = 1L
+    // A raw field pointer, not a VarHandle: every program numbers its
+    // threads, and a VarHandle here makes the handle adaptation code and
+    // java.util.Formatter reachable from an empty main method.
     def next(): scala.Long =
-      if (isMultithreadingEnabled)
-        Numbering.CURSOR.getAndAdd(this, 1L).asInstanceOf[scala.Long]
+      if (isMultithreadingEnabled) cursor.atomic.fetchAdd(1L)
       else
         try cursor
         finally cursor += 1L
-  }
-  object Numbering {
-    // Thread must remain a constant module: monitor initialization calls currentThread().
-    private val CURSOR: VarHandle = MethodHandles
-      .privateLookupIn(classOf[Numbering], MethodHandles.lookup())
-      .findVarHandle(classOf[Numbering], "cursor", classOf[scala.Long])
   }
   object ThreadNamesNumbering extends Numbering
   object ThreadIdentifiers extends Numbering
@@ -849,11 +855,11 @@ private[java] case class PlatformThreadContext(
       throw new IllegalThreadStateException("This thread was already started!")
     }
 
-    atomic_thread_fence(memory_order_seq_cst)
+    VarHandle.fullFence()
     nativeThread = Thread.nativeCompanion.create(thread, stackSize)
-    atomic_thread_fence(memory_order_release)
+    VarHandle.releaseFence()
     while (nativeThread.state == New) Thread.onSpinWait()
-    atomic_thread_fence(memory_order_acquire)
+    VarHandle.acquireFence()
     nativeThread.setPriority(priority)
   }
 }

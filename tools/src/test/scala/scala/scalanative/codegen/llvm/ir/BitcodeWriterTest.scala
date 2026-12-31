@@ -607,7 +607,7 @@ class BitcodeWriterTest {
 
 object BitcodeWriterTest {
 
-  private lazy val clang: Option[String] =
+  private[codegen] lazy val clang: Option[String] =
     scala.scalanative.build.Discover.tryDiscover("clang", "LLVM_BIN").toOption.map(_.toString)
 
   /** The llvm-dis next to clang, if any. */
@@ -621,7 +621,7 @@ object BitcodeWriterTest {
       .map(_.toString)
 
   /** The module LLVM reads from the file, as text. */
-  private def disassemble(file: Path): String = {
+  private[codegen] def disassemble(file: Path): String = {
     val out = file.resolveSibling(file.getFileName.toString + ".out.ll")
     val err = new StringBuilder
     val command = Seq(

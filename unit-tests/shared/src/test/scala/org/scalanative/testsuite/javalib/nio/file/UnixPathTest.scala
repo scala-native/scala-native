@@ -213,6 +213,46 @@ class UnixPathTest {
     assertFalse(Paths.get("/").startsWith("/foo"))
   }
 
+  @Test def normalizeRedundantNames(): Unit =
+    for ((path, expected) <- Seq(
+          "a/b/c/../d" -> "a/b/d",
+          "." -> "",
+          "/." -> "/",
+          "../a/.." -> "..",
+          "../a/b/.." -> "../a",
+          "../../a/../.." -> "../../..",
+          "a/../../b" -> "../b",
+          "/../a/b/.." -> "/a"
+        ))
+      assertEquals(path, expected, Paths.get(path).normalize().toString)
+
+  @Test def relativizeRedundantNames(): Unit = {
+    for ((base, target, expected) <- Seq(
+          ("/a/./b", "/a/./b/c/../d", "d"),
+          ("/a/b", "/a/./b/c", "c"),
+          ("/a/b", "/a/b/c/../d", "d"),
+          ("/", "/a/../b", "b"),
+          ("a", "a/b/..", ""),
+          ("a/.", "a/b", "b"),
+          ("a/../..", "../a", "a"),
+          ("../a", "../../b", "../../b"),
+          ("a/b", "", "../.."),
+          ("", "./a", "./a"),
+          (".", "a/./b", "a/b")
+        ))
+      assertEquals(
+        s"$base to $target",
+        expected,
+        Paths.get(base).relativize(Paths.get(target)).toString
+      )
+    for ((base, target) <- Seq(".." -> "a", "../a" -> "b", "a/../.." -> ""))
+      assertThrows(
+        s"$base to $target",
+        classOf[IllegalArgumentException],
+        Paths.get(base).relativize(Paths.get(target))
+      )
+  }
+
   @Test def pathRelativize(): Unit = {
     assertTrue(Paths.get("").relativize(Paths.get("")).toString == "")
     assertTrue(

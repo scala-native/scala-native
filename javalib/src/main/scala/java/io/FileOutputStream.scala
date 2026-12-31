@@ -62,6 +62,7 @@ class FileOutputStream private[java] (
 object FileOutputStream {
   private def fileDescriptor(file: File, append: Boolean) =
     Zone.acquire { implicit z =>
+      file.requireValidPath()
       if (isWindows) {
         def fail() = throw new FileNotFoundException(file.toString())
         val handle = CreateFileW(

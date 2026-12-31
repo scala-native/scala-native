@@ -5,10 +5,11 @@ import java.{lang => jl}
 
 import scala.annotation.nowarn
 
+import scala.scalanative.meta.LinktimeInfo
 import scala.scalanative.meta.LinktimeInfo.isMultithreadingEnabled
 import scalanative.annotation.alwaysinline
+import scalanative.concurrent.atomic._
 import scalanative.runtime.Intrinsics._
-import scalanative.runtime.ffi.stdatomic.{atomic_thread_fence, memory_order}
 import scalanative.runtime.monitor._
 import scalanative.unsafe._
 import scalanative.unsigned.USize
@@ -23,12 +24,16 @@ package object runtime {
   @noinline private[scalanative] def intrinsic: Nothing = throwUndefined()
 
   // Called statically by the compiler, do not modify!
-  /** Enter monitor of given object. */
+  /** Enter monitor of given object, throws NullPointerException for null. */
   @alwaysinline
-  private[runtime] def enterMonitor(obj: _Object): Unit =
+  private[runtime] def enterMonitor(obj: _Object): Unit = {
+    // Needed also without multithreading. The optimizer removes the check for
+    // receivers known to be non-null.
+    if (obj == null) throwNullPointer()
     if (isMultithreadingEnabled) {
       getMonitor(obj).enter(obj)
     }
+  }
 
   // Called statically by the compiler, do not modify!
   /** Enter monitor of given object. */
@@ -56,6 +61,7 @@ package object runtime {
     // A library must not replace the host's alternate signal stack or guards.
     OutOfMemory.preallocateFallback()
     Thread.currentThread()
+    NativeThread.isLibrary = true
     NativeThread.TLS.currentThreadInfo().isInitialized = true
   }
 
@@ -66,6 +72,7 @@ package object runtime {
       argc: Int,
       rawargv: RawPtr
   ): scala.Array[String] = {
+    if (LinktimeInfo.isNetBSD) unwind.end_main_stack(rawargv)
     NativeThread.TLS.setupCurrentThreadInfo(
       stackBottom = Intrinsics.stackalloc[Byte](),
       isMainThread = true,
@@ -106,7 +113,7 @@ package object runtime {
     import MainThreadShutdownContext._
     if (isMultithreadingEnabled) {
       shutdownThread = Thread.currentThread()
-      atomic_thread_fence(memory_order.memory_order_seq_cst)
+      Fence.thread()
     }
     def pollNonDaemonThreads = {
       val it = NativeThread.Registry.aliveThreadsIterator
@@ -258,6 +265,15 @@ package object runtime {
   private[scalanative] def throwNoSuchMethod(sig: String): Nothing =
     throw new NoSuchMethodException(sig)
 
+  /** Called by the generated code when a method called through
+   *  scala.reflect.Selectable throws.
+   */
+  @noinline
+  private[scalanative] def throwInvocationTarget(
+      target: jl.Throwable
+  ): Nothing =
+    throw new jl.reflect.InvocationTargetException(target)
+
   @noinline
   @exported("scalanative_throwStackOverflowError")
   private[runtime] def throwPendingStackOverflowError(): Unit = {
@@ -278,10 +294,10 @@ package object runtime {
       cls: Class[_]
   ): AnyRef = {
     @alwaysinline def saveResult(instanceOrError: AnyRef): Unit =
-      ffi.stdatomic.atomic_store_intptr(
+      Intrinsics.atomicStore(
         moduleSlot.rawptr,
         Intrinsics.castObjectToRawPtr(instanceOrError),
-        ffi.stdatomic.memory_order.memory_order_release
+        MemoryOrder.Release
       )
     // Monitor slow paths may load this module, so enter only once it is complete.
     try {
@@ -340,9 +356,9 @@ package object runtime {
           // - Fully initialized object of type `cls`
           // - ExceptionInInitializerError object set by exception cought when executing constructor
           // - Stackallocated initialization context created by the owner thread during initialization
-          val moduleRef = ffi.stdatomic.atomic_load_intptr(
+          val moduleRef = Intrinsics.atomicLoadRawPtr(
             moduleSlot.rawptr,
-            ffi.stdatomic.memory_order.memory_order_acquire
+            MemoryOrder.Acquire
           )
           if (ModuleInitialization.isContext(moduleRef)) {
             // A stack-local InitializationContext is valid only while its owner
@@ -389,9 +405,9 @@ package object runtime {
       cls: Class[_]
   ): AnyRef = cls.synchronized {
     while (true) {
-      val moduleRef = ffi.stdatomic.atomic_load_intptr(
+      val moduleRef = Intrinsics.atomicLoadRawPtr(
         moduleSlot.rawptr,
-        ffi.stdatomic.memory_order.memory_order_acquire
+        MemoryOrder.Acquire
       )
       val rtti = Intrinsics.castRawPtrToObject(ObjectHeader.rtti(moduleRef))
       if (rtti eq cls) return Intrinsics.castRawPtrToObject(moduleRef)

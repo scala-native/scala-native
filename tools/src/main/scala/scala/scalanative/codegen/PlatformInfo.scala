@@ -9,7 +9,8 @@ private[scalanative] case class PlatformInfo(
     is32Bit: Boolean,
     isMultithreadingEnabled: Boolean,
     useGCYieldPointTraps: Boolean,
-    useCxxExceptions: Boolean,
+    // Otherwise the runtime runs the hook on entry to a landing pad
+    handlersCallOnCatch: Boolean,
     alignmentOf64BitPrimitives: Int
 ) {
   val sizeOfPtr = if (is32Bit) 4 else 8
@@ -23,7 +24,7 @@ private[scalanative] object PlatformInfo {
     is32Bit = config.compilerConfig.is32BitPlatform,
     isMultithreadingEnabled = config.compilerConfig.multithreadingSupport,
     useGCYieldPointTraps = config.useTrapBasedGCYieldPoints,
-    useCxxExceptions = config.usingCppExceptions,
+    handlersCallOnCatch = config.targetsWindows || config.usingCppExceptions,
     alignmentOf64BitPrimitives = alignmentOf64BitPrimitives(
       config.compilerConfig.configuredOrDetectedTriple
     )

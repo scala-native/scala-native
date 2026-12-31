@@ -1,7 +1,6 @@
 package scala.runtime
 
-import scala.scalanative.libc.stdatomic._
-import scala.scalanative.libc.stdatomic.memory_order._
+import scala.scalanative.concurrent.atomic._
 import scala.scalanative.meta.LinktimeInfo.isMultithreadingEnabled
 
 /** Not for public consumption. Usage by the runtime only.
@@ -73,9 +72,10 @@ object Statics {
   }
 
   @inline def anyHash(x: Object): Int = x match {
-    case null                => 0
-    case x: java.lang.Number => anyHashNumber(x)
-    case _                   => x.hashCode
+    case null                 => 0
+    case x: java.lang.Integer => x.intValue
+    case x: java.lang.Number  => anyHashNumber(x)
+    case _                    => x.hashCode
   }
 
   @inline private def anyHashNumber(x: java.lang.Number): Int = x match {
@@ -91,7 +91,7 @@ object Statics {
   private object PFMarker
 
   @inline def releaseFence(): Unit =
-    if (isMultithreadingEnabled) atomic_thread_fence(memory_order_release)
+    if (isMultithreadingEnabled) Fence.thread(MemoryOrder.Release)
 
   /** Just throws an exception.
    *

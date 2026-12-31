@@ -24,16 +24,22 @@
 #define GC_WAKEUP_CONDVAR
 #endif
 
+// Set in stackTop while becoming Managed without the thread list lock
+#define MutatorThread_admittingTag ((intptr_t)1)
+
 typedef struct {
+    // First: generated code allocates from it, see AllocationFastPath.h
+    Allocator allocator;
     _Atomic(GC_MutatorThreadState) state;
     atomic_intptr_t stackTop;
     atomic_bool isWaiting;
     // Unmanaged external thread in host code, its stack is not scanned
     atomic_bool inHost;
     RegistersBuffer registersBuffer;
+    // Captured at the safepoint. See shared/Asan.h.
+    void *asanFakeStack;
     // immutable fields
     word_t **stackBottom;
-    Allocator allocator;
     LargeAllocator largeAllocator;
 
     // Thread handles for liveness checking and signal delivery
@@ -61,6 +67,8 @@ typedef struct {
     uintptr_t safepointResumePc;
 #endif
 } MutatorThread;
+
+#include "immix_commix/AllocationFastPath.h"
 
 typedef struct MutatorThreadNode {
     MutatorThread *value;
@@ -95,6 +103,12 @@ void MutatorThread_returnToHost(MutatorThread *self);
 // =============================================================================
 // Thread State Checks
 // =============================================================================
+
+#ifdef SCALANATIVE_MULTITHREADING_ENABLED
+// Becomes Managed without the thread list lock unless a collection is
+// stopping threads; returns false then, and the caller takes the lock.
+bool MutatorThread_admitWithoutLock(MutatorThread *self);
+#endif
 
 // Stack bounds accessors
 // allowEstimated: if true, may return estimated stack top from threadInfo when

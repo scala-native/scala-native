@@ -489,23 +489,9 @@ object Long {
     }
   }
 
-  import LongCache.cache
-
-  @inline def valueOf(longValue: scala.Long): Long = {
-    if (longValue.toByte.toLong != longValue) {
-      new Long(longValue)
-    } else {
-      val idx = (longValue + 128).toInt
-      val cached = cache(idx)
-      if (cached != null) {
-        cached
-      } else {
-        val newlong = new Long(longValue)
-        cache(idx) = newlong
-        newlong
-      }
-    }
-  }
+  // Values -128..127 are boxed from a static cache, see Lower.BoxCaches
+  @inline def valueOf(longValue: scala.Long): Long =
+    scala.Long.box(longValue)
 
   @inline def valueOf(s: String): Long =
     valueOf(parseLong(s))
@@ -713,8 +699,4 @@ object Long {
     y ^ (y << 32)
   }
 
-}
-
-private[lang] object LongCache {
-  private[lang] val cache = new Array[java.lang.Long](256)
 }

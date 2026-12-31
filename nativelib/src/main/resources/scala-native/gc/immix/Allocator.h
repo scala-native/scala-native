@@ -14,9 +14,11 @@ typedef struct {
     // This should improve cache performance.
     // frequently used by Heap_AllocSmall
     // this is on the fast path
-    Bytemap *bytemap;
+    // Bytemap_addressBase, used by the generated code
+    uintptr_t objectMetaBase;
     word_t *cursor;
     word_t *limit;
+    Bytemap *bytemap;
 
     // additional things used for Allocator_getNextLine
     BlockMeta *block;
@@ -29,12 +31,18 @@ typedef struct {
     word_t *spanStart;
     // additional things used for Allocator_newBlock
     BlockList recycledBlocks;
+    // Recycled blocks without a hole for some medium request, left to small
+    // objects. Counted in recycledBlockCount.
+    BlockList rejectedBlocks;
     word_t *blockMetaStart;
     word_t *heapStart;
     BlockAllocator *blockAllocator;
     // additional things used for
     BlockMeta *largeBlock;
     word_t *largeBlockStart;
+    // Free blocks taken in one batch from the BlockAllocator, not yet used
+    BlockMeta *freeBlocks;
+    BlockMeta *freeBlocksLimit;
     // This gets concurrently updated by other threads, keep if it as far away
     // as possible from fast path.
     atomic_uint_fast32_t recycledBlockCount;
@@ -67,10 +75,14 @@ static INLINE word_t *Allocator_AllocInline(Allocator *allocator, Heap *heap,
     assert(size < MIN_BLOCK_SIZE);
 
     word_t *start = allocator->cursor;
+    // No run yet: test before offsetting, adding to NULL is undefined
+    if (UNLIKELY(start == NULL)) {
+        return Allocator_allocSlow(allocator, heap, size);
+    }
     word_t *end = (word_t *)((uint8_t *)start + size);
 
     // Checks if the end of the block overlaps with the limit
-    if (UNLIKELY(start == NULL || end > allocator->limit)) {
+    if (UNLIKELY(end > allocator->limit)) {
         return Allocator_allocSlow(allocator, heap, size);
     }
 

@@ -284,7 +284,9 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
   def toDILocation(pos: nir.SourcePosition, scopeId: nir.ScopeId): ir.DebugLocId = {
     val loc = functionBuilder.reserveDebugLoc()
     val scope = defnScopes.toDIScope(scopeId)
-    functionBuilder.debugLocAt(loc, toDILine(pos.line), toDIColumn(pos.column), scope)
+    // Line 0: not in the source, e.g. a shared block throwing exceptions of the runtime
+    if (pos.isEmpty) functionBuilder.debugLocAt(loc, 0, 0, scope)
+    else functionBuilder.debugLocAt(loc, toDILine(pos.line), toDIColumn(pos.column), scope)
   }
 
   // Types
@@ -515,7 +517,7 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
         )
         objectHeader +:
           MemoryLayout(layout.tys).tys.zipWithIndex
-            .drop(meta.layouts.ObjectHeader.layout.tys.size)
+            .slice(LengthIdx, StrideIdx + 1)
             .map {
               case (MemoryLayout.PositionedType(ty, offset), idx) =>
                 val name = idx match {

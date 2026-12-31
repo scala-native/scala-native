@@ -7,9 +7,9 @@ import scala.concurrent._
 import scalanative.linker._
 import scalanative.util.partitionBy
 
-private[scalanative] sealed abstract class NIRCheck(implicit
-    analysis: ReachabilityAnalysis.Result
-) {
+private[scalanative] sealed abstract class NIRCheck(
+    notCallable: Check.NotCallable
+)(implicit analysis: ReachabilityAnalysis.Result) {
   val errors = mutable.UnrolledBuffer.empty[Check.Error]
   var name: nir.Global = nir.Global.None
   var ctx: List[String] = Nil
@@ -55,6 +55,7 @@ private[scalanative] sealed abstract class NIRCheck(implicit
   protected final def checkFieldOp(op: nir.Op.Field): Unit = {
     val nir.Op.Field(obj, name) = op
     obj.ty match {
+      case nir.Type.Null   => ok // Throws when executed
       case ScopeRef(scope) =>
         scope.implementors.foreach { cls =>
           if (cls.fields.exists(_.name == name)) ok
@@ -72,25 +73,32 @@ private[scalanative] sealed abstract class NIRCheck(implicit
       case _ => error(s"method must take a method signature, not ${sig.show}")
     }
 
-    def checkCallable(cls: Class): Unit =
-      if (cls.allocated && cls.resolve(sig).isEmpty) {
-        error(s"can't call ${sig.show} on ${cls.name.show}")
-      }
+    def isNotCallable(cls: Class): Boolean =
+      cls.allocated && cls.resolve(sig).isEmpty
+    def notCallableError(cls: Class): Unit =
+      error(s"can't call ${sig.show} on ${cls.name.show}")
 
     obj.ty match {
       case nir.Type.Null                   => ok
       case ScopeRef(info) if sig.isVirtual =>
-        info.implementors.foreach(checkCallable)
+        // Scanning the implementors once for every call site is quadratic
+        // for widely implemented types; remember which ones cannot respond.
+        notCallable
+          .getOrElseUpdate(
+            (info, sig),
+            info.implementors.iterator.filter(isNotCallable).toList
+          )
+          .foreach(notCallableError)
       case ClassRef(info) =>
-        checkCallable(info)
+        if (isNotCallable(info)) notCallableError(info)
       case ty => error(s"can't resolve method on ${ty.show}")
     }
   }
 }
 
-private[scalanative] final class Check(implicit
+private[scalanative] final class Check(notCallable: Check.NotCallable)(implicit
     analysis: ReachabilityAnalysis.Result
-) extends NIRCheck {
+) extends NIRCheck(notCallable) {
   val labels = mutable.Map.empty[nir.Local, Seq[nir.Type]]
   val env = mutable.Map.empty[nir.Local, nir.Type]
 
@@ -187,13 +195,36 @@ private[scalanative] final class Check(implicit
     case _: nir.Inst.LinktimeCf => util.unreachable
   }
 
+  // Atomics are on integers, bools, pointers and references, as `update` is
+  private def checkAtomicOp(
+      ty: nir.Type,
+      ptr: nir.Val,
+      orders: Seq[nir.Val],
+      update: nir.AtomicUpdate
+  ): Unit = {
+    expect(nir.Type.Ptr, ptr)
+    orders.foreach(expect(nir.Type.Int, _))
+    val valid = (ty, update) match {
+      case (_: nir.Type.FixedSizeI | nir.Type.Size, _)                  => true
+      case (nir.Type.Bool, nir.AtomicUpdate.Add | nir.AtomicUpdate.Sub) => false
+      case (nir.Type.Bool, _)                                           => true
+      case (
+            nir.Type.Char | nir.Type.Ptr | _: nir.Type.RefKind,
+            nir.AtomicUpdate.Exchange
+          ) =>
+        true
+      case _ => false
+    }
+    if (!valid) error(s"atomic ${update.show} on ${ty.show}")
+  }
+
   def checkOp(op: nir.Op): Unit = op match {
     case nir.Op.Call(ty, ptr, args) =>
       expect(nir.Type.Ptr, ptr)
       checkCallArgs(ty, args)
-    case nir.Op.Load(ty, ptr, _) =>
+    case nir.Op.Load(ty, ptr, _, _) =>
       expect(nir.Type.Ptr, ptr)
-    case nir.Op.Store(ty, ptr, value, _) =>
+    case nir.Op.Store(ty, ptr, value, _, _) =>
       expect(nir.Type.Ptr, ptr)
       expect(ty, value)
     case nir.Op.Elem(ty, ptr, indexes) =>
@@ -221,7 +252,21 @@ private[scalanative] final class Check(implicit
       checkCompOp(comp, ty, l, r)
     case nir.Op.Conv(conv, ty, value) =>
       checkConvOp(conv, ty, value)
-    case nir.Op.Fence(_)               => ok
+    case nir.Op.Fence(_)                   => ok
+    case nir.Op.AtomicLoad(ty, ptr, order) =>
+      checkAtomicOp(ty, ptr, Seq(order), nir.AtomicUpdate.Exchange)
+    case nir.Op.AtomicStore(ty, ptr, value, order) =>
+      checkAtomicOp(ty, ptr, Seq(order), nir.AtomicUpdate.Exchange)
+      expect(ty, value)
+    case nir.Op.AtomicUpdate(update, ty, ptr, value, order) =>
+      checkAtomicOp(ty, ptr, Seq(order), update)
+      expect(ty, value)
+    case nir.Op.CmpXchg(ty, ptr, expected, desired, _, success, failure) =>
+      checkAtomicOp(ty, ptr, Seq(success, failure), nir.AtomicUpdate.Exchange)
+      expect(ty, expected)
+      expect(ty, desired)
+    case nir.Op.AtomicFence(order, _) =>
+      expect(nir.Type.Int, order)
     case nir.Op.Classalloc(name, zone) =>
       analysis.infos
         .get(name)
@@ -355,7 +400,7 @@ private[scalanative] final class Check(implicit
         if (!nir.LambdaDescriptor.isNormalizedCaptureType(ty))
           error(s"lambda capture type ${ty.show} is not normalized")
       }
-      desc.bridges.foreach { sig =>
+      (desc.bridges ++ desc.reflectiveSig).foreach { sig =>
         if (sig == desc.sam || !nir.LambdaDescriptor.canBridge(desc.sam, sig))
           error(s"lambda cannot bridge ${sig.show} to ${desc.sam.show}")
       }
@@ -792,9 +837,10 @@ private[scalanative] final class Check(implicit
   }
 }
 
-private[scalanative] final class QuickCheck(implicit
-    analysis: ReachabilityAnalysis.Result
-) extends NIRCheck {
+private[scalanative] final class QuickCheck(
+    notCallable: Check.NotCallable
+)(implicit analysis: ReachabilityAnalysis.Result)
+    extends NIRCheck(notCallable) {
   override def checkMethod(meth: Method): Unit = {
     meth.insts.foreach(checkInst)
   }
@@ -820,15 +866,22 @@ private[scalanative] final class QuickCheck(implicit
 private[scalanative] object Check {
   final case class Error(name: nir.Global, ctx: List[String], msg: String)
 
+  /** The allocated implementors of a scope that cannot respond to a sig, shared
+   *  by all partitions of a run.
+   */
+  private[checker] type NotCallable =
+    scala.collection.concurrent.TrieMap[(ScopeInfo, nir.Sig), List[Class]]
+
   private def run(
-      checkImpl: ReachabilityAnalysis.Result => NIRCheck
+      checkImpl: (NotCallable, ReachabilityAnalysis.Result) => NIRCheck
   )(
       analysis: ReachabilityAnalysis.Result
   )(implicit ec: ExecutionContext): Future[Seq[Error]] = {
+    val notCallable: NotCallable = scala.collection.concurrent.TrieMap.empty
     val partitions = partitionBy(analysis.infos.values.toSeq)(_.name)
       .map {
         case (_, infos) =>
-          checkImpl(analysis).run(infos)
+          checkImpl(notCallable, analysis).run(infos)
       }
     Future.reduceLeft(partitions)(_ ++ _)
   }
@@ -836,9 +889,9 @@ private[scalanative] object Check {
   def apply(analysis: ReachabilityAnalysis.Result)(implicit
       ec: ExecutionContext
   ): Future[Seq[Error]] =
-    run(new Check()(_))(analysis)
+    run(new Check(_)(_))(analysis)
   def quick(analysis: ReachabilityAnalysis.Result)(implicit
       ec: ExecutionContext
   ): Future[Seq[Error]] =
-    run(new QuickCheck()(_))(analysis)
+    run(new QuickCheck(_)(_))(analysis)
 }

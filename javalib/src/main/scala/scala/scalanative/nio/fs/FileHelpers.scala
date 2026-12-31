@@ -11,6 +11,7 @@ import scala.collection.mutable.UnrolledBuffer
 import scala.reflect.ClassTag
 
 import scala.scalanative.nio.fs.unix.UnixException
+import scala.scalanative.nio.fs.windows.WindowsLinks
 import scala.scalanative.windows.ErrorHandlingApi._
 import scala.scalanative.windows.FileApi._
 import scala.scalanative.windows.FileApiExt._
@@ -42,21 +43,17 @@ object FileHelpers {
       else if (tpe == DT_DIR) Directory
       else Normal
 
-    private[scalanative] def windowsFileType(attributes: DWord) = {
-      def isSet(attr: DWord): Boolean = {
-        (attributes & attr) == attr
-      }
-
-      if (isSet(FILE_ATTRIBUTE_REPARSE_POINT)) Link
-      else if (isSet(FILE_ATTRIBUTE_DIRECTORY)) Directory
+    private[scalanative] def windowsFileType(data: Ptr[Win32FindDataW]) =
+      if (WindowsLinks.isSymbolicLink(data)) Link
+      else if ((data.fileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0.toUInt)
+        Directory
       else Normal
-    }
   }
 
+  /** Null when the directory cannot be opened. */
   def list[T: ClassTag](
       path: String,
-      f: (String, FileType) => T,
-      allowEmpty: Boolean = false
+      f: (String, FileType) => T
   ): Array[T] = Zone.acquire { implicit z =>
     lazy val buffer = UnrolledBuffer.empty[T]
 
@@ -70,10 +67,8 @@ object FileHelpers {
     def listUnix() = {
       val dir = opendir(toCString(path))
 
-      if (dir == null) {
-        if (!allowEmpty) throw UnixException(path, posixErrno.errno)
-        null
-      } else
+      if (dir == null) null
+      else
         Zone.acquire { implicit z =>
           try {
             var elem = alloc[dirent]()
@@ -101,14 +96,15 @@ object FileHelpers {
       val searchHandle =
         FindFirstFileW(toWindowsPath(searchPath), fileData)
       if (searchHandle == INVALID_HANDLE_VALUE) {
-        if (allowEmpty) Array.empty[T]
-        else throw WindowsException.onPath(path)
+        // An empty root directory does not even contain "."
+        if (GetLastError() == ErrorCodes.ERROR_FILE_NOT_FOUND) Array.empty[T]
+        else null
       } else {
         try {
           while ({
             collectFile(
               fromCWideString(fileData.fileName, StandardCharsets.UTF_16LE),
-              FileType.windowsFileType(fileData.fileAttributes)
+              FileType.windowsFileType(fileData)
             )
             FileApi.FindNextFileW(searchHandle, fileData)
           }) ()
@@ -171,7 +167,8 @@ object FileHelpers {
       mode: Int = 0x1b6 // 0666, masked by umask
   ): Boolean =
     Zone.acquire { implicit z =>
-      if (isWindows) {
+      if (path.indexOf(0) >= 0) throw new IOException("Invalid file path")
+      else if (isWindows) {
         val handle = CreateFileW(
           toWindowsPath(path),
           desiredAccess = FILE_GENERIC_WRITE,

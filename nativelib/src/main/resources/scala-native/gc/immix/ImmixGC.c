@@ -38,7 +38,8 @@ NOINLINE void scalanative_GC_init() {
     MutatorThreads_init();
     ThreadInfo threadStack;
     if (!scalanative_detectExternalThreadStack(&threadStack))
-        threadStack.stackBottom = alignToNextPage(&threadStack);
+        // See shared/Asan.h
+        threadStack.stackBottom = alignToNextPage(__builtin_frame_address(0));
     if (!MutatorThread_init((word_t **)threadStack.stackBottom))
         abort();
     customRoots = GC_Roots_Init();
@@ -47,7 +48,7 @@ NOINLINE void scalanative_GC_init() {
     atexit(scalanative_afterexit);
 }
 
-INLINE void *scalanative_GC_alloc_small(Rtti *info, size_t size) {
+GC_ALLOC_INLINE void *scalanative_GC_alloc_small(Rtti *info, size_t size) {
     size = MathUtils_RoundToNextMultiple(size, ALLOCATION_ALIGNMENT);
 
     Object *alloc = (Object *)Allocator_AllocInline(
@@ -56,6 +57,6 @@ INLINE void *scalanative_GC_alloc_small(Rtti *info, size_t size) {
     return (void *)alloc;
 }
 
-INLINE void scalanative_GC_collect() { Heap_Collect(&heap, &stack, false); }
+void scalanative_GC_collect() { Heap_Collect(&heap, &stack, false); }
 
 #endif

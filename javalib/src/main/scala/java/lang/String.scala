@@ -15,9 +15,9 @@ import scala.annotation.{switch, tailrec}
 
 import scalanative.annotation.alwaysinline
 import scalanative.libc.string.memchr
-import scalanative.meta.LinktimeInfo
 import scalanative.runtime.{
-  Array => RuntimeArray, Intrinsics, RawPtr, ffi, fromRawPtr, toRawPtr
+  Array => RuntimeArray, Intrinsics, RawMemory, RawPtr, ffi, fromRawPtr,
+  toRawPtr
 }
 import scalanative.unsafe._
 import scalanative.unsigned._
@@ -312,12 +312,6 @@ final class _String()
     else _String.indexOutOfRange(index)
   }
 
-  private def toLowerCase(ch: Char): Char =
-    Character.toLowerCase(ch)
-
-  private def toUpperCase(ch: Char): Char =
-    Character.toUpperCase(ch)
-
   def compareTo(string: _String): Int = {
     val len = Math.min(count, string.count)
     var i = 0
@@ -375,9 +369,7 @@ final class _String()
     if (coder == that.coder) {
       val a = raw(o1)
       val b = that.raw(o2)
-      val bytes = len.toLong << coder
-      if (bytes <= 32) _String.shortEquals(a, b, bytes.toInt)
-      else ffi.memcmp(a, b, Intrinsics.castLongToRawSize(bytes)) == 0
+      RawMemory.bytesEqual(a, b, len.toLong << coder)
     } else mixedEquals(o1, that, o2, len)
 
   def compareToIgnoreCase(str: _String): Int = {
@@ -472,6 +464,12 @@ final class _String()
   ): Int = {
     val o1 = this.offset + thisStart
     val o2 = that.offset + thatStart
+    if (coder == LATIN1 && that.coder == LATIN1)
+      return _String.latin1CompareIgnoreCase(
+        latin1Raw(o1),
+        that.latin1Raw(o2),
+        len
+      )
     var i = 0
     while (i < len) {
       val c1 = this.at(o1 + i)
@@ -597,7 +595,7 @@ final class _String()
         if (count > 0) _String.copyRaw(value, offset, bytes, 0, count, LATIN1)
         return bytes
       }
-    }
+    } else if (encoding eq StandardCharsets.UTF_8) return utf16ToUtf8()
     val chars =
       if (coder == UTF16) CharBuffer.wrap(utf16Chars, offset, count)
       else CharBuffer.wrap(toCharArray())
@@ -632,6 +630,63 @@ final class _String()
       }
       j += 1
       i += 1
+    }
+    bytes
+  }
+
+  // UTF-8: a surrogate that is not part of a pair becomes '?'
+  private def utf16ToUtf8(): Array[scala.Byte] = {
+    import Intrinsics._
+    val count = this.count // spares a load of the field for each char
+    val src = utf16Raw(offset)
+    val length = StringCoding.utf8Length(fromRawPtr(src), count.toCSize)
+    if (length > Int.MaxValue)
+      throw new OutOfMemoryError("Required array size too large")
+    val size = length.toInt
+    val bytes = new Array[scala.Byte](size)
+    val dst = RuntimeArray.unsafeElemRawPtr(bytes, 0, LATIN1)
+    @alwaysinline def char(i: Int) = loadChar(_String.charPtr(src, i))
+    @alwaysinline def put(j: Int, b: Int) =
+      storeByte(elemRawPtr(dst, j), b.toByte)
+    // A continuation byte with the low 6 bits of `b`
+    @alwaysinline def cont(j: Int, b: Int) = put(j, 0x80 | (b & 0x3f))
+    var i = 0
+    var j = 0
+    // The chars take exactly `size` bytes, unless a racing StringBuilder that
+    // shares their array changes them after the count: then a char that no
+    // longer fits becomes '?', and the end is cut off or stays 0
+    while (i < count && j < size) {
+      val c = char(i)
+      val room = size - j
+      i += 1
+      if (c < 0x80) {
+        put(j, c)
+        j += 1
+      } else if (c < 0x800 && room >= 2) {
+        put(j, 0xc0 | (c >> 6))
+        cont(j + 1, c)
+        j += 2
+      } else if (!Character.isSurrogate(c) && room >= 3) {
+        put(j, 0xe0 | (c >> 12))
+        cont(j + 1, c >> 6)
+        cont(j + 2, c)
+        j += 3
+      } else {
+        // One load for the check and the use
+        val next = if (i < count) char(i) else '\u0000'
+        if (room >= 4 && Character.isSurrogatePair(c, next)) {
+          val cp = Character.toCodePoint(c, next)
+          put(j, 0xf0 | (cp >> 18))
+          cont(j + 1, cp >> 12)
+          cont(j + 2, cp >> 6)
+          cont(j + 3, cp)
+          i += 1
+          j += 4
+        } else {
+          put(j, '?')
+          j += 1
+        }
+      }
     }
     bytes
   }
@@ -895,7 +950,7 @@ final class _String()
       else {
         val at = latin1Raw(offset + i + 1)
         if (n == 1 || (_String.latin1At(at, 0) == _String.latin1At(needle, 1) &&
-            _String.bytesEqual(at, Intrinsics.elemRawPtr(needle, 1), n - 1)))
+            RawMemory.bytesEqual(at, Intrinsics.elemRawPtr(needle, 1), n - 1)))
           found = i
         else i += 1
       }
@@ -1454,6 +1509,8 @@ final class _String()
 
   def toLowerCase(): _String = {
     if (coder == LATIN1) return latin1ToCase(upper = false)
+    val cased = toCase(upper = false, special = true)
+    if (cased != null) return cased
     replaceCharsAtIndex { i =>
       /* Tests whether we are in an `Final_Sigma` context.
        * From Table 3.17 in the Unicode standard:
@@ -1505,7 +1562,7 @@ final class _String()
         case _                           => null
       }
     }.asInstanceOf[_String]
-      .toCase(Character.toLowerCase)
+      .toCase(upper = false, special = false)
   }
 
   override def toString(): String = this
@@ -1597,65 +1654,81 @@ for (cp <- 0 to Character.MAX_CODE_POINT) {
       val cased = latin1ToCase(upper = true)
       if (cased != null) return cased
     }
+    val cased = toCase(upper = true, special = true)
+    if (cased != null) return cased
     replaceCharsAtIndex { i =>
       val c = this.charAt(i)
       if (c < 0x80) null // fast-forward ASCII characters
       else StringSpecialCasing.toUpperCase(c)
     }.asInstanceOf[_String]
-      .toCase(Character.toUpperCase)
+      .toCase(upper = true, special = false)
   }
 
   /* Lower case of a Latin1 char is Latin1. Upper case is Latin1 except for
    * U+00B5, U+00DF ("SS") and U+00FF: returns null if one of those is found.
    */
-  private def latin1ToCase(upper: scala.Boolean): _String = {
+  @alwaysinline private def latin1ToCase(upper: scala.Boolean): _String = {
+    @alwaysinline def caseOf(c: Int): Int =
+      if (upper) _String.latin1ToUpper(c) else _String.latin1ToLower(c)
     val src = latin1Raw(offset)
-    var buffer: Array[scala.Byte] = null // allocated at the first change
     var i = 0
+    while (i < count && {
+          val c = _String.latin1At(src, i)
+          caseOf(c) == c
+        }) i += 1
+    if (i == count) return this
+    val buffer = new Array[scala.Byte](count)
+    _String.copyRaw(value, offset, buffer, 0, i, LATIN1)
+    val dst = RuntimeArray.unsafeElemRawPtr(buffer, 0, LATIN1)
     while (i < count) {
-      val c = _String.latin1At(src, i)
-      val cased =
-        if (upper) Character.toUpperCase(c) else Character.toLowerCase(c)
-      if (cased > 0xff || (upper && c == 0xdf)) return null
-      if (cased != c && buffer == null) {
-        buffer = new Array[scala.Byte](count)
-        System.arraycopy(value, offset, buffer, 0, i)
-      }
-      if (buffer != null) buffer(i) = cased.toByte
+      val cased = caseOf(_String.latin1At(src, i))
+      if (cased < 0) return null
+      Intrinsics.storeByte(Intrinsics.elemRawPtr(dst, i), cased.toByte)
       i += 1
     }
-    if (buffer == null) this else _String.wrap(buffer, 0, count, LATIN1)
+    _String.wrap(buffer, 0, count, LATIN1)
   }
 
-  private def toCase(convert: Int => Int): _String = {
-    if (count == 0) return this
-    val buf = new jl.StringBuilder(count)
-    var i = offset
-    while (i < offset + count) {
-      val high = at(i)
-      i += 1
-      if (Character.isHighSurrogate(high)) {
-        if (i < offset + count) {
-          val low = at(i)
-          i += 1
-          if (Character.isLowSurrogate(low)) {
-            val cp = Character.toCodePoint(high, low)
-            val cased = convert(cp)
-            buf.append(Character.toChars(cased))
-          } else {
-            buf.append(convert(high).toChar)
-            buf.append(convert(low).toChar)
-          }
-        } else {
-          // one high surrogate
-          buf.append(convert(high).toChar)
-        }
+  /* Simple case mapping of every code point. With `special`, returns null if
+   * a char has a special casing (one that is not a simple mapping).
+   * Simple case mappings keep code points in or out of the BMP.
+   */
+  private def toCase(upper: scala.Boolean, special: scala.Boolean): _String = {
+    @inline def caseOf(cp: Int): Int =
+      if (upper) Character.toUpperCase(cp) else Character.toLowerCase(cp)
+    // The special cases of `toUpperCase()` and `toLowerCase()`
+    @inline def isSpecial(c: Char): scala.Boolean =
+      if (upper) c >= '\u00DF' && StringSpecialCasing.toUpperCase(c) != null
+      else c == '\u03A3' || c == '\u0130'
+    var buffer: Array[Char] = null // allocated at the first change
+    var i = 0
+    while (i < count) {
+      val c = at(offset + i)
+      if (special && isSpecial(c)) return null
+      var cp: Int = c
+      if (Character.isHighSurrogate(c) && i + 1 < count) {
+        val low = at(offset + i + 1)
+        if (Character.isLowSurrogate(low)) cp = Character.toCodePoint(c, low)
+      }
+      val cased = caseOf(cp)
+      if (cased != cp && buffer == null) {
+        buffer = new Array[Char](count)
+        copyCharsTo(buffer, 0)
+      }
+      if (cp > Character.MAX_VALUE) {
+        if (buffer != null) Character.toChars(cased, buffer, i)
+        i += 2
       } else {
-        // normal case
-        buf.append(convert(high).toChar)
+        if (buffer != null) buffer(i) = cased.toChar
+        i += 1
       }
     }
-    buf.toString
+    if (buffer == null) this
+    else {
+      val s = new _String()
+      s.initOwnedChars(buffer, count)
+      s
+    }
   }
 
   /** Replaces special characters in this string (possibly in special contexts)
@@ -1835,11 +1908,12 @@ for (cp <- 0 to Character.MAX_CODE_POINT) {
   }
 
   private final val REGEX_METACHARACTERS = ".$()[{^?*+\\"
-  @inline private def isRegexMeta(c: Char) =
-    REGEX_METACHARACTERS.indexOf(c) >= 0
+  // Surrogates are left to the regex, which does not match a half of a pair
+  @inline private def isLiteral(c: Char) =
+    REGEX_METACHARACTERS.indexOf(c) < 0 && !Character.isSurrogate(c)
 
   // "\\" + c matches c literally, unless c is an ASCII letter or digit
-  // (a construct) or a surrogate (regex matches code points).
+  // (a construct) or a surrogate, as above.
   @inline private def isEscapedLiteral(c: Char) =
     !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
       (c >= '0' && c <= '9') || Character.isSurrogate(c))
@@ -1852,7 +1926,7 @@ for (cp <- 0 to Character.MAX_CODE_POINT) {
       Array("")
     } else {
       expr.length() match {
-        case 1 if !isRegexMeta(expr.charAt(0)) => fastSplit(expr.charAt(0), max)
+        case 1 if isLiteral(expr.charAt(0)) => fastSplit(expr.charAt(0), max)
         case 2 if expr.charAt(0) == '\\' && isEscapedLiteral(expr.charAt(1)) =>
           fastSplit(expr.charAt(1), max)
         case _ => Pattern.compile(expr).split(this, max)
@@ -2225,63 +2299,6 @@ object _String {
       i
     }
 
-  // Whether the `n` bytes at `a` and `b` are equal
-  @alwaysinline private def bytesEqual(a: RawPtr, b: RawPtr, n: Int) =
-    if (n <= 32) shortEquals(a, b, n)
-    else ffi.memcmp(a, b, Intrinsics.castIntToRawSizeUnsigned(n)) == 0
-
-  @resolvedAtLinktime
-  private def cheapUnaligned: scala.Boolean =
-    LinktimeInfo.target.arch == "x86_64" ||
-      LinktimeInfo.target.arch == "aarch64"
-
-  @alwaysinline private def shortEquals(a: RawPtr, b: RawPtr, n: Int) = {
-    import Intrinsics._
-    if (cheapUnaligned) {
-      // Two overlapping compares from each end. LLVM expands a constant-size
-      // memcmp tested for equality into plain loads, valid at any alignment.
-      @alwaysinline def eq(i: Int, w: Int) = ffi.memcmp(
-        elemRawPtr(a, i),
-        elemRawPtr(b, i),
-        castIntToRawSizeUnsigned(w)
-      ) == 0
-      if (n > 16) eq(0, 16) && eq(n - 16, 16)
-      else if (n >= 8) eq(0, 8) && eq(n - 8, 8)
-      else if (n >= 4) eq(0, 4) && eq(n - 4, 4)
-      else if (n >= 2) eq(0, 2) && eq(n - 2, 2)
-      else n == 0 || loadByte(a) == loadByte(b)
-    }
-    // Word loads only at aligned addresses: LLVM assumes natural alignment
-    else if (((castRawPtrToLong(a) | castRawPtrToLong(b)) & 7L) == 0L) {
-      // Straight-line word compares: no loop, so no GC poll
-      @alwaysinline def x(i: Int) =
-        loadLong(elemRawPtr(a, i)) ^ loadLong(elemRawPtr(b, i))
-      var d = 0L
-      var i = 0
-      if (n >= 16) { d = x(0) | x(8); i = 16 }
-      if (n - i >= 16) { d |= x(i) | x(i + 8); i += 16 }
-      if (n - i >= 8) { d |= x(i); i += 8 }
-      if (n - i >= 4) {
-        d |= loadInt(elemRawPtr(a, i)) ^ loadInt(elemRawPtr(b, i))
-        i += 4
-      }
-      if (n - i >= 2) {
-        d |= loadShort(elemRawPtr(a, i)) ^ loadShort(elemRawPtr(b, i))
-        i += 2
-      }
-      if (n - i >= 1)
-        d |= loadByte(elemRawPtr(a, i)) ^ loadByte(elemRawPtr(b, i))
-      d == 0L
-    } else if (n <= 16) {
-      @alwaysinline def x(i: Int) =
-        loadByte(elemRawPtr(a, i)) ^ loadByte(elemRawPtr(b, i))
-      var i = 0
-      while (i <= n - 4 && (x(i) | x(i + 1) | x(i + 2) | x(i + 3)) == 0) i += 4
-      while (i < n && x(i) == 0) i += 1
-      i == n
-    } else ffi.memcmp(a, b, castIntToRawSizeUnsigned(n)) == 0
-  }
-
   // Index of the first of the `n` bytes at `src` equal to `b`, or `n`
   private def indexOfByte(src: RawPtr, b: Int, n: Int): Int = {
     import Intrinsics._
@@ -2308,6 +2325,38 @@ object _String {
   // The `i`-th Latin1 char from `raw`
   @alwaysinline private def latin1At(raw: RawPtr, i: Int): Int =
     Intrinsics.loadByte(Intrinsics.elemRawPtr(raw, i)) & 0xff
+
+  // Character.toLowerCase of a Latin1 char
+  @alwaysinline private def latin1ToLower(c: Int): Int =
+    if (c >= 'A' && c <= 'Z' || c >= 0xc0 && c <= 0xde && c != 0xd7) c + 32
+    else c
+
+  /* Character.toUpperCase of a Latin1 char, or -1 for U+00B5, U+00DF and
+   * U+00FF, whose upper case in a string is not Latin1.
+   */
+  @alwaysinline private def latin1ToUpper(c: Int): Int =
+    if (c < 0x80) { if (c >= 'a' && c <= 'z') c - 32 else c }
+    else if (c >= 0xe0 && c != 0xf7 && c != 0xff) c - 32
+    else if (c == 0xb5 || c == 0xdf || c == 0xff) -1
+    else c
+
+  // `compareRegionIgnoreCase` of `len` Latin1 chars at `p1` and `p2`
+  private def latin1CompareIgnoreCase(p1: RawPtr, p2: RawPtr, len: Int): Int = {
+    // `caseFold` of a Latin1 char is its lower case, except for U+00B5
+    @alwaysinline def fold(c: Int): Int =
+      if (c == 0xb5) 0x3bc else latin1ToLower(c)
+    var i = 0
+    while (i < len) {
+      val c1 = latin1At(p1, i)
+      val c2 = latin1At(p2, i)
+      if (c1 != c2) {
+        val cmp = fold(c1) - fold(c2)
+        if (cmp != 0) return cmp
+      }
+      i += 1
+    }
+    0
+  }
 
   // Address of the `i`-th char from `raw`, without Int overflow
   @alwaysinline private def charPtr(raw: RawPtr, i: Int): RawPtr =
@@ -2714,6 +2763,9 @@ private[lang] object StringCoding {
 
   @name("scalanative_string_count_high")
   def countHigh(src: Ptr[scala.Byte], len: CSize): CSize = extern
+
+  @name("scalanative_string_utf8_length")
+  def utf8Length(src: Ptr[scala.Byte], len: CSize): scala.Long = extern
 
   @name("scalanative_string_latin1_mismatch_utf16")
   def latin1MismatchUtf16(

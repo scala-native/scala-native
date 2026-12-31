@@ -27,7 +27,8 @@ typedef struct {
     void *xmm[16 * 2];
 } RegistersBuffer[1];
 
-#elif defined(__aarch64__) && (defined(__GNUC__) || defined(__clang__))
+#elif defined(__aarch64__) && (defined(__LP64__) || defined(_WIN64)) &&        \
+    (defined(__GNUC__) || defined(__clang__))
 // Not setjmp: Android's bionic stores x19-x29 XOR-ed with a cookie.
 #define CAPTURE_AARCH64
 typedef struct {

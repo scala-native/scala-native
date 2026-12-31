@@ -163,6 +163,79 @@ class LoweringTest extends CodeGenSpec {
     )
   }
 
+  @Test def unboxErasedJavaBoxesInline(): Unit = lowered(
+    entry = "Main",
+    sources = Map(
+      "Main.scala" ->
+        """|object Main {
+           |  @noinline def invoke(a: Any, b: Any): Long = a.asInstanceOf[Int] + b.asInstanceOf[Long]
+           |  def main(args: Array[String]): Unit = println(invoke(args.length, 1L))
+           |}""".stripMargin
+    ),
+    setupConfig = _.withMode(build.Mode.releaseFast).withOptimize(true)
+  ) { defns =>
+    val insts = mainMethod(
+      defns,
+      "invoke",
+      Seq(nir.Rt.Object, nir.Rt.Object, nir.Type.Long)
+    )
+    assertFalse(
+      "erased Java boxes are unboxed inline",
+      insts.exists(inst =>
+        Lower.UnboxTo.valuesIterator.exists(isCallTo(inst, _))
+      )
+    )
+    assertTrue(
+      "a value of another class throws ClassCastException",
+      insts.exists(isCallTo(_, Lower.throwClassCast))
+    )
+  }
+
+  @Test def boxAllocatesInline(): Unit = lowered(
+    entry = "Main",
+    sources = Map(
+      "Main.scala" ->
+        """|object Main {
+           |  @noinline def invoke(i: Int, d: Double, a: Array[Any]): Unit = { a(0) = i; a(1) = d }
+           |  def main(args: Array[String]): Unit = {
+           |    val a = new Array[Any](2)
+           |    invoke(args.length, 1.0, a)
+           |    println(a.toList)
+           |  }
+           |}""".stripMargin
+    ),
+    setupConfig = _.withMode(build.Mode.releaseFast).withOptimize(true)
+  ) { defns =>
+    val insts = mainMethod(
+      defns,
+      "invoke",
+      Seq(
+        nir.Type.Int,
+        nir.Type.Double,
+        nir.Type.Array(nir.Rt.Object),
+        nir.Type.Unit
+      )
+    )
+    val boxCalls =
+      insts.count(inst => Lower.BoxTo.valuesIterator.exists(isCallTo(inst, _)))
+    assertEquals("boxes are allocated inline", 0, boxCalls)
+    assertEquals(
+      "allocations",
+      2,
+      insts.count(isCallTo(_, Lower.allocSmallName))
+    )
+    val cache = Lower.BoxCaches(nir.Global.Top("java.lang.Integer")).name
+    assertTrue(
+      "small Integers come from the static cache",
+      insts.exists {
+        case nir.Inst
+              .Let(_, nir.Op.Elem(_, nir.Val.Global(`cache`, _), _), _) =>
+          true
+        case _ => false
+      }
+    )
+  }
+
   @Test def unboxTypedPtrPreservesLoopPoll(): Unit = lowered(
     entry = "Main",
     sources = Map(
@@ -239,8 +312,8 @@ class LoweringTest extends CodeGenSpec {
       case _                                                         => false
     }
     val load = insts.indexWhere {
-      case nir.Inst.Let(_, nir.Op.Load(nir.Type.Ptr, _, _), _) => true
-      case _                                                   => false
+      case nir.Inst.Let(_, nir.Op.Load(nir.Type.Ptr, _, _, _), _) => true
+      case _                                                      => false
     }
     assertTrue(
       "missing acquire fence before pointer load",
@@ -512,5 +585,49 @@ class LoweringTest extends CodeGenSpec {
           )
         }
       } finally Files.deleteIfExists(output)
+  }
+
+  @Test def unistdCloseWrapsGcThreadStateTransition(): Unit = lowered(
+    entry = "Main",
+    sources = Map(
+      "Main.scala" ->
+        """|import scala.scalanative.posix.unistd
+           |
+           |object Main {
+           |  @noinline def closeFd(fd: Int): Int = unistd.close(fd)
+           |  @noinline def posixCloseFd(fd: Int): Int = unistd.posix_close(fd, 0)
+           |  def main(args: Array[String]): Unit =
+           |    println(closeFd(args.length) + posixCloseFd(args.length))
+           |}""".stripMargin
+    ),
+    setupConfig =
+      _.withMultithreading(true).withTargetTriple("x86_64-unknown-linux-gnu")
+  ) { defns =>
+    val unistd = nir.Global.Top("scala.scalanative.posix.unistd$")
+    for ((method, symbol) <- Seq(
+          "closeFd" -> "close",
+          "posixCloseFd" -> "posix_close"
+        )) {
+      val extern = unistd.member(nir.Sig.Extern(symbol))
+      val insts = mainMethod(defns, method, Seq(nir.Type.Int, nir.Type.Int))
+      val sequence = insts.collect {
+        case inst if isCallTo(inst, extern) => symbol
+        case nir.Inst.Let(
+              _,
+              nir.Op.Call(_, Lower.GCSetMutatorThreadState, args),
+              _
+            ) =>
+          args match {
+            case Seq(nir.Val.Int(0)) => "managed"
+            case Seq(nir.Val.Int(1)) => "unmanaged"
+            case _                   => s"unknown state $args"
+          }
+      }
+      assertEquals(
+        s"GC thread state must be unmanaged only while calling $symbol",
+        Seq("unmanaged", symbol, "managed"),
+        sequence
+      )
+    }
   }
 }

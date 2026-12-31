@@ -38,6 +38,10 @@ void MutatorThread_admit(MutatorThread *self) {
     if (atomic_load_explicit(&self->state, memory_order_acquire) ==
         GC_MutatorThreadState_Managed)
         return;
+#ifdef SCALANATIVE_MULTITHREADING_ENABLED
+    if (MutatorThread_admitWithoutLock(self))
+        return;
+#endif
     /* GC holds this lifecycle lock while it stops and scans mutators. Wait
      * while still unmanaged, then publish admission before unlocking. */
     MutatorThreads_lock();

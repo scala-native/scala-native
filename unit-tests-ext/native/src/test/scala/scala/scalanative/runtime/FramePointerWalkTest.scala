@@ -55,7 +55,6 @@ object FramePointerWalkTest {
 
   // As AssumesHelper in tests, which testsExt does not see
   def assumeSupportsStackTraces(): Unit = {
-    assumeFalse("unwinding on NetBSD", LinktimeInfo.isNetBSD)
     assumeFalse(
       "no debug symbols",
       sys.env.get("SCALANATIVE_CI_NO_DEBUG_SYMBOLS").exists(_.toBoolean)

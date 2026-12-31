@@ -9,14 +9,12 @@ import java.util.concurrent.{CountDownLatch, ForkJoinTask, TimeUnit}
 import scala.noinline
 
 import scala.scalanative.annotation.alwaysinline
-import scala.scalanative.libc.stdatomic.{AtomicBool, AtomicInt, AtomicRef}
+import scala.scalanative.concurrent.atomic._
 import scala.scalanative.meta.LinktimeInfo.{isMultithreadingEnabled, isVirtualThreadsSupported}
 import scala.scalanative.runtime
 import scala.scalanative.runtime.javalib.Proxy
 import scala.scalanative.runtime.monitor.LockStack
-import scala.scalanative.runtime.{
-  Continuations, Intrinsics, NativeThread, RawPtr, UnsupportedFeature, VirtualThreadScheduler, fromRawPtr
-}
+import scala.scalanative.runtime.{Continuations, NativeThread, RawPtr, UnsupportedFeature, VirtualThreadScheduler}
 import scala.scalanative.unsafe.{extern, name}
 
 /** Loom-style virtual thread: a `Runnable` fiber that mounts on a platform carrier, suspends via
@@ -26,8 +24,8 @@ import scala.scalanative.unsafe.{extern, name}
  *    - `parkPermit` / `Unparked` — async unpark and timed `park` (`LockSupport` semantics).
  *    - `blockPermit` / `Unblocked` — `Object.wait` / notify and contended monitor enter (`ObjectMonitor`).
  *
- *  Field updates that participate in races use libc atomics (`AtomicInt` / `AtomicBool`) on the corresponding
- *  `volatile` fields. See companion `State` for the `state` bit assignments.
+ *  Field updates that participate in races use atomic operations on the corresponding `volatile` fields. See companion
+ *  `State` for the `state` bit assignments.
  */
 private[java] final class VirtualThread(
     name: String,
@@ -66,7 +64,7 @@ private[java] final class VirtualThread(
   private inline def currentBoundaryOrThrow(op: String): Boundary =
     val current = boundary
     if current == null then throw new IllegalStateException(s"Missing continuation boundary during $op")
-    current.asInstanceOf[Boundary] // No .nn on Scala 3.1
+    current.nn
 
   @volatile private[java] var resumeExecution: Continuation | Null = compiletime.uninitialized
   private val resumeLock = new {}
@@ -115,26 +113,14 @@ private[java] final class VirtualThread(
   // Atomic field access & state predicates
   // ---------------------------------------------------------------------------
 
-  @alwaysinline
-  private def stateAtomic =
-    new AtomicInt(fromRawPtr(Intrinsics.classFieldRawPtr(this, "state")))
-
-  @alwaysinline
-  private def runDispatchStateAtomic =
-    new AtomicInt(fromRawPtr(Intrinsics.classFieldRawPtr(this, "runDispatchState")))
-
-  @alwaysinline
-  private def terminationAtomic =
-    new AtomicRef[CountDownLatch](fromRawPtr(Intrinsics.classFieldRawPtr(this, "termination")))
-
   @inline private[java] def compareAndSetState(expected: VirtualThread.State, value: VirtualThread.State): Boolean =
-    stateAtomic.compareExchangeStrong(expected, value)
+    state.atomic.compareAndSet(expected, value)
 
   @inline private[java] def compareAndSetDispatchState(
       expected: VirtualThread.DispatchState,
       value: VirtualThread.DispatchState
   ): Boolean =
-    runDispatchStateAtomic.compareExchangeStrong(expected, value)
+    runDispatchState.atomic.compareAndSet(expected, value)
 
   @inline private def isRecursiveSuspendState(s: VirtualThread.State): Boolean =
     s == State.Parking || s == State.Parked
@@ -151,12 +137,8 @@ private[java] final class VirtualThread(
   /** When true, the next park() does not block. Set by unpark(), cleared in park(). */
   @volatile private[lang] var parkPermit: scala.Boolean = false
 
-  @alwaysinline
-  private def parkPermitAtomic =
-    new AtomicBool(fromRawPtr(Intrinsics.classFieldRawPtr(this, "parkPermit")))
-
   @alwaysinline private def getAndSetParkPermit(value: scala.Boolean): scala.Boolean =
-    parkPermitAtomic.exchange(value)
+    parkPermit.atomic.exchange(value)
 
   @alwaysinline private def setParkPermit(value: scala.Boolean): Unit =
     parkPermit = value
@@ -270,15 +252,11 @@ private[java] final class VirtualThread(
 
   @volatile private[lang] var blockPermit: scala.Boolean = false
 
-  @alwaysinline
-  private def blockPermitAtomic =
-    new AtomicBool(fromRawPtr(Intrinsics.classFieldRawPtr(this, "blockPermit")))
-
   @alwaysinline private def getAndSetBlockPermit(value: scala.Boolean): scala.Boolean =
-    blockPermitAtomic.exchange(value)
+    blockPermit.atomic.exchange(value)
 
   @alwaysinline private def setBlockPermit(value: scala.Boolean): Unit =
-    blockPermitAtomic.store(value)
+    blockPermit.atomic.store(value)
 
   /** Set while in Object.wait() (blockForMonitorWait) so interrupt() can wake this VT. */
   @volatile private var currentWaitResume: () => Unit = compiletime.uninitialized
@@ -679,8 +657,10 @@ private[java] final class VirtualThread(
     if (lazily) scheduler.lazyExecute(runLoop)
     else scheduler.execute(runLoop)
 
-  /** The one task this thread is scheduled with; it holds no state of a run. */
-  private val runLoop = new VirtualThread.RunLoop(this)
+  /** A new task for every submission: a ForkJoinPool worker claims a queue slot by comparing the task in it, so a task
+   *  queued again could be claimed with an outdated queue position.
+   */
+  private def runLoop: VirtualThread.RunLoop = new VirtualThread.RunLoop(this)
 
   /** Ensures the run loop is queued: coordinates `runDispatchState`, pins during self-submit, and picks lazy vs eager
    *  `execute` when permitted.
@@ -996,7 +976,7 @@ private[java] final class VirtualThread(
     this.termination match {
       case null =>
         val term = new CountDownLatch(1)
-        if (terminationAtomic.compareExchangeStrong(null: CountDownLatch, term)) term
+        if (termination.atomic.compareAndSet(null: CountDownLatch, term)) term
         else this.termination
       case termination => termination
     }
@@ -1114,6 +1094,8 @@ object VirtualThread {
   private def ensureContinuationsLoaded(): Unit =
     if (!continuationsLoaded) {
       Continuations.boundary[Unit](())
+      // Only programs that run a virtual thread link the IO poller.
+      Proxy.installBuiltinIOPoller()
       continuationsLoaded = true
     }
 
@@ -1122,7 +1104,7 @@ object VirtualThread {
    */
   private final class RunLoop(vt: VirtualThread) extends ForkJoinTask[Void] with Runnable {
 
-    // A ForkJoinTask, so that the default scheduler needs no wrapper. It never completes: it is submitted again.
+    // A ForkJoinTask, so that the default scheduler needs no wrapper. It never completes.
     override def getRawResult(): Void = null
     override protected def setRawResult(value: Void): Unit = ()
     override protected def exec(): scala.Boolean = {

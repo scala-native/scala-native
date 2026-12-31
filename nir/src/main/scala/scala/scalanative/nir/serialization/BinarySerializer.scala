@@ -174,7 +174,7 @@ final class BinarySerializer(channel: WritableByteChannel) {
       case Val.ByteString(v)      => putTag(T.ByteStringVal); putLebUnsignedInt(v.length); put(v)
       case Val.Const(v)           => putTag(T.ConstVal); putVal(v)
       case Val.Size(v)            => putTag(T.SizeVal); putLebUnsignedLong(v)
-      case Val.ClassOf(cls)       => putTag(T.ClassOfVal); putGlobal(cls)
+      case cls: Val.ClassOf       => putTag(T.ClassOfVal); putType(cls.tpe)
       case Val.Zero(ty)           => putTag(T.ZeroVal); putType(ty)
       case Val.ArrayValue(ty, vs) => putTag(T.ArrayValueVal); putType(ty); putVals(vs)
       case Val.StructValue(vs)    => putTag(T.StructValueVal); putVals(vs)
@@ -214,6 +214,7 @@ final class BinarySerializer(channel: WritableByteChannel) {
       case Attr.Abstract           => putTag(T.AbstractAttr)
       case Attr.Volatile           => putTag(T.VolatileAttr)
       case Attr.Final              => putTag(T.FinalAttr)
+      case Attr.Sealed             => putTag(T.SealedAttr)
       case Attr.SafePublish        => putTag(T.SafePublishAttr)
 
       case Attr.LinktimeResolved       => putTag(T.LinktimeResolvedAttr)
@@ -443,24 +444,25 @@ final class BinarySerializer(channel: WritableByteChannel) {
         putVal(l)
         putVal(r)
 
-      case Op.Load(ty, ptr, None) =>
+      // The access kind is not serialized: only lowering sets it.
+      case Op.Load(ty, ptr, None, _) =>
         putTag(T.LoadOp)
         putType(ty)
         putVal(ptr)
 
-      case Op.Load(ty, ptr, Some(memoryOrder)) =>
+      case Op.Load(ty, ptr, Some(memoryOrder), _) =>
         putTag(T.LoadAtomicOp)
         putType(ty)
         putVal(ptr)
         putMemoryOrder(memoryOrder)
 
-      case Op.Store(ty, value, ptr, None) =>
+      case Op.Store(ty, value, ptr, None, _) =>
         putTag(T.StoreOp)
         putType(ty)
         putVal(value)
         putVal(ptr)
 
-      case Op.Store(ty, value, ptr, Some(memoryOrder)) =>
+      case Op.Store(ty, value, ptr, Some(memoryOrder), _) =>
         putTag(T.StoreAtomicOp)
         putType(ty)
         putVal(value)
@@ -509,6 +511,7 @@ final class BinarySerializer(channel: WritableByteChannel) {
         putSig(desc.sam)
         putTypes(desc.captureTypes)
         putSeq(desc.bridges)(putSig)
+        putOpt(desc.reflectiveSig)(putSig)
         putVal(impl)
         putVals(captures)
 
@@ -592,6 +595,42 @@ final class BinarySerializer(channel: WritableByteChannel) {
       case Op.Fence(memoryOrder) =>
         putTag(T.FenceOp)
         putMemoryOrder(memoryOrder)
+
+      case Op.AtomicLoad(ty, ptr, order) =>
+        putTag(T.AtomicLoadOp)
+        putType(ty)
+        putVal(ptr)
+        putVal(order)
+
+      case Op.AtomicStore(ty, ptr, value, order) =>
+        putTag(T.AtomicStoreOp)
+        putType(ty)
+        putVal(ptr)
+        putVal(value)
+        putVal(order)
+
+      case Op.AtomicUpdate(update, ty, ptr, value, order) =>
+        putTag(T.AtomicUpdateOp)
+        putLebUnsignedInt(update.tag)
+        putType(ty)
+        putVal(ptr)
+        putVal(value)
+        putVal(order)
+
+      case Op.CmpXchg(ty, ptr, expected, desired, weak, success, failure) =>
+        putTag(T.CmpXchgOp)
+        putType(ty)
+        putVal(ptr)
+        putVal(expected)
+        putVal(desired)
+        putBool(weak)
+        putVal(success)
+        putVal(failure)
+
+      case Op.AtomicFence(order, singleThread) =>
+        putTag(T.AtomicFenceOp)
+        putVal(order)
+        putBool(singleThread)
     }
 
     private def putParams(params: Seq[Val.Local]) = putSeq(params)(putParam)

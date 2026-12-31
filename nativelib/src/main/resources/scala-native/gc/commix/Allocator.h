@@ -14,9 +14,11 @@ typedef struct {
     // This should improve cache performance.
     // frequently used by Heap_AllocSmall
     // this is on the fast path
-    Bytemap *bytemap;
+    // Bytemap_addressBase, used by the generated code
+    uintptr_t objectMetaBase;
     word_t *cursor;
     word_t *limit;
+    Bytemap *bytemap;
 
     // additional things used for Allocator_getNextLine
     BlockMeta *block;
@@ -34,6 +36,11 @@ typedef struct {
     word_t *blockMetaStart;
     word_t *heapStart;
     BlockAllocator *blockAllocator;
+    // Free blocks taken in one batch from the BlockAllocator, not yet used
+    BlockMeta *freeBlocks;
+    BlockMeta *freeBlocksLimit;
+    // Free blocks taken since the last collection
+    uint32_t blocksTaken;
     // additional things used for
     BlockMeta *largeBlock;
     word_t *largeBlockStart;

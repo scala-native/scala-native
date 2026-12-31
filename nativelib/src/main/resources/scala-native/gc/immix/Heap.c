@@ -67,6 +67,8 @@ void Heap_Init(Heap *heap, size_t minHeapSize, size_t maxHeapSize) {
     heap->maxHeapSize = maxHeapSize;
     heap->blockCount = initialBlockCount;
     heap->maxBlockCount = maxNumberOfBlocks;
+    heap->minBlockCount = initialBlockCount;
+    heap->blockDirty = (ubyte_t *)memoryMapOrExitOnError(maxNumberOfBlocks);
     heap->emergencyBlockStart = NULL;
     heap->emergencyBlockMeta = NULL;
     atomic_init(&heap->emergencyBlockClaimed, false);
@@ -195,15 +197,18 @@ static bool Heap_reserveAllocation(size_t size) {
 #define HEAP_OVERHEAD_GC_PERCENT 98
 #define HEAP_OVERHEAD_COLLECTIONS 5
 
-/** At the size limit with under HEAP_OVERHEAD_FREE_PERCENT free, counting
- * free blocks, free lines in recycled blocks and the large allocators' free
- * chunks. */
-static bool Heap_lowYield(Heap *heap) {
+/** At the size limit with under HEAP_OVERHEAD_FREE_PERCENT free for a request
+ * of `size`. A medium or large object does not fit every hole: counting all
+ * free lines for it, a fragmented heap would never look exhausted. */
+static bool Heap_lowYield(Heap *heap, size_t size) {
     if (heap->blockCount < heap->maxBlockCount)
         return false;
     uint64_t freeLines =
-        (uint64_t)atomic_load(&blockAllocator.freeBlockCount) * LINE_COUNT +
-        Block_recycledFreeLines + LargeAllocator_sweptFreeBytes / LINE_SIZE;
+        (uint64_t)atomic_load(&blockAllocator.freeBlockCount) * LINE_COUNT;
+    if (size <= LINE_SIZE)
+        freeLines += Block_recycledFreeLines;
+    if (size <= LINE_SIZE || size >= MIN_BLOCK_SIZE)
+        freeLines += LargeAllocator_sweptFreeBytes / LINE_SIZE;
     uint64_t totalLines = (uint64_t)heap->blockCount * LINE_COUNT;
     return freeLines * 100 < totalLines * HEAP_OVERHEAD_FREE_PERCENT;
 }
@@ -278,7 +283,7 @@ static bool Heap_collect(Heap *heap, Stack *stack, size_t allocationSize,
         // below takes a whole superblock out of the free count for a large
         // object, and counting that would make a productive collection look
         // low-yield.
-        bool lowYield = Heap_lowYield(heap);
+        bool lowYield = Heap_lowYield(heap, allocationSize);
         available = Heap_reserveAllocation(allocationSize);
         if (!available) {
             uint32_t blocks =
@@ -286,8 +291,8 @@ static bool Heap_collect(Heap *heap, Stack *stack, size_t allocationSize,
             GC_LOG_DEBUG(
                 "Allocation recovery: size=%zu, generation=%" PRIuFAST64,
                 allocationSize, atomic_load(&heap->collectionGeneration));
-            if (Heap_TryGrow(heap, blocks)) {
-                lowYield = Heap_lowYield(heap);
+            if (Heap_TryGrow(heap, blocks, true)) {
+                lowYield = Heap_lowYield(heap, allocationSize);
                 available = Heap_reserveAllocation(allocationSize);
             }
         }
@@ -422,6 +427,54 @@ static size_t Heap_collectRecycleTargets(void) {
 }
 #endif
 
+/**
+ * Collects every free block into the free lists again, joined with its free
+ * neighbours. Needs the world stopped, with no free block in use by a thread.
+ */
+static void Heap_rebuildFreeLists(Heap *heap) {
+    BlockMeta *end = (BlockMeta *)heap->blockMetaEnd;
+    BlockAllocator_Clear(&blockAllocator);
+    for (BlockMeta *current = (BlockMeta *)heap->blockMetaStart;
+         current < end;) {
+        BlockMeta *first = current;
+        while (current < end && BlockMeta_IsFree(current))
+            current++;
+        if (current > first)
+            BlockAllocator_AddFreeBlocks(&blockAllocator, first,
+                                         (uint32_t)(current - first));
+        else
+            current++;
+    }
+    BlockAllocator_SweepDone(&blockAllocator);
+}
+
+/** Releases the `count` highest free blocks, see Heap_rebuildFreeLists. */
+static void Heap_releaseFreeBlocks(Heap *heap, uint32_t count) {
+    BlockMeta *start = (BlockMeta *)heap->blockMetaStart;
+    BlockMeta *current = (BlockMeta *)heap->blockMetaEnd;
+    while (count > 0 && current > start) {
+        BlockMeta *limit = current;
+        while (current > start && BlockMeta_IsFree(current - 1) &&
+               (uint32_t)(limit - current) < count)
+            current--;
+        uint32_t size = (uint32_t)(limit - current);
+        if (size == 0) {
+            current--;
+            continue;
+        }
+        BlockMeta *first = current;
+        if (Heap_AlignToPages(heap, &first, &size)) {
+            if (!Heap_ReleaseBlocks(heap, first, size))
+                break;
+            count -= size;
+        }
+    }
+    Heap_TrimReleasedTail(heap);
+    Heap_rebuildFreeLists(heap);
+    GC_LOG_INFO("Released heap memory, heap size %zu bytes",
+                (size_t)heap->heapSize);
+}
+
 void Heap_Recycle(Heap *heap) {
     Block_recycledFreeLines = 0;
     LargeAllocator_sweptFreeBytes = 0;
@@ -464,6 +517,8 @@ void Heap_Recycle(Heap *heap) {
             MutatorThread *recycleBlocksTo = NextMutatorThread();
             LargeAllocator_Sweep(&recycleBlocksTo->largeAllocator, current,
                                  currentBlockStart);
+        } else if (BlockMeta_IsReleased(current)) {
+            // Stays out of the heap until it grows
         } else {
             assert(BlockMeta_IsFree(current));
             BlockAllocator_AddFreeBlocks(&blockAllocator, current, 1);
@@ -492,64 +547,49 @@ void Heap_Recycle(Heap *heap) {
         }
         uint32_t blocks = heap->blockCount * (growth - 1);
         if (Heap_isGrowingPossible(heap, blocks)) {
-            Heap_Grow(heap, blocks);
+            Heap_TryGrow(heap, blocks, false);
         } else {
             uint32_t remainingGrowth = heap->maxBlockCount - heap->blockCount;
             if (remainingGrowth > 0) {
-                Heap_Grow(heap, remainingGrowth);
+                Heap_TryGrow(heap, remainingGrowth, false);
             }
         }
     }
     BlockAllocator_SweepDone(&blockAllocator);
+    uint32_t releasable =
+        Heap_ReleasableBlocks(heap, (uint32_t)blockAllocator.freeBlockCount,
+                              heap->explicitCollection);
+    if (releasable > 0)
+        Heap_releaseFreeBlocks(heap, releasable);
     Heap_RefillEmergencyBlock(heap);
 #ifdef SCALANATIVE_MULTITHREADING_ENABLED
     atomic_thread_fence(memory_order_seq_cst);
 #endif
 }
 
-bool Heap_TryGrow(Heap *heap, uint32_t incrementInBlocks) {
+bool Heap_TryGrow(Heap *heap, uint32_t increment, bool contiguous) {
     BlockAllocator_Acquire(&blockAllocator);
 #ifdef SCALANATIVE_MULTITHREADING_ENABLED
     atomic_thread_fence(memory_order_seq_cst);
 #endif
-    if (!Heap_isGrowingPossible(heap, incrementInBlocks)) {
-        BlockAllocator_Release(&blockAllocator);
-        return false;
+    // A contiguous run can join new, released and free blocks
+    bool reuse = contiguous || heap->releasedBlockCount > 0;
+    size_t sizeBefore = heap->heapSize;
+    bool grown = (contiguous || Heap_isGrowingPossible(heap, increment)) &&
+                 Heap_AddBlocks(heap, increment, contiguous, reuse);
+    if (grown) {
+        Heap_Regrow(heap);
+        GC_LOG_INFO("Growing heap by %zu bytes, to %zu bytes",
+                    (size_t)heap->heapSize - sizeBefore,
+                    (size_t)heap->heapSize);
     }
-    size_t incrementInBytes = incrementInBlocks * SPACE_USED_PER_BLOCK;
-
-    GC_LOG_INFO("Growing heap by %zu bytes, to %zu bytes", incrementInBytes,
-                heap->heapSize + incrementInBytes);
-
-    word_t *heapEnd = heap->heapEnd;
-    heap->heapEnd = heapEnd + incrementInBlocks * WORDS_IN_BLOCK;
-    heap->heapSize += incrementInBytes;
-    word_t *blockMetaEnd = heap->blockMetaEnd;
-    heap->blockMetaEnd =
-        (word_t *)(((BlockMeta *)heap->blockMetaEnd) + incrementInBlocks);
-    heap->lineMetaEnd +=
-        incrementInBlocks * LINE_COUNT * LINE_METADATA_SIZE / WORD_SIZE;
-
-#ifdef _WIN32
-    // Windows does not allow for over-committing, therefore we commit the
-    // next chunk of memory when growing the heap. Without this, the process
-    // might take over all available memory leading to OutOfMemory errors for
-    // other processes. Also when using UNLIMITED heap size it might try to
-    // commit more memory than is available.
-    if (!memoryCommit(heapEnd, incrementInBytes)) {
-        Heap_exitWithOutOfMemory("grow heap, commit memmory");
-    };
-#endif // WIN32
-
-    BlockAllocator_AddFreeBlocks(&blockAllocator, (BlockMeta *)blockMetaEnd,
-                                 incrementInBlocks);
-
-    heap->blockCount += incrementInBlocks;
-
-    // immediately add the block to freelists
-    BlockAllocator_SweepDone(&blockAllocator);
+    // immediately add the blocks to freelists
+    if (reuse)
+        Heap_rebuildFreeLists(heap);
+    else
+        BlockAllocator_SweepDone(&blockAllocator);
     BlockAllocator_Release(&blockAllocator);
-    return true;
+    return grown;
 }
 
 #endif

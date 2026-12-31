@@ -12,7 +12,8 @@ import scala.scalanative.unsigned._
  *    - "correct": @blocking annotation present - GC completes immediately
  *      (baseline)
  *    - "deadlock": Missing @blocking - tests timeout detection
- *    - "zombie": Thread exits without GC cleanup (POSIX only)
+ *    - "pause": Infinite native wait without @blocking
+ *    - "zombie": Thread exits without GC cleanup
  *    - "fork": Child collects after fork with other mutators (POSIX only)
  *    - "allocator": Multiple blocking threads stress test
  */
@@ -24,6 +25,7 @@ object Main {
     mode match {
       case "correct"   => CorrectScenario.run()
       case "deadlock"  => DeadlockScenario.run()
+      case "pause"     => PauseScenario.run()
       case "zombie"    => ZombieScenario.run()
       case "fork"      => ForkScenario.run()
       case "allocator" => AllocatorScenario.run()
@@ -33,7 +35,8 @@ object Main {
         println("Modes:")
         println("  correct   - Correct behavior with @blocking annotation")
         println("  deadlock  - Deadlock scenario (missing @blocking)")
-        println("  zombie    - Zombie thread scenario (POSIX only)")
+        println("  pause     - Infinite native wait without @blocking")
+        println("  zombie    - Zombie thread scenario")
         println("  fork      - GC in a forked child (POSIX only)")
         println("  allocator - Multiple blocking threads stress test")
         System.exit(1)

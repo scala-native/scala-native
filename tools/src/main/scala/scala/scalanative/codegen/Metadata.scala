@@ -21,6 +21,21 @@ private[scalanative] class Metadata(
   final val keepFramePointers: Boolean =
     buildConfig.keepsFramePointers
 
+  /** Definitions carry `sanitize_address`, or ASan skips them */
+  final val sanitizesAddress: Boolean =
+    config.sanitizer.contains(build.Sanitizer.AddressSanitizer)
+
+  /** ASan addresses the stack memory of a method through a pointer kept in its
+   *  frame, which is stale once a multi-shot continuation relocates the frame:
+   *  methods whose stack memory escapes are not instrumented.
+   */
+  final lazy val sanitizesRelocatedFrames: Boolean =
+    sanitizesAddress && analysis.usesMultiShotContinuations
+
+  /** See `build.TargetFunctionAttributes` */
+  final val targetFunctionAttributes: Seq[(String, String)] =
+    build.TargetFunctionAttributes(buildConfig, analysis)
+
   /** Whole-program facts that code generation reads besides the definitions
    *  emitted to a file. Files generated with other facts are not reused, see
    *  IncrementalCodeGenContext.
@@ -28,10 +43,18 @@ private[scalanative] class Metadata(
   def emissionFacts: Seq[Any] =
     Seq(
       keepFramePointers,
+      sanitizesAddress,
+      sanitizesRelocatedFrames,
+      targetFunctionAttributes,
       usesCompactClassRefs,
       usesCompactHeaders,
-      listsStringLiterals
+      listsStringLiterals,
+      inlinesAllocation
     )
+
+  /** See AllocationFastPath */
+  final lazy val inlinesAllocation: Boolean =
+    AllocationFastPath.isUsed(config, analysis)
 
   /** String.intern is reachable: literals are listed in the StringList section
    */
@@ -46,6 +69,11 @@ private[scalanative] class Metadata(
     platform.isMultithreadingEnabled && !usesCompactHeaders
   val lockWordType = if (usesLockWords) Some(nir.Type.Ptr) else None
   private[codegen] val lockWordVals = lockWordType.map(_ => nir.Val.Null).toList
+
+  /** Aligns elements of arrays to 8 bytes, see ArrayHeader in objectHeader.h */
+  private[codegen] val arrayHeaderPadding: List[nir.Val] =
+    if (platform.is32Bit && !usesLockWords) nir.Val.Int(0) :: Nil
+    else Nil
 
   /** See ClassReference */
   final val usesCompactClassRefs = ClassReference.isUsed(config)
@@ -63,7 +91,9 @@ private[scalanative] class Metadata(
   private val lineages = mutable.Map.empty[Class, Vector[Class]]
   val classes: Seq[Class] = initClasses()
   val traits: Seq[Trait] = analysis.infos.valuesIterator
-    .collect { case info: Trait => info }
+    .collect {
+      case info: Trait if isEmitted(info) => info
+    }
     .toIndexedSeq
     .sortBy(_.name.mangle)
   private val traitKeys: Map[Trait, Int] =
@@ -72,6 +102,15 @@ private[scalanative] class Metadata(
   checkDynsigKeys()
   initTraitMetadata()
   initClassMetadata()
+
+  /** Allocated classes with statically allocated boxes, see Lower.BoxCaches */
+  private[codegen] val boxCaches: Seq[(Class, Lower.BoxCache)] =
+    Lower.BoxCaches.toSeq.sortBy(_._1.mangle).flatMap {
+      case (name, cache) =>
+        analysis.infos.get(name).collect {
+          case cls: Class if cls.allocated => cls -> cache
+        }
+    }
 
   val classBase = new ClassBase
 
@@ -93,7 +132,7 @@ private[scalanative] class Metadata(
   private val shiftedTraits: Set[Trait] =
     classes.iterator
       .filter(itable(_).shift != 0)
-      .flatMap(interfaces(_))
+      .flatMap(itableTraits(_))
       .toSet
 
   lazy val linkedEnums: Seq[(nir.Global.Top, nir.Global.Member)] =
@@ -149,11 +188,6 @@ private[scalanative] class Metadata(
       LambdaEscapeAnalysis(analysis)
     else Map.empty
 
-  /** Multi-shot continuations relocate frames, see docs/contrib/nir.md */
-  lazy val usesMultiShotContinuations: Boolean =
-    analysis.preprocessorDefinitions
-      .exists(_.name == "__SCALANATIVE_DELIMCC_MULTISHOT")
-
   /** Proxies of reflectively called methods, registered at startup */
   lazy val reflectiveProxies: nir.Defn.Const =
     ReflectiveProxyTable.defn(proxies)
@@ -198,12 +232,59 @@ private[scalanative] class Metadata(
   /** Key of a trait in itables, see StableHash.traitKey */
   def traitKey(trt: Trait): Int = traitKeys(trt)
 
-  /** Traits implemented by the class or trait, ordered by name */
-  def interfaces(info: ScopeInfo): Seq[Trait] =
+  /** Result of `Class.getInterfaces`: direct parents in declaration order. Like
+   *  in the bytecode of scalac, without the ones inherited through another
+   *  parent. Classes of the JDK are not compiled by scalac and keep them.
+   */
+  def interfaces(info: ScopeInfo): Seq[Trait] = info match {
+    // Declared by runtime.Array, the superclass of all array classes
+    case cls: Class if isAt(cls, 1, nir.Rt.GenericArray.name) =>
+      lineage(cls)(1).traits
+    case cls: Class => directInterfaces(cls, cls.traits, cls.parent)
+    case trt: Trait => directInterfaces(trt, trt.traits, None)
+  }
+
+  private def directInterfaces(
+      info: ScopeInfo,
+      traits: Seq[Trait],
+      superclass: Option[Class]
+  ): Seq[Trait] = {
+    val declared = traits.distinct.filterNot(isArrayMarker)
+    if (isJavaClass(info)) declared
+    else {
+      val parents = declared ++ superclass
+      declared.filterNot(trt => parents.exists(p => p != trt && p.is(trt)))
+    }
+  }
+
+  /** Traits extended by `trt` that are not in `direct`, its `interfaces` */
+  def inheritedInterfaces(trt: Trait, direct: Seq[Trait]): Seq[Trait] =
+    implementedTraits(trt)(t => !isArrayMarker(t) && !direct.contains(t))
+
+  private def isJavaClass(info: ScopeInfo): Boolean =
+    info.name.id.startsWith("java.") || info.name.id.startsWith("javax.")
+
+  /** Traits in the itable of the class: all implemented ones and the array
+   *  markers used by type tests.
+   */
+  def itableTraits(cls: Class): Seq[Trait] =
+    implementedTraits(cls)(traitKeys.contains)
+
+  private def implementedTraits(
+      info: ScopeInfo
+  )(isIncluded: Trait => Boolean): Seq[Trait] =
     info.linearized
-      .collect { case trt: Trait if trt != info => trt }
+      .collect { case trt: Trait if trt != info && isIncluded(trt) => trt }
       .distinct
       .sortBy(_.name.mangle)
+
+  private def isArrayMarker(trt: Trait): Boolean =
+    nir.Type.isArrayMarker(trt.name)
+
+  // A type test against T[] makes the class of T[] reachable
+  private def isEmitted(trt: Trait): Boolean =
+    !isArrayMarker(trt) ||
+      analysis.infos.contains(nir.Type.arrayClassOfMarker(trt.name))
 
   // Classes in pre-order of the class hierarchy, primitive types first
   private def initClasses(): Seq[Class] = {

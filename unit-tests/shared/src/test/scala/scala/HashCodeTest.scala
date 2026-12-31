@@ -26,6 +26,12 @@ class HashCodeTest {
       assertEquals(i.toByte.toInt, i.toByte.##)
       assertEquals(i.toChar.toInt, i.toChar.##)
     }
+    for (l <- Seq(0L, -1L, Int.MaxValue + 1L, Long.MinValue)) {
+      assertEquals(l.##, (l: Any).##)
+      assertEquals(l.toDouble.##, (l.toDouble: Any).##)
+    }
+    assertEquals(1.##, (1.0: Any).##)
+    assertEquals(0, (null: Any).##)
     assertEquals(true.hashCode, true.##)
     assertEquals(false.hashCode, false.##)
   }

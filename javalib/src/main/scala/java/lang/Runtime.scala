@@ -107,8 +107,7 @@ class Runtime private () {
 
   private def runHooksConcurrent() = {
     val hooks = this.hooks
-      .toArray()
-      .asInstanceOf[Array[Thread]]
+      .toArray(new Array[Thread](0))
       .sorted(Ordering.by[Thread, Int](-_.getPriority()))
     hooks.foreach { t =>
       t.setUncaughtExceptionHandler(ShutdownHookUncaughtExceptionHandler)
@@ -135,8 +134,7 @@ class Runtime private () {
   }
   private def runHooksSequential() = {
     this.hooks
-      .toArray()
-      .asInstanceOf[Array[Thread]]
+      .toArray(new Array[Thread](0))
       .sorted(Ordering.by[Thread, Int](-_.getPriority()))
       .foreach { t =>
         try t.run()
@@ -172,15 +170,12 @@ class Runtime private () {
         CFuncPtr.fromPtr[CFuncPtr1[CInt, Unit]](
           SignalDispatcher.init(pipe.writeFd)
         )
-      val dispatcher = new Thread(
-        null,
-        () => dispatchSignals(readFd),
-        "Signal Dispatcher",
-        0L,
-        false
-      )
-      dispatcher.setDaemon(true)
-      dispatcher.startInternal()
+      Thread
+        .ofPlatform()
+        .name("Signal Dispatcher")
+        .daemon()
+        .inheritInheritableThreadLocals(false)
+        .startInternal(() => dispatchSignals(readFd))
       handler
     } catch {
       case _: RuntimeException =>

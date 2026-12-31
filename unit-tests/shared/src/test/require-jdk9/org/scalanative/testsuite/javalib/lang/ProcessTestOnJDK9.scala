@@ -67,25 +67,37 @@ class ProcessTestOnJDK9 {
     assertFalse(proc.isAlive())
   }
 
-  // Windows ping has no interval flag like Unix `-i`; `-n` is echo count (~1s each).
-  private val pingForDestruction: Seq[String] =
+  private val commandForDestruction: Seq[String] =
     if (isWindows) Seq("ping", "-n", "20", "127.0.0.1")
-    else Seq("ping", "-c", "2", "-i", "10", "127.0.0.1")
+    else {
+      val cmd = processSleep(20).command()
+      (0 until cmd.size()).map(cmd.get)
+    }
 
-  // copy from ProcessTest
   private def processForDestruction(): Process = {
     /* Ensure child process stays alive long enough to generate
      * either info() or be 'destroy'ed.
      */
-    val proc = processForCommand(pingForDestruction: _*).start()
-    proc.getInputStream().read()
-    proc
+    if (isWindows) {
+      val proc = processForCommand(commandForDestruction: _*).start()
+      proc.getInputStream().read()
+      proc
+    } else processSleep(20).start()
   }
 
   @Test def processInfo(): Unit = {
     val proc = processForDestruction()
     try {
-      val info = proc.toHandle().info()
+      // On Android the forked child may not have called exec yet
+      def execed(info: ProcessHandle.Info) =
+        isWindows ||
+          info.command().map[Boolean](isSleep(_)).orElse(executingInJVM)
+      val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+      var info = proc.toHandle().info()
+      while (!execed(info) && System.nanoTime() < deadline) {
+        Thread.sleep(20)
+        info = proc.toHandle().info()
+      }
       if (executingInJVM) {
         // Might be empty sometimes on JVM but needs to be defined in SN runtime
         assumeTrue(s"no command on JVM - $info", info.command().isPresent())
@@ -95,20 +107,22 @@ class ProcessTestOnJDK9 {
           info.commandLine().isPresent()
         )
       }
+      val cmd = info.command().get()
       assertTrue(
-        s"command: ${info.command()}",
+        s"command: $cmd",
         // On Windows every binary is wrapped in cmd invocation
-        Seq("ping", "cmd").exists(info.command().get().contains(_))
+        if (isWindows) Seq("ping", "cmd").exists(cmd.contains(_))
+        else isSleep(cmd)
       )
       // On windows first argument would be ping
-      val expectedArgs = pingForDestruction.tail
+      val expectedArgs = commandForDestruction.tail
       assertEquals(
         expectedArgs,
         info.arguments().get().toSeq.takeRight(expectedArgs.size)
       )
       assertTrue(
         s"command line (cmd): ${info.commandLine()}",
-        info.commandLine().get().contains("ping")
+        info.commandLine().get().contains(if (isWindows) "ping" else cmd)
       )
       assertTrue(
         s"command line (args): ${info.commandLine()}",
@@ -167,13 +181,10 @@ class ProcessTestOnJDK9 {
     )
   }
 
-  private def runPingWith(redirect: ProcessBuilder.Redirect): String = {
-    // Child sends one ping packet to IPv4 localhost; then returns the output.
-    val countOption = if (Platform.isWindows) "-n" else "-c"
-    // BSD ping can reverse-resolve even a numeric destination by default.
-    val numericOption = if (Platform.isWindows) Nil else Seq("-n")
+  private def runOutputWith(redirect: ProcessBuilder.Redirect): String = {
     val argv =
-      Seq("ping") ++ numericOption ++ Seq(countOption, "1", "127.0.0.1")
+      if (Platform.isWindows) Seq("ping", "-n", "1", "127.0.0.1")
+      else Seq("echo", "hello")
 
     val proc: Process =
       processForCommand(argv: _*).redirectOutput(redirect).start()
@@ -186,15 +197,18 @@ class ProcessTestOnJDK9 {
   }
 
   @Test def redirectPIPE(): Unit = {
-    val stdout = runPingWith(ProcessBuilder.Redirect.PIPE)
-    val expected =
-      if (Platform.isWindows) "\r\nPinging 127.0.0.1 " else "PING 127.0.0.1 "
-    assertEquals("ping stdout", expected, stdout.take(expected.length))
+    val stdout = runOutputWith(ProcessBuilder.Redirect.PIPE)
+    if (Platform.isWindows) {
+      val expected = "\r\nPinging 127.0.0.1 "
+      assertEquals("redirect stdout", expected, stdout.take(expected.length))
+    } else {
+      assertEquals("redirect stdout", s"hello$EOL", stdout)
+    }
   }
 
   @Test def redirectDISCARD(): Unit = {
-    val stdout = runPingWith(ProcessBuilder.Redirect.DISCARD)
-    assertEquals("ping stdout", "", stdout)
+    val stdout = runOutputWith(ProcessBuilder.Redirect.DISCARD)
+    assertEquals("redirect stdout", "", stdout)
   }
 
 }

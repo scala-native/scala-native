@@ -367,7 +367,7 @@ Corresponds to LLVM's
 ### load
 
 ``` text
-load[$type] $ptr
+[atomic] load[$type] $ptr [$order] [$access]
 ```
 
 Load value of given type from memory. Corresponds to LLVM's
@@ -376,11 +376,19 @@ Load value of given type from memory. Corresponds to LLVM's
 ### store
 
 ``` text
-store[$type] $ptr, $value
+[atomic] store[$type] $ptr, $value [$order] [$access]
 ```
 
 Store value of given type to memory. Corresponds to LLVM's
 [store](http://llvm.org/docs/LangRef.html#store-instruction).
+
+`$order` is the memory order of an atomic access. `$access` says what the
+access reads or writes: `field` (a field of an object), `arrayelem` (an element
+of an array), `arraylength` (the length of an array, written only when the
+array is allocated). Without it the access is `raw`: any memory, through any
+type. Only the lowering of field and array operations emits the other kinds,
+and only `raw` accesses may read or write a location through a type other than
+its declared one. The access kind is not stored in NIR files.
 
 ### elem
 
@@ -458,6 +466,27 @@ Where `$conv` is one of the following: `trunc`, `zext`, `sext`,
 instructions](http://llvm.org/docs/LangRef.html#conversion-operations)
 with the same name.
 
+### atomics
+
+``` text
+atomicload[$type] $ptr order $order
+atomicstore[$type] $ptr, $value order $order
+atomicupdate $update[$type] $ptr, $value order $order
+cmpxchg[$type] $ptr, $expected, $desired order $success, $failure
+cmpxchg weak[$type] $ptr, $expected, $desired order $success, $failure
+atomicfence order $order
+signalfence order $order
+```
+
+Atomic operations, where `$update` is one of `exchange`, `add`, `sub`,
+`and`, `or`, `xor`. An `$order` is an `int` of
+`scala.scalanative.concurrent.atomic.MemoryOrder`, a constant one maps to the LLVM
+ordering, any other is switched on. `atomicupdate` yields the previous value,
+`cmpxchg` the previous value and whether it stored. Correspond to LLVM's
+[atomicrmw](http://llvm.org/docs/LangRef.html#atomicrmw-instruction),
+[cmpxchg](http://llvm.org/docs/LangRef.html#cmpxchg-instruction) and
+[fence](http://llvm.org/docs/LangRef.html#fence-instruction).
+
 ### sizeof
 
 ``` text
@@ -478,7 +507,7 @@ calling the constructor.
 ### lambda
 
 ``` text
-lambda[@$trait1, ..., @$traitN; "$samSig"; $captureTy1, ..., $captureTyK; "$bridgeSig1"; ...] @$impl($capture1, ..., $captureK)
+lambda[@$trait1, ..., @$traitN; "$samSig"; $captureTy1, ..., $captureTyK; "$bridgeSig1"; ...; reflective "$reflectiveSig"] @$impl($capture1, ..., $captureK)
 ```
 
 Creates an instance of a lambda (closure) implementing the single abstract
@@ -493,6 +522,11 @@ as the erased methods its SAM overrides or the specialized
 arguments are adapted to the SAM parameters and the SAM result to its result
 type, by boxing or unboxing primitives to their `java.lang` boxes or by
 casting references.
+
+The optional reflective signature has the precise parameter types of the
+lambda, e.g. `apply(String)Object` for a `String => Int`. Only reflective calls
+of structural types find this method. It is not a part of the lambda's shape
+and is linked only when the program calls its signature.
 
 Capture types are normalized: all reference types are passed as
 `java.lang.Object`. Lambdas of the same shape (interfaces, SAM and bridge
@@ -513,7 +547,8 @@ How lambdas are materialized depends on the build mode:
 -   Otherwise, in `debug` and `release-size` all lambdas of a shape share one
     subclass of it (`Shape$Fn`), whose SAM method calls `@$impl` through a
     function pointer stored in the lambda, which reduces the number of classes
-    and code size.
+    and code size. Lambdas whose reflective signature is called get a
+    dedicated subclass here as well.
 
 Optimizer treats lambdas like any other allocation: when a lambda does not
 escape, calls to its SAM method are devirtualized and the allocation is
@@ -780,6 +815,16 @@ The toolchain may call such methods directly and test the type of such
 classes by identity without knowing the rest of the program, so the attribute
 must never be emitted for a definition that can be extended or overridden.
 Definitions without it are treated as extensible.
+
+#### sealed
+
+``` text
+sealed
+```
+
+All direct subclasses of the attributed class or trait are defined in the
+same source file. Subclasses of those subclasses may be defined elsewhere
+unless they are final or sealed themselves.
 
 ### Misc
 

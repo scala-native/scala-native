@@ -1,12 +1,14 @@
 package java.lang.impl
 
+import java.lang.invoke.VarHandle
+import java.nio.charset.StandardCharsets
+import java.util.Arrays
 import java.{lang => jl}
 
 import scala.annotation._
 
 import scala.scalanative.annotation._
-import scala.scalanative.libc.stdatomic._
-import scala.scalanative.libc.stdatomic.memory_order.memory_order_seq_cst
+import scala.scalanative.concurrent.atomic._
 import scala.scalanative.meta.LinktimeInfo._
 import scala.scalanative.posix.errno._
 import scala.scalanative.posix.poll._
@@ -16,7 +18,6 @@ import scala.scalanative.posix.schedOps._
 import scala.scalanative.posix.sys.types._
 import scala.scalanative.posix.time._
 import scala.scalanative.posix.unistd._
-import scala.scalanative.runtime.Intrinsics.classFieldRawPtr
 import scala.scalanative.runtime._
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
@@ -30,6 +31,8 @@ private[java] class PosixThread(
   import PosixThread._
 
   override def companion: NativeThread.Companion = PosixThread
+
+  override protected def threadId: scala.Long = thread.threadId()
 
   override def stackSize: scala.Int = NativeThread.calculateStackSize(
     userDefinedStackSize = userDefinedStackSize,
@@ -53,8 +56,7 @@ private[java] class PosixThread(
   // index of currently used condition
   @volatile private var conditionIdx = ConditionUnset
   @volatile private var terminated = false
-  // See UnparkGuard. Not private: classFieldRawPtr needs the field kept.
-  @volatile private[impl] var unparkGuard: Int = 0
+  private val unparkGuard = new UnparkGuard
 
   if (isMultithreadingEnabled) {
     // Init locks/conditions before starting the thread
@@ -83,8 +85,7 @@ private[java] class PosixThread(
   }
 
   private val handle: pthread_t =
-    if (isMainThread) 0.toUSize // main thread
-    else if (isExternalThread) pthread_self()
+    if (isMainThread || isExternalThread) pthread_self()
     else if (!isMultithreadingEnabled)
       throw new LinkageError(
         "Multithreading support disabled - cannot create new threads"
@@ -119,7 +120,7 @@ private[java] class PosixThread(
   override def onTermination(): Unit = {
     if (isMultithreadingEnabled) {
       terminated = true
-      UnparkGuard.close(unparkGuardAtomic)
+      unparkGuard.close()
       pthread_cond_destroy(condition(0))
       pthread_cond_destroy(condition(1))
       pthread_mutex_destroy(lock)
@@ -130,12 +131,29 @@ private[java] class PosixThread(
   override def setPriority(
       priority: CInt
   ): Unit = if (isMultithreadingEnabled) {
-    val schedParam = stackalloc[sched_param]()
-    val policy = stackalloc[CInt]()
-    if (0 == pthread_getschedparam(handle, policy, schedParam)) {
-      schedParam.priority = priorityMapping(priority, !policy)
-      pthread_setschedparam(handle, !policy, schedParam)
-    }
+    // A host thread can exit, ending its handle, long before onTermination
+    if (isHostThread && (NativeThread.currentNativeThread ne this)) return
+    if (!unparkGuard.tryEnter()) return
+    try {
+      val schedParam = stackalloc[sched_param]()
+      val policy = stackalloc[CInt]()
+      if (0 == pthread_getschedparam(handle, policy, schedParam)) {
+        schedParam.priority = priorityMapping(priority, !policy)
+        pthread_setschedparam(handle, !policy, schedParam)
+      }
+    } finally unparkGuard.exit()
+  }
+
+  override protected def setOSThreadName(
+      name: String,
+      isCurrent: Boolean
+  ): Unit = {
+    val bytes = name.getBytes(StandardCharsets.UTF_8)
+    val cName = Arrays.copyOf(bytes, bytes.length + 1)
+    nativeThreadName.set(
+      if (isCurrent) pthread_self() else handle,
+      cName.at(0)
+    )
   }
 
   override def interrupt(): Unit = if (isMultithreadingEnabled) {
@@ -159,7 +177,7 @@ private[java] class PosixThread(
     // monitor contention can still park here; Bionic aborts on that trylock.
     if (terminated) return
     // fast-path check, return if can skip parking
-    if (counterAtomic.exchange(0) > 0) return
+    if (counter.atomic.exchange(0) > 0) return
     // Avoid parking if there's an interrupt pending
     if (thread.isInterrupted()) return
     // Don't wait at all
@@ -221,7 +239,7 @@ private[java] class PosixThread(
       }
     } finally {
       unlockStatus = pthread_mutex_unlock(lock)
-      atomic_thread_fence(memory_order_seq_cst)
+      VarHandle.fullFence()
     }
 
     checkParkStatus(unlockStatus, "park, unlock")
@@ -234,11 +252,10 @@ private[java] class PosixThread(
   }
 
   override def unpark(): Unit = if (isMultithreadingEnabled) {
-    val guard = unparkGuardAtomic
-    if (!UnparkGuard.tryEnter(guard)) return
+    if (!unparkGuard.tryEnter()) return
     val index =
       try withoutCarrierCompensation[Int](signalUnpark())
-      finally UnparkGuard.exit(guard)
+      finally unparkGuard.exit()
     checkConditionIndex(index, waitingAllowed = true)
   }
 
@@ -353,14 +370,6 @@ private[java] class PosixThread(
       case 0 => relativeCondition
       case 1 => absoluteCondition
     }
-
-  @alwaysinline private def counterAtomic = new AtomicInt(
-    fromRawPtr(classFieldRawPtr(this, "counter"))
-  )
-
-  @alwaysinline private def unparkGuardAtomic = new AtomicInt(
-    fromRawPtr(classFieldRawPtr(this, "unparkGuard"))
-  )
 
   @inline private def priorityMapping(
       threadPriority: Int,
@@ -515,6 +524,11 @@ private[lang] object PosixThread extends NativeThread.Companion {
   @alwaysinline def yieldThread(): Unit =
     if (isAppleSimulator) mach.thread_switch(0.toUInt, 0, 0.toUInt)
     else sched_yield()
+
+  @extern private object nativeThreadName {
+    @name("scalanative_setNativeThreadName")
+    def set(thread: pthread_t, name: CString): Unit = extern
+  }
 
   @extern private object mach {
     // thread_switch(MACH_PORT_NULL, SWITCH_OPTION_NONE, 0)

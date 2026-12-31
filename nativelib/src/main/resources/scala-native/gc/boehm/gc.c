@@ -114,7 +114,8 @@ typedef struct MarkStack {
     struct GC_ms_entry *limit;
 } MarkStack;
 
-static void markRange(void *ctx, void *low, void *high) {
+// Reads stacks and ASan's fake frames, redzones included
+NO_SANITIZE static void markRange(void *ctx, void *low, void *high) {
     MarkStack *stack = ctx;
     for (void **word = low; word < (void **)high; word++) {
         stack->top = GC_MARK_AND_PUSH(*word, stack->top, stack->limit, word);
@@ -290,6 +291,13 @@ size_t scalanative_GC_get_free_heapsize() {
     GC_word heapSize = 0, freeBytes = 0;
     GC_get_heap_usage_safe(&heapSize, &freeBytes, NULL, NULL, NULL);
     return freeBytes < heapSize ? (size_t)freeBytes : (size_t)heapSize;
+}
+
+void scalanative_GC_get_heap_usage(size_t *total, size_t *free) {
+    GC_word heapSize = 0, freeBytes = 0;
+    GC_get_heap_usage_safe(&heapSize, &freeBytes, NULL, NULL, NULL);
+    *total = (size_t)heapSize;
+    *free = freeBytes < heapSize ? (size_t)freeBytes : (size_t)heapSize;
 }
 
 size_t scalanative_GC_get_heap_limit() { return heapLimit; }

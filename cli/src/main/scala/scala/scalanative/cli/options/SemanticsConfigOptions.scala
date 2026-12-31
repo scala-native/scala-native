@@ -20,4 +20,9 @@ object SemanticsConfigOptions extends Options[SemanticsConfig]("Semantics option
     "<value>",
     "Should runtime notify GC when entering unmanaged (foreign, native) code. When enabled every extern call would notify GC, otherwise (default) only annotated blocking methods notify GC."
   )(_.withStrictExternCallSemantics(_))
+
+  val strictArrayCasts = value[Boolean]("--strict-array-casts")(
+    "<value>",
+    "Should casts to arrays of references check the element type. When enabled (default) an Object[] cannot be cast to String[], otherwise casts accept any array of references. Type tests always check the element type."
+  )(_.withStrictArrayCasts(_))
 }

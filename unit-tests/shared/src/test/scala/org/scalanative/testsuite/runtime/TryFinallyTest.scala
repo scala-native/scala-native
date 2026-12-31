@@ -4,6 +4,7 @@ import org.junit.Assert._
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 
+import org.scalanative.testsuite.javalib.lang.ClassValueTest.runConcurrently
 import org.scalanative.testsuite.utils.Platform
 
 class TryFinallyTest {
@@ -236,24 +237,36 @@ class TryFinallyTest {
     val threadCount = 4
     val iterations = 500
     val depth = 4
-    val threads = Seq.fill(threadCount)(
-      new Thread(() =>
-        {
-          for (_ <- 0 until iterations) {
-            try {
-              rethrowThroughFinally(e, () => finallies.incrementAndGet(), depth)
-              failures.incrementAndGet()
-            } catch {
-              case c: Throwable => if (c ne e) failures.incrementAndGet()
-            }
-          }
-        }: Unit
-      )
-    )
-    threads.foreach(_.start())
-    threads.foreach(_.join())
+    runConcurrently(threadCount) { _ =>
+      for (_ <- 0 until iterations)
+        try {
+          rethrowThroughFinally(e, () => finallies.incrementAndGet(), depth)
+          failures.incrementAndGet()
+        } catch {
+          case c: Throwable => if (c ne e) failures.incrementAndGet()
+        }
+    }
     assertEquals(0, failures.get())
     assertEquals(threadCount * iterations * depth, finallies.get())
+  }
+
+  // Most throws find the wrapper of `e` in flight on another thread
+  @Test def sharedExceptionThrownConcurrently(): Unit = {
+    assumeTrue("requires multithreading", Platform.isMultithreadingEnabled)
+    val e = new IllegalStateException("shared")
+    val failures = new java.util.concurrent.atomic.AtomicInteger(0)
+    runConcurrently(16) { _ =>
+      for (i <- 0 until 2000) {
+        try {
+          throwAfter(e, i % 3)
+          failures.incrementAndGet()
+        } catch {
+          case c: Throwable => if (c ne e) failures.incrementAndGet()
+        }
+        if (i % 500 == 0) System.gc()
+      }
+    }
+    assertEquals(0, failures.get())
   }
 
   @Test def exceptionSurvivesGCInFinalizer(): Unit = {
@@ -296,6 +309,10 @@ object TryFinallyTest {
     else
       try rethrowThroughFinally(e, onFinally, depth - 1) + 1
       finally onFinally()
+
+  @noinline def throwAfter(e: Throwable, depth: Int): Int =
+    if (depth == 0) throw e
+    else throwAfter(e, depth - 1) + 1
 
   @noinline def fails(msg: String): Unit =
     throw new IllegalStateException(msg)

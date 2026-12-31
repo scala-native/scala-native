@@ -1,11 +1,10 @@
 package java.io
 
 import scala.scalanative.annotation.alwaysinline
+import scala.scalanative.concurrent.atomic._
 import scala.scalanative.javalib.io.{AtomicObjectHandle, ObjectHandle}
-import scala.scalanative.libc.stdatomic.AtomicInt
 import scala.scalanative.meta.LinktimeInfo._
 import scala.scalanative.posix.{fcntl, unistd}
-import scala.scalanative.runtime.{Intrinsics, fromRawPtr}
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 import scala.scalanative.windows
@@ -29,9 +28,6 @@ private[java] final class SharedHandle(handle: AtomicObjectHandle) {
   @volatile private var wakePipe: WakePipe = null // Unix
   @volatile private var blocked: BlockedThreads = null // Windows
 
-  @alwaysinline private def atomicState =
-    new AtomicInt(fromRawPtr(Intrinsics.classFieldRawPtr(this, "state")))
-
   @alwaysinline def get(): ObjectHandle = handle.get()
 
   @alwaysinline def isClosing: Boolean = (state & Closing) != 0
@@ -43,7 +39,7 @@ private[java] final class SharedHandle(handle: AtomicObjectHandle) {
     var acquired = false
     var s = state
     while (!acquired && (s & Closing) == 0 && get().valid()) {
-      acquired = atomicState.compareExchangeStrong(s, s + 1)
+      acquired = state.atomic.compareAndSet(s, s + 1)
       if (!acquired) s = state
     }
     acquired
@@ -51,7 +47,7 @@ private[java] final class SharedHandle(handle: AtomicObjectHandle) {
 
   /** Ends a syscall; the last one after close() closes the OS handle. */
   def release(): Unit =
-    if (atomicState.fetchSub(1) - 1 == Closing) closeNow(deferred = true)
+    if (state.atomic.fetchSub(1) - 1 == Closing) closeNow(deferred = true)
 
   /** Wakes channel calls, then closes the OS handle once no syscall is in
    *  flight. `after` runs last.
@@ -61,7 +57,7 @@ private[java] final class SharedHandle(handle: AtomicObjectHandle) {
     var won = false
     while (!won && (prev & Closing) == 0) {
       afterClose = after // before the CAS: the last release() may use it
-      won = atomicState.compareExchangeStrong(prev, prev | Closing)
+      won = state.atomic.compareAndSet(prev, prev | Closing)
       if (!won) prev = state
     }
     if (won) {

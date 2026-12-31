@@ -47,15 +47,11 @@ final class Boolean(val _value: scala.Boolean)
   protected def ^(x: scala.Boolean): scala.Boolean = _value ^ x
 }
 
-private object BooleanConstants {
-  final val TRUE: Boolean = new Boolean(true)
-  final val FALSE: Boolean = new Boolean(false)
-}
 object Boolean {
   final val TYPE =
     scala.Predef.classOf[scala.scalanative.runtime.PrimitiveBoolean]
-  final def TRUE: Boolean = BooleanConstants.TRUE
-  final def FALSE: Boolean = BooleanConstants.FALSE
+  @inline final def TRUE: Boolean = valueOf(true)
+  @inline final def FALSE: Boolean = valueOf(false)
 
   @inline def compare(x: scala.Boolean, y: scala.Boolean): scala.Int =
     if (x == y) 0 else if (x) 1 else -1
@@ -81,8 +77,9 @@ object Boolean {
   @inline def toString(b: scala.Boolean): String =
     if (b) "true" else "false"
 
+  // Returns one of two statically allocated boxes, see Lower.BoxCaches
   @inline def valueOf(booleanValue: scala.Boolean): Boolean =
-    if (booleanValue) TRUE else FALSE
+    scala.Boolean.box(booleanValue)
 
   @inline def valueOf(s: String): Boolean =
     valueOf(parseBoolean(s))

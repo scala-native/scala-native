@@ -23,6 +23,9 @@ object Show {
   def apply(v: Bin): String = { val b = newBuilder; b.onBin(v); b.toString }
   def apply(v: Comp): String = { val b = newBuilder; b.onComp(v); b.toString }
   def apply(v: Conv): String = { val b = newBuilder; b.onConv(v); b.toString }
+  def apply(v: AtomicUpdate): String = {
+    val b = newBuilder; b.onAtomicUpdate(v); b.toString
+  }
   def apply(v: Defn): String = { val b = newBuilder; b.onDefn(v); b.toString }
   def apply(v: Global): String = {
     val b = newBuilder; b.onGlobal(v); b.toString
@@ -38,6 +41,9 @@ object Show {
   def apply(v: Val): String = { val b = newBuilder; b.show(v); b.toString }
   def apply(v: nir.MemoryOrder): String = {
     val b = newBuilder; b.onMemoryOrder(v); b.toString
+  }
+  def apply(v: nir.MemoryAccess): String = {
+    val b = newBuilder; b.onMemoryAccess(v); b.toString
   }
 
   type DefnString = (Global, String)
@@ -119,6 +125,8 @@ object Show {
         str("volatile")
       case Attr.Final =>
         str("final")
+      case Attr.Sealed =>
+        str("sealed")
       case Attr.SafePublish      => str("safe-publish")
       case Attr.LinktimeResolved =>
         str("linktime")
@@ -233,7 +241,7 @@ object Show {
         str("(")
         rep(args, sep = ", ")(onVal)
         str(")")
-      case Op.Load(ty, ptr, memoryOrder) =>
+      case Op.Load(ty, ptr, memoryOrder, access) =>
         val isAtomic = memoryOrder.isDefined
         if (isAtomic) str("atomic ")
         str("load[")
@@ -244,7 +252,8 @@ object Show {
           str(" ")
           onMemoryOrder(_)
         }
-      case Op.Store(ty, ptr, value, memoryOrder) =>
+        onAccess(access)
+      case Op.Store(ty, ptr, value, memoryOrder, access) =>
         val isAtomic = memoryOrder.isDefined
         if (isAtomic) str("atomic ")
         str("store[")
@@ -257,6 +266,7 @@ object Show {
           str(" ")
           onMemoryOrder(_)
         }
+        onAccess(access)
       case Op.Elem(ty, ptr, indexes) =>
         str("elem[")
         onType(ty)
@@ -307,6 +317,49 @@ object Show {
       case Op.Fence(memoryOrder) =>
         str("fence ")
         onMemoryOrder(memoryOrder)
+      case Op.AtomicLoad(ty, ptr, order) =>
+        str("atomicload[")
+        onType(ty)
+        str("] ")
+        onVal(ptr)
+        str(" order ")
+        onVal(order)
+      case Op.AtomicStore(ty, ptr, value, order) =>
+        str("atomicstore[")
+        onType(ty)
+        str("] ")
+        onVal(ptr)
+        str(", ")
+        onVal(value)
+        str(" order ")
+        onVal(order)
+      case Op.AtomicUpdate(update, ty, ptr, value, order) =>
+        str("atomicupdate ")
+        onAtomicUpdate(update)
+        str("[")
+        onType(ty)
+        str("] ")
+        onVal(ptr)
+        str(", ")
+        onVal(value)
+        str(" order ")
+        onVal(order)
+      case Op.CmpXchg(ty, ptr, expected, desired, weak, success, failure) =>
+        str(if (weak) "cmpxchg weak[" else "cmpxchg[")
+        onType(ty)
+        str("] ")
+        onVal(ptr)
+        str(", ")
+        onVal(expected)
+        str(", ")
+        onVal(desired)
+        str(" order ")
+        onVal(success)
+        str(", ")
+        onVal(failure)
+      case Op.AtomicFence(order, singleThread) =>
+        str(if (singleThread) "signalfence order " else "atomicfence order ")
+        onVal(order)
 
       case Op.Classalloc(name, zone) =>
         str("classalloc ")
@@ -406,6 +459,11 @@ object Show {
           str(escapeQuotes(sig.mangle))
           str("\"")
         }
+        desc.reflectiveSig.foreach { sig =>
+          str("; reflective \"")
+          str(escapeQuotes(sig.mangle))
+          str("\"")
+        }
         str("] ")
         onVal(impl)
         str("(")
@@ -498,6 +556,25 @@ object Show {
       case Conv.Bitcast   => str("bitcast")
     }
 
+    private def onAccess(v: MemoryAccess): Unit =
+      if (v != MemoryAccess.Raw) { str(" "); onMemoryAccess(v) }
+
+    def onMemoryAccess(v: MemoryAccess): Unit = v match {
+      case MemoryAccess.Raw          => str("raw")
+      case MemoryAccess.Field        => str("field")
+      case MemoryAccess.ArrayElement => str("arrayelem")
+      case MemoryAccess.ArrayLength  => str("arraylength")
+    }
+
+    def onAtomicUpdate(v: AtomicUpdate): Unit = str(v match {
+      case AtomicUpdate.Exchange => "exchange"
+      case AtomicUpdate.Add      => "add"
+      case AtomicUpdate.Sub      => "sub"
+      case AtomicUpdate.And      => "and"
+      case AtomicUpdate.Or       => "or"
+      case AtomicUpdate.Xor      => "xor"
+    })
+
     def onMemoryOrder(v: MemoryOrder): Unit = v match {
       case MemoryOrder.Unordered => str("unordered")
       case MemoryOrder.Monotonic => str("monotonic")
@@ -581,9 +658,9 @@ object Show {
       case Val.Virtual(key) =>
         str("virtual ")
         str(key)
-      case Val.ClassOf(cls) =>
+      case cls: Val.ClassOf =>
         str("classOf[")
-        onGlobal(cls)
+        onType(cls.tpe)
         str("]")
     }
 

@@ -1,6 +1,6 @@
 package java.lang
 
-import java.io.File
+import java.io.{File, IOException}
 import java.util.{ArrayList, Arrays, List, Map}
 
 import scala.scalanative.meta.LinktimeInfo
@@ -46,7 +46,8 @@ final class ProcessBuilder(private var _command: List[String]) {
         _isCwd = true
       } else {
         _directory = dir
-        _isCwd = dir.getCanonicalFile() == ProcessBuilder.cwd
+        _isCwd = !ProcessBuilder.hasNulChar(dir.getPath()) &&
+          dir.getCanonicalFile() == ProcessBuilder.cwd
       }
     }
 
@@ -122,6 +123,18 @@ final class ProcessBuilder(private var _command: List[String]) {
   def start(): Process = {
     if (_command.isEmpty()) throw new IndexOutOfBoundsException()
     if (_command.contains(null)) throw new NullPointerException()
+    _command.forEach { arg =>
+      if (ProcessBuilder.hasNulChar(arg))
+        throw new IOException("invalid null character in command")
+    }
+    Array(
+      _redirectInput.file(),
+      _redirectOutput.file(),
+      _redirectError.file()
+    ).foreach { file =>
+      if (file != null && ProcessBuilder.hasNulChar(file.getPath()))
+        throw new IOException("Invalid file path")
+    }
     process.GenericProcess(this)
   }
 
@@ -147,6 +160,8 @@ object ProcessBuilder {
   private[java] lazy val cwd =
     new File(System.getProperty(SystemProperties.CurrentDirectoryKey))
       .getCanonicalFile()
+
+  private def hasNulChar(value: String): Boolean = value.indexOf(0) >= 0
 
   val nullFile = new File(if (LinktimeInfo.isWindows) "NUL" else "/dev/null")
 

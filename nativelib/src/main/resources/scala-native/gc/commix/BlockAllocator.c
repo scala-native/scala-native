@@ -8,6 +8,9 @@
 #include <stdio.h>
 #include <stdatomic.h>
 
+// The size field of a block has 24 bits
+#define MAX_EXTENT_SIZE ((1U << 24) - 1)
+
 INLINE void BlockAllocator_Acquire(BlockAllocator *blockAllocator) {
     mutex_lock(&blockAllocator->allocationLock);
     atomic_thread_fence(memory_order_acquire);
@@ -17,12 +20,8 @@ INLINE void BlockAllocator_Release(BlockAllocator *blockAllocator) {
     mutex_unlock(&blockAllocator->allocationLock);
 }
 
-void BlockAllocator_splitAndAdd(BlockAllocator *blockAllocator,
-                                BlockMeta *superblock, uint32_t count);
-
-void BlockAllocator_splitAndAddLocal(BlockAllocator *blockAllocator,
-                                     LocalBlockList *localBlockListStart,
-                                     BlockMeta *superblock, uint32_t count);
+static void BlockAllocator_addFreeExtent(BlockAllocator *blockAllocator,
+                                         BlockMeta *superblock, uint32_t count);
 
 void BlockAllocator_Init(BlockAllocator *blockAllocator, word_t *blockMetaStart,
                          uint32_t blockCount) {
@@ -42,10 +41,9 @@ void BlockAllocator_Init(BlockAllocator *blockAllocator, word_t *blockMetaStart,
     blockAllocator->smallestSuperblock.limit = sLimit;
 
     blockAllocator->reservedSuperblock = (word_t)sLimit;
-    blockAllocator->everAllocatedLimit = (BlockMeta *)blockMetaStart;
 
     blockAllocator->concurrent = false;
-    blockAllocator->freeBlockCount = blockCount;
+    blockAllocator->freeBlockCount = blockCount - SWEEP_RESERVE_BLOCKS;
     blockAllocator->sweptFreeBlockCount = blockCount;
 
     mutex_init(&blockAllocator->allocationLock);
@@ -66,61 +64,82 @@ inline static int BlockAllocator_sizeToLinkedListIndex(uint32_t size) {
 }
 
 inline static BlockMeta *
-BlockAllocator_pollSuperblock(BlockAllocator *blockAllocator, int *index) {
+BlockAllocator_pollSuperblock(BlockAllocator *blockAllocator, int first) {
     // acquire all the changes done by sweeping
     atomic_thread_fence(memory_order_acquire);
     word_t *blockMetaStart = blockAllocator->blockMetaStart;
-    for (int i = *index; i < SUPERBLOCK_LIST_SIZE; i++) {
+    for (int i = first; i < SUPERBLOCK_LIST_SIZE; i++) {
         BlockMeta *superblock =
             BlockList_Pop(&blockAllocator->freeSuperblocks[i], blockMetaStart);
-        if (superblock != NULL) {
-            *index = i;
+        if (superblock != NULL)
             return superblock;
-        }
     }
     return NULL;
 }
 
 inline static BlockMeta *
 BlockAllocator_pollSuperblockOnlyThread(BlockAllocator *blockAllocator,
-                                        int *index) {
+                                        int first) {
     word_t *blockMetaStart = blockAllocator->blockMetaStart;
-    for (int i = *index; i < SUPERBLOCK_LIST_SIZE; i++) {
+    for (int i = first; i < SUPERBLOCK_LIST_SIZE; i++) {
         BlockMeta *superblock = BlockList_PopOnlyThread(
             &blockAllocator->freeSuperblocks[i], blockMetaStart);
-        if (superblock != NULL) {
-            *index = i;
+        if (superblock != NULL)
             return superblock;
-        }
     }
     return NULL;
 }
 
 extern Heap heap;
 
+// Takes `size` contiguous free blocks, with the lock held
+static BlockMeta *BlockAllocator_takeExtent(BlockAllocator *blockAllocator,
+                                            uint32_t size) {
+    // Any extent from this list on is large enough
+    int index = MathUtils_Log2Ceil((size_t)size);
+    bool concurrent = blockAllocator->concurrent;
+    BlockMeta *superblock =
+        concurrent
+            ? BlockAllocator_pollSuperblock(blockAllocator, index)
+            : BlockAllocator_pollSuperblockOnlyThread(blockAllocator, index);
+    if (superblock == NULL) {
+        // look in the superblock being coalesced
+        uint32_t superblockIdx =
+            BlockRange_PollFirst(&blockAllocator->coalescingSuperblock, size);
+        if (superblockIdx != NO_BLOCK_INDEX)
+            return BlockMeta_GetFromIndex(blockAllocator->blockMetaStart,
+                                          superblockIdx);
+        // As the last resort search the list below, where only some extents
+        // are large enough. Not while sweepers add to it.
+        int below = MathUtils_Log2Floor((size_t)size);
+        if (!concurrent && below < index)
+            superblock = BlockList_PopSizeOnlyThread(
+                &blockAllocator->freeSuperblocks[below],
+                blockAllocator->blockMetaStart, size);
+        if (superblock == NULL)
+            return NULL;
+    }
+    uint32_t receivedSize = BlockMeta_SuperblockSize(superblock);
+    assert(receivedSize >= size);
+    if (receivedSize > size)
+        BlockAllocator_addFreeExtent(blockAllocator, superblock + size,
+                                     receivedSize - size);
+    return superblock;
+}
+
 NOINLINE BlockMeta *
 BlockAllocator_getFreeBlockSlow(BlockAllocator *blockAllocator) {
-    int index = 0;
     BlockMeta *superblock;
     bool concurrent = blockAllocator->concurrent;
     if (concurrent) {
-        superblock = BlockAllocator_pollSuperblock(blockAllocator, &index);
+        superblock = BlockAllocator_pollSuperblock(blockAllocator, 0);
     } else {
-        superblock =
-            BlockAllocator_pollSuperblockOnlyThread(blockAllocator, &index);
+        superblock = BlockAllocator_pollSuperblockOnlyThread(blockAllocator, 0);
     }
     if (superblock != NULL) {
         blockAllocator->smallestSuperblock.cursor = superblock + 1;
-        uint32_t size = 1 << index;
-        blockAllocator->smallestSuperblock.limit = superblock + size;
-        assert(BlockMeta_IsFree(superblock));
-        assert(superblock->debugFlag == dbg_free_in_collection);
-#ifdef GC_ASSERTIONS
-        superblock->debugFlag = dbg_in_use;
-#endif
-        BlockMeta_SetFlag(superblock, block_simple);
-        atomic_fetch_add_explicit(&blockAllocator->freeBlockCount, -1,
-                                  memory_order_relaxed);
+        blockAllocator->smallestSuperblock.limit =
+            superblock + BlockMeta_SuperblockSize(superblock);
         return superblock;
     } else {
         // as the last resort look in the superblock being coalesced
@@ -144,61 +163,68 @@ BlockAllocator_getFreeBlockSlow(BlockAllocator *blockAllocator) {
                 blockAllocator->smallestSuperblock.limit = block + size;
             }
         }
-        if (block != NULL) {
-            assert(BlockMeta_IsFree(block));
-            assert(block->debugFlag == dbg_free_in_collection);
-#ifdef GC_ASSERTIONS
-            block->debugFlag = dbg_in_use;
-#endif
-            BlockMeta_SetFlag(block, block_simple);
-            atomic_fetch_add_explicit(&blockAllocator->freeBlockCount, -1,
-                                      memory_order_relaxed);
-        }
         return block;
     }
 }
 
-INLINE BlockMeta *BlockAllocator_GetFreeBlock(BlockAllocator *blockAllocator) {
-    BlockMeta *block;
+BlockMeta *BlockAllocator_GetFreeBlocks(BlockAllocator *blockAllocator,
+                                        uint32_t max, uint32_t *count) {
     BlockAllocator_Acquire(blockAllocator);
+    // At most 1/64 of the free blocks: little sits unused in other threads'
+    // batches when the heap runs out.
+    uint32_t free = atomic_load_explicit(&blockAllocator->freeBlockCount,
+                                         memory_order_relaxed);
+    uint32_t cap = free / 64;
+    if (cap == 0)
+        cap = 1;
+    if (max > cap)
+        max = cap;
+    BlockMeta *first;
+    uint32_t taken = 0;
     if (blockAllocator->smallestSuperblock.cursor >=
         blockAllocator->smallestSuperblock.limit) {
-        block = BlockAllocator_getFreeBlockSlow(blockAllocator);
-        if (block != NULL && block + 1 > blockAllocator->everAllocatedLimit) {
-            blockAllocator->everAllocatedLimit = block + 1;
+        first = BlockAllocator_getFreeBlockSlow(blockAllocator);
+        if (first != NULL)
+            taken = 1;
+    } else {
+        first = blockAllocator->smallestSuperblock.cursor;
+    }
+    if (first != NULL) {
+        // A block taken from the coalescing superblock leaves the cursor as
+        // it was, possibly NULL
+        BlockMeta *cursor = blockAllocator->smallestSuperblock.cursor;
+        BlockMeta *limit = blockAllocator->smallestSuperblock.limit;
+        if (cursor != limit) {
+            uint32_t left = (uint32_t)(limit - cursor);
+            uint32_t more = max - taken < left ? max - taken : left;
+            blockAllocator->smallestSuperblock.cursor = cursor + more;
+            taken += more;
         }
-        BlockAllocator_Release(blockAllocator);
-        return block;
+        atomic_fetch_sub_explicit(&blockAllocator->freeBlockCount, taken,
+                                  memory_order_relaxed);
     }
-    block = blockAllocator->smallestSuperblock.cursor;
-    assert(BlockMeta_IsFree(block));
-    assert(block->debugFlag == dbg_free_in_collection);
-#ifdef GC_ASSERTIONS
-    block->debugFlag = dbg_in_use;
-#endif
-    BlockMeta_SetFlag(block, block_simple);
-    blockAllocator->smallestSuperblock.cursor++;
-    if (block + 1 > blockAllocator->everAllocatedLimit) {
-        blockAllocator->everAllocatedLimit = block + 1;
-    }
-
     BlockAllocator_Release(blockAllocator);
+    *count = taken;
+    return first;
+}
 
-    // not decrementing freeBlockCount, because it is only used after sweep
-    GC_LOG_DEBUG(
-        "BlockAllocator_GetFreeBlock = %p %" PRIu32, block,
-        BlockMeta_GetBlockIndex(blockAllocator->blockMetaStart, block));
+BlockMeta *BlockAllocator_GetFreeBlock(BlockAllocator *blockAllocator) {
+    uint32_t count;
+    BlockMeta *block = BlockAllocator_GetFreeBlocks(blockAllocator, 1, &count);
+#ifdef GC_ASSERTIONS
+    if (block != NULL) {
+        assert(BlockMeta_IsFree(block));
+        assert(block->debugFlag == dbg_free_in_collection);
+        block->debugFlag = dbg_in_use;
+    }
+#endif
+    if (block != NULL)
+        Heap_takeZeroedBlock(&heap, block);
     return block;
 }
 
 BlockMeta *BlockAllocator_GetFreeSuperblock(BlockAllocator *blockAllocator,
-                                            uint32_t size) {
-    return BlockAllocator_GetFreeSuperblockChecked(blockAllocator, size, NULL);
-}
-
-BlockMeta *
-BlockAllocator_GetFreeSuperblockChecked(BlockAllocator *blockAllocator,
-                                        uint32_t size, bool *isFresh) {
+                                            uint32_t size, bool *zeroed) {
     BlockAllocator_Acquire(blockAllocator);
     BlockMeta *superblock;
     BlockMeta *sCursor = blockAllocator->smallestSuperblock.cursor;
@@ -209,33 +235,7 @@ BlockAllocator_GetFreeSuperblockChecked(BlockAllocator *blockAllocator,
         blockAllocator->smallestSuperblock.cursor += size;
         superblock = sCursor;
     } else {
-        // look in the freelists
-        int index = MathUtils_Log2Ceil((size_t)size);
-        bool concurrent = blockAllocator->concurrent;
-        if (concurrent) {
-            superblock = BlockAllocator_pollSuperblock(blockAllocator, &index);
-        } else {
-            superblock =
-                BlockAllocator_pollSuperblockOnlyThread(blockAllocator, &index);
-        }
-        uint32_t receivedSize = 1 << index;
-
-        if (superblock != NULL) {
-            if (receivedSize > size) {
-                BlockMeta *leftover = superblock + size;
-                BlockAllocator_splitAndAdd(blockAllocator, leftover,
-                                           receivedSize - size);
-            }
-        } else {
-            // as the last resort look in the superblock being coalesced
-            uint32_t superblockIdx = BlockRange_PollFirst(
-                &blockAllocator->coalescingSuperblock, size);
-            if (superblockIdx != NO_BLOCK_INDEX) {
-                superblock = BlockMeta_GetFromIndex(
-                    blockAllocator->blockMetaStart, superblockIdx);
-            }
-        }
-
+        superblock = BlockAllocator_takeExtent(blockAllocator, size);
         if (superblock == NULL) {
             BlockAllocator_Release(blockAllocator);
             return NULL;
@@ -249,13 +249,7 @@ BlockAllocator_GetFreeSuperblockChecked(BlockAllocator *blockAllocator,
 #ifdef GC_ASSERTIONS
     superblock->debugFlag = dbg_in_use;
 #endif
-    bool fresh = (superblock >= blockAllocator->everAllocatedLimit);
-    if (superblock + size > blockAllocator->everAllocatedLimit) {
-        blockAllocator->everAllocatedLimit = superblock + size;
-    }
-    if (isFresh != NULL) {
-        *isFresh = fresh;
-    }
+    *zeroed = Heap_takeZeroedBlocks(&heap, superblock, size);
     BlockMeta_SetFlagAndSuperblockSize(superblock, block_superblock_start,
                                        size);
     BlockMeta *limit = superblock + size;
@@ -267,56 +261,34 @@ BlockAllocator_GetFreeSuperblockChecked(BlockAllocator *blockAllocator,
 #endif
         BlockMeta_SetSuperblockMiddle(current, superblock);
     }
+    // Under the lock, so a batch refill does not size itself on these blocks
+    atomic_fetch_sub_explicit(&blockAllocator->freeBlockCount, size,
+                              memory_order_relaxed);
     BlockAllocator_Release(blockAllocator);
-    // not decrementing freeBlockCount, because it is only used after sweep
     GC_LOG_DEBUG(
         "BlockAllocator_GetFreeSuperblock(%" PRIu32 ") = %p %" PRIu32, size,
         superblock,
         BlockMeta_GetBlockIndex(blockAllocator->blockMetaStart, superblock));
-    atomic_fetch_add_explicit(&blockAllocator->freeBlockCount, -size,
-                              memory_order_relaxed);
     return superblock;
 }
 
-void BlockAllocator_splitAndAdd(BlockAllocator *blockAllocator,
-                                BlockMeta *superblock, uint32_t count) {
-    uint32_t remaining_count = count;
-    uint32_t powerOf2 = 1;
-    BlockMeta *current = superblock;
-    word_t *blockMetaStart = blockAllocator->blockMetaStart;
-    // splits the superblock into smaller superblocks that are a powers of 2
-    while (remaining_count > 0) {
-        if ((powerOf2 & remaining_count) > 0) {
-            int i = BlockAllocator_sizeToLinkedListIndex(powerOf2);
-            BlockList_Push(&blockAllocator->freeSuperblocks[i], blockMetaStart,
-                           current);
-
-            remaining_count -= powerOf2;
-            current += powerOf2;
-        }
-        powerOf2 <<= 1;
+// Adds free blocks as one extent. The first one holds their number, the list
+// index is its logarithm rounded down.
+static void BlockAllocator_addFreeExtent(BlockAllocator *blockAllocator,
+                                         BlockMeta *superblock,
+                                         uint32_t count) {
+    assert(BlockMeta_IsFree(superblock));
+    // Only in a heap above 512 GB
+    while (count > MAX_EXTENT_SIZE) {
+        BlockAllocator_addFreeExtent(blockAllocator, superblock,
+                                     MAX_EXTENT_SIZE);
+        superblock += MAX_EXTENT_SIZE;
+        count -= MAX_EXTENT_SIZE;
     }
-}
-
-void BlockAllocator_splitAndAddLocal(BlockAllocator *blockAllocator,
-                                     LocalBlockList *localBlockListStart,
-                                     BlockMeta *superblock, uint32_t count) {
-    uint32_t remaining_count = count;
-    uint32_t powerOf2 = 1;
-    BlockMeta *current = superblock;
-    word_t *blockMetaStart = blockAllocator->blockMetaStart;
-    // splits the superblock into smaller superblocks that are a powers of 2
-    while (remaining_count > 0) {
-        if ((powerOf2 & remaining_count) > 0) {
-            int i = BlockAllocator_sizeToLinkedListIndex(powerOf2);
-            LocalBlockList_Push(localBlockListStart + i, blockMetaStart,
-                                current);
-
-            remaining_count -= powerOf2;
-            current += powerOf2;
-        }
-        powerOf2 <<= 1;
-    }
+    int i = BlockAllocator_sizeToLinkedListIndex(count);
+    BlockMeta_SetSuperblockSize(superblock, count);
+    BlockList_Push(&blockAllocator->freeSuperblocks[i],
+                   blockAllocator->blockMetaStart, superblock);
 }
 
 void BlockAllocator_AddFreeSuperblockLocal(BlockAllocator *blockAllocator,
@@ -338,10 +310,10 @@ void BlockAllocator_AddFreeSuperblockLocal(BlockAllocator *blockAllocator,
         current->debugFlag = dbg_free_in_collection;
 #endif
     }
-    BlockAllocator_splitAndAdd(blockAllocator, superblock, count);
-    // blockAllocator->freeBlockCount += count;
+    // Count before publishing, so a block taken at once cannot wrap the count
     atomic_fetch_add_explicit(&blockAllocator->freeBlockCount, count,
                               memory_order_relaxed);
+    BlockAllocator_addFreeExtent(blockAllocator, superblock, count);
     atomic_fetch_add_explicit(&blockAllocator->sweptFreeBlockCount, count,
                               memory_order_relaxed);
 }
@@ -363,10 +335,10 @@ void BlockAllocator_AddFreeSuperblock(BlockAllocator *blockAllocator,
         current->debugFlag = dbg_free_in_collection;
 #endif
     }
-    BlockAllocator_splitAndAdd(blockAllocator, superblock, count);
-    // blockAllocator->freeBlockCount += count;
+    // Count before publishing, so a block taken at once cannot wrap the count
     atomic_fetch_add_explicit(&blockAllocator->freeBlockCount, count,
                               memory_order_relaxed);
+    BlockAllocator_addFreeExtent(blockAllocator, superblock, count);
     atomic_fetch_add_explicit(&blockAllocator->sweptFreeBlockCount, count,
                               memory_order_relaxed);
 }
@@ -389,6 +361,9 @@ void BlockAllocator_AddFreeBlocks(BlockAllocator *blockAllocator,
         current->debugFlag = dbg_free_in_collection;
 #endif
     }
+    // Count before publishing, so a block taken at once cannot wrap the count
+    atomic_fetch_add_explicit(&blockAllocator->freeBlockCount, count,
+                              memory_order_relaxed);
     // all the sweeping changes should be visible to all threads by now
     atomic_thread_fence(memory_order_release);
     uint32_t superblockIdx =
@@ -399,13 +374,116 @@ void BlockAllocator_AddFreeBlocks(BlockAllocator *blockAllocator,
     if (size > 0) {
         BlockMeta *replaced = BlockMeta_GetFromIndex(
             blockAllocator->blockMetaStart, BlockRange_First(oldRange));
-        BlockAllocator_splitAndAdd(blockAllocator, replaced, size);
+        BlockAllocator_addFreeExtent(blockAllocator, replaced, size);
     }
-    // blockAllocator->freeBlockCount += count;
+    atomic_fetch_add_explicit(&blockAllocator->sweptFreeBlockCount, count,
+                              memory_order_relaxed);
+}
+
+BlockMeta *BlockAllocator_PollForRelease(BlockAllocator *blockAllocator,
+                                         uint32_t max, uint32_t *count) {
+    // The superblock coalesced last ends at the top of the heap, if any does
+    BlockRangeVal range = blockAllocator->coalescingSuperblock;
+    uint32_t size = BlockRange_Size(range);
+    BlockMeta *superblock = NULL;
+    if (size > 0) {
+        uint32_t first = BlockRange_First(range);
+        uint32_t taken = size < max ? size : max;
+        blockAllocator->coalescingSuperblock =
+            size > taken ? BlockRange_Pack(first, first + size - taken)
+                         : EMPTY_RANGE;
+        superblock = BlockMeta_GetFromIndex(blockAllocator->blockMetaStart,
+                                            first + size - taken);
+        size = taken;
+    } else {
+        for (int i = SUPERBLOCK_LIST_SIZE - 1; i >= 0 && superblock == NULL;
+             i--) {
+            superblock = BlockList_Pop(&blockAllocator->freeSuperblocks[i],
+                                       blockAllocator->blockMetaStart);
+            if (superblock != NULL)
+                size = BlockMeta_SuperblockSize(superblock);
+        }
+        if (superblock == NULL) {
+            // What allocation during the sweep left of the extent it took last
+            BlockMeta *limit = blockAllocator->smallestSuperblock.limit;
+            size =
+                (uint32_t)(limit - blockAllocator->smallestSuperblock.cursor);
+            if (size == 0)
+                return NULL;
+            if (size > max)
+                size = max;
+            superblock = limit - size;
+            blockAllocator->smallestSuperblock.limit = superblock;
+        }
+        if (size > max) {
+            BlockAllocator_addFreeExtent(blockAllocator, superblock,
+                                         size - max);
+            superblock += size - max;
+            size = max;
+        }
+    }
+    atomic_fetch_sub_explicit(&blockAllocator->freeBlockCount, size,
+                              memory_order_relaxed);
+    atomic_fetch_sub_explicit(&blockAllocator->sweptFreeBlockCount, size,
+                              memory_order_relaxed);
+    *count = size;
+    return superblock;
+}
+
+BlockMeta *BlockAllocator_JoinTail(BlockAllocator *blockAllocator,
+                                   BlockMeta *end) {
+    word_t *blockMetaStart = blockAllocator->blockMetaStart;
+    uint32_t limit = BlockMeta_GetBlockIndex(blockMetaStart, end);
+    uint32_t first = limit;
+    BlockRangeVal range = blockAllocator->coalescingSuperblock;
+    uint32_t size = BlockRange_Size(range);
+    bool isTail = size > 0 && BlockRange_First(range) + size == limit;
+    if (isTail)
+        first = BlockRange_First(range);
+    BlockMeta *cursor = blockAllocator->smallestSuperblock.cursor;
+    if (cursor < blockAllocator->smallestSuperblock.limit &&
+        blockAllocator->smallestSuperblock.limit ==
+            BlockMeta_GetFromIndex(blockMetaStart, first)) {
+        if (size > 0 && !isTail)
+            BlockAllocator_addFreeExtent(
+                blockAllocator,
+                BlockMeta_GetFromIndex(blockMetaStart, BlockRange_First(range)),
+                size);
+        first = BlockMeta_GetBlockIndex(blockMetaStart, cursor);
+        blockAllocator->smallestSuperblock.cursor = NULL;
+        blockAllocator->smallestSuperblock.limit = NULL;
+        blockAllocator->coalescingSuperblock = BlockRange_Pack(first, limit);
+    }
+    return BlockMeta_GetFromIndex(blockMetaStart, first);
+}
+
+void BlockAllocator_KeepPolled(BlockAllocator *blockAllocator,
+                               LocalBlockList *kept, BlockMeta *first,
+                               uint32_t count) {
     atomic_fetch_add_explicit(&blockAllocator->freeBlockCount, count,
                               memory_order_relaxed);
     atomic_fetch_add_explicit(&blockAllocator->sweptFreeBlockCount, count,
                               memory_order_relaxed);
+    // None when all of the polled blocks were released
+    while (count > 0) {
+        assert(BlockMeta_IsFree(first));
+        uint32_t size = count < MAX_EXTENT_SIZE ? count : MAX_EXTENT_SIZE;
+        BlockMeta_SetSuperblockSize(first, size);
+        LocalBlockList_Push(&kept[BlockAllocator_sizeToLinkedListIndex(size)],
+                            blockAllocator->blockMetaStart, first);
+        first += size;
+        count -= size;
+    }
+}
+
+void BlockAllocator_ReturnKept(BlockAllocator *blockAllocator,
+                               LocalBlockList *kept) {
+    for (int i = 0; i < SUPERBLOCK_LIST_SIZE; i++) {
+        if (kept[i].first != NULL)
+            BlockList_PushAll(&blockAllocator->freeSuperblocks[i],
+                              blockAllocator->blockMetaStart, kept[i].first,
+                              kept[i].last);
+    }
 }
 
 void BlockAllocator_FinishCoalescing(BlockAllocator *blockAllocator) {
@@ -431,28 +509,9 @@ void BlockAllocator_Clear(BlockAllocator *blockAllocator) {
 
 void BlockAllocator_ReserveBlocks(BlockAllocator *blockAllocator) {
     BlockAllocator_Acquire(blockAllocator);
-    int index = MathUtils_Log2Ceil((size_t)SWEEP_RESERVE_BLOCKS);
     assert(blockAllocator->concurrent);
     BlockMeta *superblock =
-        BlockAllocator_pollSuperblock(blockAllocator, &index);
-
-    uint32_t receivedSize = 1 << index;
-
-    if (superblock != NULL) {
-        if (receivedSize > SWEEP_RESERVE_BLOCKS) {
-            BlockMeta *leftover = superblock + SWEEP_RESERVE_BLOCKS;
-            BlockAllocator_splitAndAdd(blockAllocator, leftover,
-                                       receivedSize - SWEEP_RESERVE_BLOCKS);
-        }
-    } else {
-        // as the last resort look in the superblock being coalesced
-        uint32_t superblockIdx = BlockRange_PollFirst(
-            &blockAllocator->coalescingSuperblock, SWEEP_RESERVE_BLOCKS);
-        if (superblockIdx != NO_BLOCK_INDEX) {
-            superblock = BlockMeta_GetFromIndex(blockAllocator->blockMetaStart,
-                                                superblockIdx);
-        }
-    }
+        BlockAllocator_takeExtent(blockAllocator, SWEEP_RESERVE_BLOCKS);
 
 #ifdef GC_ASSERTIONS
     if (superblock != NULL) {
@@ -465,6 +524,8 @@ void BlockAllocator_ReserveBlocks(BlockAllocator *blockAllocator) {
 #endif
 
     if (superblock != NULL) {
+        atomic_fetch_sub_explicit(&blockAllocator->freeBlockCount,
+                                  SWEEP_RESERVE_BLOCKS, memory_order_relaxed);
         blockAllocator->reservedSuperblock = (word_t)superblock;
     } else {
         blockAllocator->reservedSuperblock = (word_t)NULL;
@@ -476,8 +537,10 @@ void BlockAllocator_UseReserve(BlockAllocator *blockAllocator) {
     BlockAllocator_Acquire(blockAllocator);
     BlockMeta *reserved = (BlockMeta *)blockAllocator->reservedSuperblock;
     if (reserved != NULL) {
-        BlockAllocator_splitAndAdd(blockAllocator, reserved,
-                                   SWEEP_RESERVE_BLOCKS);
+        BlockAllocator_addFreeExtent(blockAllocator, reserved,
+                                     SWEEP_RESERVE_BLOCKS);
+        atomic_fetch_add_explicit(&blockAllocator->freeBlockCount,
+                                  SWEEP_RESERVE_BLOCKS, memory_order_relaxed);
         atomic_fetch_add_explicit(&blockAllocator->sweptFreeBlockCount,
                                   SWEEP_RESERVE_BLOCKS, memory_order_relaxed);
     }

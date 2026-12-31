@@ -176,7 +176,7 @@ object ThreadLocal {
      *  time we fill a null slot; we depend on the presence of null slots to end
      *  searches (otherwise, we'll infinitely loop).
      */
-    private def rehash(): Boolean = {
+    private def rehash(): scala.Boolean = {
       if (tombstones + size < maximumLoad) return false
       val capacity = table.length >> 1
 
@@ -237,6 +237,19 @@ object ThreadLocal {
      *  necessary.
      */
     private[lang] def put(key: ThreadLocal[_], value: AnyRef): Unit = {
+      // Replacing a value needs no clean up, which has to keep pace with
+      // insertions only. A null slot always ends the search.
+      var probe = key.hash & mask
+      var probed = table(probe)
+      while (probed != null) {
+        if (probed eq key.reference) {
+          table(probe + 1) = value
+          return
+        }
+        probe = next(probe)
+        probed = table(probe)
+      }
+      // Not found: insert
       cleanUp()
       // Keep track of first tombstone. That's where we want to go back
       // and add an entry if necessary.
@@ -244,10 +257,6 @@ object ThreadLocal {
       var index = key.hash & mask
       while (true) {
         val k = table(index)
-        if (k eq key.reference) { // Replace existing entry.
-          table(index + 1) = value
-          return
-        }
         if (k == null) {
           if (firstTombstone == -1) { // Fill in null slot.
             table(index) = key.reference

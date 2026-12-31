@@ -5,7 +5,8 @@
 # they are reported as OutOfMemoryError instead of aborting the process, that
 # the GC reserve leaves room to record the stack of the failed allocation, and
 # that concurrent failures share the preallocated fallback error. Soft
-# references are cleared before the heap runs out.
+# references are cleared before the heap runs out. Arrays of 4 GiB and more are
+# allocated when the heap has room for them.
 
 # -----------------------------------------------------------------------------
 # Phase 1: Run with Immix GC

@@ -133,9 +133,9 @@ void scalanative_StackOverflowGuards_setup(bool isMainThread) {
 
 // Left open while still unwinding inside the guard; check retries it.
 static void rearmStackGuard() {
-    int dummy;
     bool rearmed = false;
-    if (!inStackPageBound(currentThreadInfo.stackGuardPage, &dummy)) {
+    if (!inStackPageBound(currentThreadInfo.stackGuardPage,
+                          __builtin_frame_address(0))) {
         disarmLastResortGuard();
         rearmed = _resetstkoflw() != 0;
     }
@@ -508,8 +508,8 @@ void scalanative_StackOverflowGuards_setup(bool isMainThread) {
 }
 
 void scalanative_StackOverflowGuards_reset() {
-    int dummy;
-    void *curStackTop = &dummy;
+    // Not the address of a local, see gc/shared/Asan.h
+    void *curStackTop = __builtin_frame_address(0);
     ThreadInfo info = currentThreadInfo;
     setPendingStackOverflow(false);
     if (inStackGuard(&info, curStackTop))
@@ -534,10 +534,10 @@ void scalanative_StackOverflowGuards_check() {
     // heap fragment does, may still have frames of this stack inside it.
     else if (currentThreadInfo.stackGuardOpen &&
              currentThreadInfo.stackGuardPage != NULL) {
-        int dummy;
         void *guardEnd =
             (char *)currentThreadInfo.stackGuardPage + resolvePageSize();
-        if (isInRange(&dummy, guardEnd, currentThreadInfo.stackBottom))
+        if (isInRange(__builtin_frame_address(0), guardEnd,
+                      currentThreadInfo.stackBottom))
             protectStackGuardPage();
     }
 #endif
@@ -563,13 +563,18 @@ void scalanative_StackOverflowGuards_close() {
         // would otherwise run on released memory.
         stack_t disabled = {};
         disabled.ss_flags = SS_DISABLE;
+        // Darwin rejects SS_DISABLE with ENOMEM unless ss_size >= MINSIGSTKSZ.
+        disabled.ss_size = currentThreadInfo.signalHandlerStackSize;
         if (sigaltstack(&disabled, NULL) == -1) {
             // Still registered, leaking it is the only safe option.
             currentThreadInfo.signalHandlerStack = NULL;
+            currentThreadInfo.signalHandlerStackSize = 0;
             return;
         }
-        free(currentThreadInfo.signalHandlerStack);
+        void *altStack = currentThreadInfo.signalHandlerStack;
         currentThreadInfo.signalHandlerStack = NULL;
+        currentThreadInfo.signalHandlerStackSize = 0;
+        free(altStack);
     }
 #endif
 #endif

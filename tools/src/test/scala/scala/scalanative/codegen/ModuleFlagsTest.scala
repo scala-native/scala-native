@@ -1,7 +1,5 @@
 package scala.scalanative.codegen
 
-import java.nio.file.Files
-
 import org.junit.Assert._
 import org.junit.Test
 
@@ -18,11 +16,6 @@ class ModuleFlagsTest extends CodeGenSpec {
 
   private val PicFlag = """!"PIC Level", i32 2"""
   private val PieFlag = """!"PIE Level", i32 2"""
-
-  private def emittedIr(outfiles: Seq[java.nio.file.Path]): String =
-    outfiles.iterator
-      .map(p => new String(Files.readAllBytes(p)))
-      .mkString("\n")
 
   @Test def emitsPicAndPieModuleFlagsOnElf(): Unit = codegen(
     entry = "Main",

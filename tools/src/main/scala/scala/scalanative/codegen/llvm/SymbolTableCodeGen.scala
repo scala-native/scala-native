@@ -78,11 +78,14 @@ private[codegen] object SymbolTableCodeGen {
     def render(): ir.Module = {
       val hidden = meta.buildConfig.hidesMangledSymbols
       val defined = if (withEntries) assembly else Nil
+      // Inlined at every direct call, so rarely a frame of its own. Not those
+      // left out of ASan, see AbstractCodeGen.functionAttrs
+      def listed(attrs: nir.Attrs) =
+        meta.sanitizesRelocatedFrames ||
+          (attrs.inlineHint ne nir.Attr.AlwaysInline)
       val functions = SortedMap(defined.collect {
-        // Inlined at every direct call, so rarely a frame of its own
         case nir.Defn.Define(attrs, name: nir.Global.Member, _, _, _)
-            if (attrs.inlineHint ne nir.Attr.AlwaysInline) &&
-              !(hidden && hasCName(name)) =>
+            if listed(attrs) && !(hidden && hasCName(name)) =>
           mangled(name) -> name
       }: _*)
 

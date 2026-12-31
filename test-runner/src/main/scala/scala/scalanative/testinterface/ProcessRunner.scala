@@ -14,6 +14,7 @@ private[testinterface] class ProcessRunner(
     logger: Logger,
     port: Int
 ) extends AutoCloseable {
+  import ProcessRunner._
 
   private val process = {
     val targetRunner = TargetRunner.fromEnv()
@@ -49,9 +50,19 @@ private[testinterface] class ProcessRunner(
     setName("TestRunner")
     override def run(): Unit = {
       val exitCode = process.waitFor()
-      outputThreads.foreach(_.join())
-      if (exitCode == 0) runnerPromise.trySuccess(())
-      else {
+      if (exitCode == 0) {
+        outputThreads.foreach(_.join())
+        runnerPromise.trySuccess(())
+      } else {
+        /* Print the remaining output before reporting the failure, but do not
+         * wait for its end. A child of a failed launcher can outlive it and
+         * keep the inherited output open.
+         */
+        val deadline = System.nanoTime() + FailedOutputGraceMillis * 1000000L
+        outputThreads.foreach { thread =>
+          val remaining = (deadline - System.nanoTime()) / 1000000L
+          if (remaining > 0) thread.join(remaining)
+        }
         runnerPromise.tryFailure(
           new RuntimeException(
             s"Process $executableFile finished with non-zero value $exitCode (0x${exitCode.toHexString})"
@@ -69,6 +80,10 @@ private[testinterface] class ProcessRunner(
   override def close(): Unit = {
     process.destroyForcibly()
   }
+}
+
+private object ProcessRunner {
+  private final val FailedOutputGraceMillis = 5000L
 }
 
 private object PipeOutputThread {

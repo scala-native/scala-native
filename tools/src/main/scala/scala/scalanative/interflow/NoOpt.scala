@@ -49,9 +49,9 @@ private[interflow] trait NoOpt { self: Interflow =>
     case nir.Op.Call(_, ptrv, argvs) =>
       noOptVal(ptrv)
       argvs.foreach(noOptVal)
-    case nir.Op.Load(_, ptrv, _) =>
+    case nir.Op.Load(_, ptrv, _, _) =>
       noOptVal(ptrv)
-    case nir.Op.Store(_, ptrv, v, _) =>
+    case nir.Op.Store(_, ptrv, v, _, _) =>
       noOptVal(ptrv)
       noOptVal(v)
     case nir.Op.Elem(_, ptrv, indexvs) =>
@@ -72,7 +72,9 @@ private[interflow] trait NoOpt { self: Interflow =>
       noOptVal(rv)
     case nir.Op.Conv(conv, _, v) =>
       noOptVal(v)
-    case nir.Op.Fence(_) => ()
+    case nir.Op.Fence(_)   => ()
+    case op: nir.Op.Atomic =>
+      op.vals.foreach(noOptVal)
 
     case nir.Op.Classalloc(n, zone) =>
       noOptGlobal(n)
@@ -93,7 +95,8 @@ private[interflow] trait NoOpt { self: Interflow =>
         case refty: nir.Type.RefKind =>
           val name = refty.className
           val scope = analysis.infos(name).asInstanceOf[ScopeInfo]
-          scope.targets(sig).foreach(visitEntry)
+          if (shallVisitTargets(scope, sig, asEntries = true))
+            analysis.targets(scope, sig).foreach(visitEntry)
         case _ =>
           ()
       }

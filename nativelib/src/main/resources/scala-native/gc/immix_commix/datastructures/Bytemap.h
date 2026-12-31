@@ -3,6 +3,7 @@
 
 #include <assert.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdbool.h>
 #include <string.h>
 #include "shared/GCTypes.h"
@@ -35,6 +36,12 @@ static inline size_t Bytemap_index(Bytemap *bytemap, word_t *address) {
 static inline ObjectMeta *Bytemap_Get(Bytemap *bytemap, word_t *address) {
     size_t index = Bytemap_index(bytemap, address);
     return &bytemap->data[index];
+}
+
+// Metadata of an object is at this address + object / ALLOCATION_ALIGNMENT
+static inline uintptr_t Bytemap_addressBase(Bytemap *bytemap) {
+    return (uintptr_t)bytemap->data -
+           (uintptr_t)bytemap->firstAddress / ALLOCATION_ALIGNMENT;
 }
 
 static inline ObjectMeta *Bytemap_NextLine(ObjectMeta *cursor) {

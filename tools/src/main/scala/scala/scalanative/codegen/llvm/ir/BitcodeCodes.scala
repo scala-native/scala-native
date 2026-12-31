@@ -666,6 +666,26 @@ private[ir] object BitcodeCodes {
 
     /** `MetadataOperandBundleValueMarker`: marks the metadata operands of an operand bundle */
     final val OperandBundleMetadata = 0x80000000L // LLVM 20+
+
+    /** Pack the CCV flags field of a CALL record. */
+    def packFlags(
+        ccCode: Int,
+        isTail: Boolean,
+        isMustTail: Boolean,
+        isNoTail: Boolean,
+        hasFastMath: Boolean,
+        explicitType: Boolean = true
+    ): Long =
+      (ccCode.toLong << CallingConv) |
+        (if (explicitType) 1L << ExplicitType else 0L) |
+        (if (isTail || isMustTail) 1L << Tail else 0L) |
+        (if (isMustTail) 1L << MustTail else 0L) |
+        (if (isNoTail) 1L << NoTail else 0L) |
+        (if (hasFastMath) 1L << FastMath else 0L)
+
+    /** Pack the CCV flags field of an INVOKE record. */
+    def packInvokeFlags(ccCode: Int, explicitType: Boolean = true): Long =
+      ccCode.toLong | (if (explicitType) 1L << InvokeExplicitType else 0L)
   }
 
   /** The packed field of an alloca (AllocaPackedValues) */

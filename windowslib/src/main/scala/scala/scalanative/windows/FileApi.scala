@@ -46,6 +46,12 @@ object FileApi {
   /** NextEntryOffset, Action, FileNameLength (bytes), FileName[1] */
   type FileNotifyInformation = CStruct4[DWord, DWord, DWord, WChar]
 
+  /** StreamSize, cStreamName[MAX_PATH + 36] */
+  type Win32FindStreamData = CStruct2[
+    LargeInteger,
+    CArray[WChar, Nat.Digit3[Nat._2, Nat._9, Nat._6]]
+  ]
+
   type Win32FindDataW = Win32FindData[WChar]
   type Win32FindDataA = Win32FindData[CChar]
   type ByHandleFileInformation = CStruct10[
@@ -58,6 +64,15 @@ object FileApi {
     DWord,
     DWord,
     DWord,
+    DWord
+  ]
+
+  /** Creation, last access, last write and change time, file attributes */
+  type FileBasicInformation = CStruct5[
+    LargeInteger,
+    LargeInteger,
+    LargeInteger,
+    LargeInteger,
     DWord
   ]
 
@@ -119,6 +134,16 @@ object FileApi {
   def FindNextFileW(
       searchHandle: Handle,
       findFileData: Ptr[Win32FindDataW]
+  ): Boolean = extern
+  def FindFirstStreamW(
+      filename: CWString,
+      infoLevel: CInt,
+      findStreamData: Ptr[Win32FindStreamData],
+      flags: DWord
+  ): Handle = extern
+  def FindNextStreamW(
+      findStream: Handle,
+      findStreamData: Ptr[Win32FindStreamData]
   ): Boolean = extern
   def FindClose(searchHandle: Handle): Boolean = extern
   @blocking
@@ -239,6 +264,12 @@ object FileApi {
     extern
   def SetFileAttributesW(filename: CWString, fileAttributes: DWord): Boolean =
     extern
+  def SetFileInformationByHandle(
+      file: Handle,
+      informationClass: CInt,
+      fileInformation: CVoidPtr,
+      bufferSize: DWord
+  ): Boolean = extern
   def SetFilePointerEx(
       file: Handle,
       distanceToMove: LargeInteger,
@@ -299,6 +330,8 @@ object FileApiExt {
   final val MAX_PATH = 260.toUInt
 
   final val GetFileExInfoStandard = 0
+  final val FindStreamInfoStandard = 0
+  final val FileBasicInfo = 0
 
   final val FILE_TYPE_UNKNOWN = 0.toUInt
   final val FILE_TYPE_DISK = 1.toUInt
@@ -349,6 +382,7 @@ object FileApiExt {
   final val FILE_ATTRIBUTE_UNPINNED = 0x00100000.toUInt
   final val FILE_ATTRIBUTE_RECALL_ON_OPEN = 0x00040000.toUInt
 
+  final val IO_REPARSE_TAG_MOUNT_POINT = 0xa0000003.toUInt
   final val IO_REPARSE_TAG_SYMLINK = 0xa000000c.toUInt
   final val FILE_ATTRIBUTE_RECALL_ON_DATA_ACCCESS = 0x00400000.toUInt
 
@@ -376,6 +410,7 @@ object FileApiExt {
 
   // File system flags
   final val FILE_PERSISTENT_ACLS = 0x00000008.toUInt
+  final val FILE_NAMED_STREAMS = 0x00040000.toUInt
   final val FILE_READ_ONLY_VOLUME = 0x00080000.toUInt
 
   final val FILE_LIST_DIRECTORY = 0x0001.toUInt
@@ -462,6 +497,13 @@ object FileApiOps {
       )
   }
 
+  implicit class FileBasicInformationOps(
+      val ref: Ptr[FileBasicInformation]
+  ) extends AnyVal {
+    def fileAttributes: DWord = ref._5
+    def fileAttributes_=(v: DWord): Unit = ref._5 = v
+  }
+
   implicit class Win32FileAttributeDataOps(
       val ref: Ptr[Win32FileAttributeData]
   ) extends AnyVal {
@@ -469,6 +511,10 @@ object FileApiOps {
     def creationTime: FileTime = ref.at2.fileTime
     def lastAccessTime: FileTime = ref.at3.fileTime
     def lastWriteTime: FileTime = ref.at4.fileTime
+    private def fileSizeHigh: DWord = ref._5
+    private def fileSizeLow: DWord = ref._6
+    def fileSize: ULargeInteger =
+      dwordPairToULargeInteger(fileSizeHigh, fileSizeLow)
   }
 
   implicit class ByHandleFileInformationOps(

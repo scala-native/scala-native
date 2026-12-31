@@ -6,6 +6,8 @@ import scala.scalanative.unsafe._
 object ProcessEnvApi {
   def GetEnvironmentStringsW(): CWString = extern
   def FreeEnvironmentStringsW(envBlockPtr: CWString): Boolean = extern
+  def SetEnvironmentVariableW(name: CWString, value: CWString): Boolean =
+    extern
 
   def SearchPathW(
       path: CWString,

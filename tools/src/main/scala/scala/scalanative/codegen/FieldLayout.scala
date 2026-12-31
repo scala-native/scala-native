@@ -25,17 +25,31 @@ private[codegen] class FieldLayout(cls: Class)(implicit meta: Metadata) {
     if (usesCustomAlignment) {
       assert(!isArray) // Only regular object can have custom alignmet
       val fields = entries.sortBy(_.attrs.align.flatMap(_.group))
-      val layout = MemoryLayout.ofAlignedFields(fields)
-      (fields, layout)
-    } else {
-      val rttiHeader = if (isArray) ArrayHeader else ObjectHeader
-      val layout = MemoryLayout(rttiHeader.layout +: entries.map(_.ty))
-      (entries, layout)
-    }
+      (fields, MemoryLayout.ofFields(fields))
+    } else if (isArray)
+      (entries, MemoryLayout(ArrayHeader.layout +: entries.map(_.ty)))
+    else (entries, MemoryLayout.ofFields(entries))
   }
 
   val struct = nir.Type.StructValue(layout.tys.map(_.ty))
   val size = layout.size
+
+  /** The constant of a statically allocated instance, padded like `struct` */
+  def staticInstance(valueOf: Field => nir.Val): nir.Val.StructValue = {
+    def padded(ty: nir.Type, value: nir.Val): nir.Val = ty match {
+      case nir.Type.StructValue(Seq(ty, padding: nir.Type.ArrayValue)) =>
+        nir.Val.StructValue(Seq(padded(ty, value), nir.Val.Zero(padding)))
+      case _ => value
+    }
+    val header =
+      nir.Val.StructValue(meta.staticHeaderWord(cls) :: meta.lockWordVals)
+    nir.Val.StructValue(
+      struct.tys.zip(header +: entries.map(valueOf)).map {
+        case (ty, value) => padded(ty, value)
+      }
+    )
+  }
+
   /* Reference map used by the GC: offsets of reference fields, -1, then
    * offsets of raw pointer fields to scan conservatively, -1. Only boxed
    * pointers (unsafe.Ptr) scan raw pointers: one can point into the heap, for

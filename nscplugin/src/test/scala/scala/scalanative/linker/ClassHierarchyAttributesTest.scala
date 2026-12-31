@@ -17,6 +17,8 @@ class ClassHierarchyAttributesTest {
        |  class Nested { def nestedMethod: Int = 4 }
        |  class NestedChild extends Nested
        |}
+       |sealed class Base
+       |object Base { class Derived extends Base }
        |object Holder {
        |  def inObject: Int = 5
        |  val anon: Open = new Open { override def overridable: Int = 6 }
@@ -54,6 +56,9 @@ class ClassHierarchyAttributesTest {
   private def assertFinal(what: String, expected: Boolean, attrs: nir.Attrs) =
     assertEquals(s"$what final", expected, attrs.isFinal)
 
+  private def assertSealed(what: String, expected: Boolean, attrs: nir.Attrs) =
+    assertEquals(s"$what sealed", expected, attrs.isSealed)
+
   @Test def finalClasses(): Unit = withDefns { defns =>
     assertFinal("Square", true, classAttrs(defns, "Square"))
     assertFinal("Closed", true, classAttrs(defns, "Closed"))
@@ -76,6 +81,17 @@ class ClassHierarchyAttributesTest {
     assertFinal("Shape", false, classAttrs(defns, "Shape"))
     // Can be extended by other classes nested in Closed
     assertFinal("Closed$Nested", false, classAttrs(defns, "Closed$Nested"))
+  }
+
+  @Test def sealedClasses(): Unit = withDefns { defns =>
+    assertSealed("Shape", true, classAttrs(defns, "Shape"))
+    assertSealed("Expr", true, classAttrs(defns, "Expr"))
+    assertSealed("Base", true, classAttrs(defns, "Base"))
+    assertSealed("Base$", false, classAttrs(defns, "Base$"))
+    // Not inherited: Derived can be extended anywhere
+    assertSealed("Base$Derived", false, classAttrs(defns, "Base$Derived"))
+    assertSealed("Square", false, classAttrs(defns, "Square"))
+    assertSealed("Open", false, classAttrs(defns, "Open"))
   }
 
   @Test def finalMethods(): Unit = withDefns { defns =>

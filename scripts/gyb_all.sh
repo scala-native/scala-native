@@ -7,6 +7,7 @@ scala=scala
 unsafe=scala/scalanative/unsafe
 unsigned=scala/scalanative/unsigned
 runtime=scala/scalanative/runtime
+concurrent=scala/scalanative/concurrent
 javaNIO=javalib/src/main/scala/java/nio
 javaUtil=javalib/src/main/scala/java/util
 
@@ -41,6 +42,7 @@ gyb_files() {
 gyb_files $nativelib $scala $unsafe Tag Nat CStruct CFuncPtr Size
 gyb_files $nativelib $scala $unsigned USize
 gyb_files $nativelib $scala $runtime Arrays Boxes Primitives
+gyb_files $nativelib $scala $concurrent atomic
 
 gyb clib/src/main/scala/scala/scalanative/libc/stdatomic.scala.gyb
 gyb clib/src/main/resources/scala-native/stdatomic.c.gyb

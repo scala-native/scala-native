@@ -205,7 +205,13 @@ class LocalNamesTest extends OptimizerSpec {
             checkHasLet[nir.Op.Bin]("bin")
             checkHasLet[nir.Op.Comp]("comp")
             checkHasLet[nir.Op.Conv]("conv")
-            checkHasLetEither[nir.Op.Classalloc, nir.Op.Call]("classalloc")
+            // Allocated inline, the object is a param of the join block
+            val inlinesAllocation = codegen.AllocationFastPath
+              .isUsed(config.compilerConfig, result)
+            def checkAlloc[Optimized: ClassTag](localName: String) =
+              if (!beforeLowering && inlinesAllocation) checkHasVal(localName)
+              else checkHasLetEither[Optimized, nir.Op.Call](localName)
+            checkAlloc[nir.Op.Classalloc]("classalloc")
             checkNotHasLet[nir.Op.Fieldstore]("fieldStore")
             checkHasLetEither[nir.Op.Fieldload, nir.Op.Load]("fieldLoad")
             checkHasLetEither[nir.Op.Field, nir.Op.Copy]("field")
@@ -225,14 +231,16 @@ class LocalNamesTest extends OptimizerSpec {
             checkHasLet[nir.Op.Copy]("copy")
             checkHasLetEither[nir.Op.SizeOf, nir.Op.Copy]("sizeOf")
             checkHasLet[nir.Op.Copy]("alignmentOf")
-            checkHasLetEither[nir.Op.Box, nir.Op.Call]("box") // optimized out
+            // a cached box or an allocation, merged in a label parameter
+            if (beforeLowering) checkHasLet[nir.Op.Box]("box")
+            else checkHasVal("box")
             if (beforeLowering) checkHasLet[nir.Op.Unbox]("unbox")
             else checkHasVal("unbox")
             checkNotHasLet[nir.Op.Var]("var") // optimized out
             checkHasVal("var")
             checkNotHasLet[nir.Op.Varstore]("varStore")
             checkNotHasLet[nir.Op.Varload]("varLoad")
-            checkHasLetEither[nir.Op.Arrayalloc, nir.Op.Call]("arrayAlloc")
+            checkAlloc[nir.Op.Arrayalloc]("arrayAlloc")
             checkNotHasLet[nir.Op.Arraystore]("arrayStore")
             checkHasLetEither[nir.Op.Arrayload, nir.Op.Load]("arrayLoad")
             checkHasLetEither[nir.Op.Arraylength, nir.Op.Load]("arrayLength")

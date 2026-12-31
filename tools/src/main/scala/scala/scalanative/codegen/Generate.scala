@@ -33,6 +33,7 @@ private[codegen] object Generate {
       entry.fold(genLibraryInit())(genMain(_))
       genTypeMetadata()
       genModuleAccessors()
+      genBoxCaches()
       genLambdaInstances()
 
       buf.toSeq
@@ -49,15 +50,17 @@ private[codegen] object Generate {
       buf += meta.reflectiveProxies
       buf ++= ThreadBootstrapDecls
       buf ++= Lower.injects
+      if (meta.inlinesAllocation) buf ++= AllocationFastPath.injects
     }
 
-    // RTTI of every class and trait, and its class list entry
+    // RTTI of every class and trait, with its entries in the class list and in
+    // the list of array classes
     def genTypeMetadata(): Unit = {
       buf += ITable.emptyDefn
       var totalRttiSize = 0L
       (meta.classes ++ meta.traits).foreach { info =>
         val rtti = meta.rtti(info)
-        totalRttiSize += MemoryLayout.sizeOf(rtti.struct)(meta.platform)
+        totalRttiSize += rtti.size
         val pos = info.position
         if (meta.classBase.offsetOf(rtti.name).isDefined)
           // The class base holds the value. This name becomes an alias, see
@@ -70,7 +73,11 @@ private[codegen] object Generate {
             GlobalSections.ClassInfo,
             nir.Defn.Var(nir.Attrs.None, rtti.name, rtti.struct, rtti.value)(pos)
           )
-        buf += classListEntry(rtti)(pos)
+        // Array markers are invisible to Class.forName
+        if (!nir.Type.isArrayMarker(info.name))
+          buf += classListEntry(rtti)(pos)
+        if (nir.Type.isReferenceArrayClass(info.name))
+          buf += arrayClassEntry(rtti)(pos)
       }
       if (meta.usesCompactClassRefs) {
         buf += meta.classBase.defn
@@ -87,6 +94,18 @@ private[codegen] object Generate {
           rtti.name.owner.member(nir.Sig.Generated("classlist")),
           nir.Type.Ptr,
           rtti.const
+        )
+      )
+
+    // Lists the RTTI and its size in the section read by runtime.ArrayClasses
+    private def arrayClassEntry(rtti: RuntimeTypeInformation)(implicit pos: nir.SourcePosition): nir.Defn.Var =
+      meta.globalSections.define(
+        GlobalSections.ArrayClasses,
+        nir.Defn.Var(
+          nir.Attrs.None,
+          rtti.name.owner.member(nir.Sig.Generated("arrayclass")),
+          nir.Type.StructValue(Seq(nir.Type.Ptr, nir.Type.Size)),
+          nir.Val.StructValue(Seq(rtti.const, nir.Val.Size(rtti.size)))
         )
       )
 
@@ -258,6 +277,14 @@ private[codegen] object Generate {
       )
     }
 
+    def genBoxCaches(): Unit =
+      meta.boxCaches.foreach {
+        case (cls, cache) =>
+          val boxes = (0 until cache.size).map(i => Lower.cachedBox(cls, cache.min + i))
+          val value = nir.Val.ArrayValue(meta.layout(cls).struct, boxes)
+          buf += genStaticInstance(cache.name, value.ty, value)(cls.position)
+      }
+
     def genModuleAccessors(): Unit = {
       val LoadModuleSig = nir.Type.Function(
         Seq(nir.Type.Ptr, nir.Type.Ptr, nir.Type.Size, nir.Type.Ptr),
@@ -353,7 +380,7 @@ private[codegen] object Generate {
              *  else __scalanative_loadModule(slot, rtti, size, ctor)
              *
              *  Underlying C function implements the main logic of module initialization and synchronization.
-             *  Its fast path (`__scalanative_loadModule` in module_load.c) is duplicated here: without LTO
+             *  Its fast path (`__scalanative_loadModule` in module_load.c) is duplicated here:
              *  the C function is never inlined, so every module access would pay an out-of-line call.
              *  The tag bit rejects an in-progress InitializationContext, the rtti check rejects
              *  anything else that is not the initialized instance, exactly like the C fast path.
@@ -472,7 +499,7 @@ private[codegen] object Generate {
       meta.constantLambdas.foreach {
         case (impl, desc, cls) =>
           val layout = meta.layout(cls)
-          val fields = layout.entries.map { fld =>
+          val instance = layout.staticInstance { fld =>
             if (fld.name == desc.implField)
               nir.Val.Global(impl, nir.Type.Ptr)
             else nir.Val.Zero(fld.ty)
@@ -480,7 +507,7 @@ private[codegen] object Generate {
           buf += genStaticInstance(
             nir.LambdaDescriptor.constantInstance(impl),
             layout.struct,
-            nir.Val.StructValue(staticHeader(cls) +: fields)
+            instance
           )(cls.position)
       }
     }

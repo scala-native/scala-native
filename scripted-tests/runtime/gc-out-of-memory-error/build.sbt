@@ -33,11 +33,21 @@ lazy val runHeapExhaustion = taskKey[Unit](
 runHeapExhaustion := {
   implicit val conv: xsbti.FileConverter = Keys.fileConverter.value
   val binary = nativeExecutable((Compile / nativeLink).value)
-  val proc = new ProcessBuilder(binary.getAbsolutePath)
-  proc.environment().put("GC_INITIAL_HEAP_SIZE", "1M")
   // Large enough to symbolicate a stack trace after the heap ran out, small
   // enough to be exhausted quickly by the test.
-  proc.environment().put("GC_MAXIMUM_HEAP_SIZE", "64M")
+  runBinary(binary, maxHeapSize = "64M")()
+  // Exactly 4 GiB with the array header, and more. Their memory is not touched.
+  Seq((1 << 29) - 2, 1 << 29).foreach { length =>
+    runBinary(binary, maxHeapSize = "6G")(length.toString)
+  }
+}
+
+def runBinary(binary: java.io.File, maxHeapSize: String)(
+    args: String*
+): Unit = {
+  val proc = new ProcessBuilder((binary.getAbsolutePath +: args): _*)
+  proc.environment().put("GC_INITIAL_HEAP_SIZE", "1M")
+  proc.environment().put("GC_MAXIMUM_HEAP_SIZE", maxHeapSize)
   proc.inheritIO()
 
   val running = proc.start()

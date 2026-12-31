@@ -25,6 +25,10 @@ object SocketHelpers {
     WinSocketApiOps.init()
   }
 
+  private[net] def checkBufferSize(size: Int): Unit =
+    if (size <= 0)
+      throw new IllegalArgumentException(s"Invalid buffer size: $size")
+
   // scripted-tests/platform-specific/java-net-socket uses this method.
   def isReachableByEcho(ip: String, timeout: Int, port: Int): Boolean = {
     val s = new java.net.Socket()

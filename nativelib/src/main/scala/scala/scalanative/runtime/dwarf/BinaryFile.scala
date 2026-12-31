@@ -1,109 +1,109 @@
 package scala.scalanative.runtime.dwarf
 
-import java.io.{
-  BufferedInputStream, DataInputStream, File, InputStream, RandomAccessFile
-}
-import java.nio.channels.Channels
-
-import scala.collection.mutable.ArrayBuffer
+import java.io.{EOFException, File, RandomAccessFile}
 
 import scalanative.unsigned._
 
-import Endianness.{BIG, LITTLE}
-import MachO._
+/** Buffered big-endian reader. Readers in many threads can share the file. It
+ *  is not read through its channel, as an interrupt of the thread would close
+ *  it.
+ */
+private[runtime] class BinaryFile private (file: RandomAccessFile) {
+  def this(file: File) = this(new RandomAccessFile(file, "r"))
 
-private[runtime] class SeekableBufferedInputStream(
-    in: InputStream,
-    size: Int = SeekableBufferedInputStream.DEFAULT_BUF_SIZE
-) extends BufferedInputStream(in, size) {
-  def getCount() = count
-  def getPos() = pos
-  def seek(pos: Int) = this.pos = pos
-}
-private object SeekableBufferedInputStream {
-  val DEFAULT_BUF_SIZE = 8192
-}
+  private val bytes = new Array[Byte](BinaryFile.BufferSize)
+  // Position of the buffer in the file
+  private var origin = 0L
+  private var count = 0
+  private var idx = 0
 
-private[runtime] class BinaryFile(file: File) {
-  private val raf = new RandomAccessFile(file, "r")
-  private val ch = raf.getChannel()
-  private var buf =
-    new SeekableBufferedInputStream(Channels.newInputStream(ch))
-  private var ds = new DataInputStream(buf)
+  /** Another reader of the same file, for use by another thread. */
+  def reader(): BinaryFile = new BinaryFile(file)
 
-  private var _position: Long = 0L
-  def position(): Long = _position
+  def position(): Long = origin + idx
 
   def seek(pos: Long): Unit = {
-    // `origin` is the starting point that BufferedStream loaded into its buffer (see: `position` method)
-    // if the `pos` to seek is already loaded by buffer (`loadedInBuffer = true`),
-    // we can just move the `pos` in BufferedStream
-    // Otherwise, seek in the disk, and recreate the BufferedStream.
-    val origin = ch.position() - buf.getCount()
-    val posInBuf = pos - origin
-    val loadedInBuffer =
-      0 < posInBuf &&
-        posInBuf < buf.getCount() &&
-        posInBuf < Int.MaxValue // probably obvious that posInBuf < Int.MaxValue since it should be smaller than DEFAULT_BUF_SIZE, but just in case
-
-    if (loadedInBuffer) {
-      buf.seek(posInBuf.toInt)
-    } else {
-      raf.seek(pos)
-      buf = new SeekableBufferedInputStream(Channels.newInputStream(ch))
-      ds = new DataInputStream(buf)
+    if (pos < 0) throw new EOFException(s"Negative position $pos")
+    val inBuffer = pos - origin
+    if (0 <= inBuffer && inBuffer <= count) idx = inBuffer.toInt
+    else {
+      origin = pos
+      count = 0
+      idx = 0
     }
+  }
 
-    _position = pos
+  private def fill(): Unit = {
+    origin += count
+    count = 0
+    idx = 0
+    val n = file.synchronized {
+      file.seek(origin)
+      file.read(bytes)
+    }
+    if (n <= 0) throw new EOFException()
+    count = n
   }
+
   def readByte(): Byte = {
-    _position += 1
-    ds.readByte()
+    if (idx == count) fill()
+    val byte = bytes(idx)
+    idx += 1
+    byte
   }
-  def readUnsignedByte(): UByte = {
-    _position += 1
-    ds.readByte().toUByte
-  }
+  def readUnsignedByte(): UByte = readByte().toUByte
   def readUnsignedShort(): UShort = {
-    _position += 2
-    ds.readUnsignedShort().toUShort
-  }
-  def readLong(): Long = {
-    _position += 8
-    ds.readLong()
+    val high = readByte() & 0xff
+    ((high << 8) | (readByte() & 0xff)).toUShort
   }
   def readInt(): Int = {
-    _position += 4
-    ds.readInt()
+    var result = 0
+    var i = 0
+    while (i < 4) {
+      result = (result << 8) | (readByte() & 0xff)
+      i += 1
+    }
+    result
+  }
+  def readLong(): Long = {
+    val high = readInt().toLong
+    (high << 32) | (readInt() & 0xffffffffL)
   }
   def readNBytes(bytes: Int): Array[Byte] = {
-    if (bytes <= 0) Array.emptyByteArray
-    else {
-      val arr = new Array[Byte](bytes)
-      ds.read(arr)
-      _position += bytes
-      arr
+    val arr = new Array[Byte](bytes.max(0))
+    readFully(arr)
+    arr
+  }
+
+  def readWhile(
+      predicate: Byte => Boolean,
+      end: Long = Long.MaxValue
+  ): Array[Byte] = {
+    val builder = scala.Array.newBuilder[Byte]
+    var atEnd = false
+    while (!atEnd && position() < end) {
+      val byte = readByte()
+      if (predicate(byte)) builder += byte
+      else atEnd = true
+    }
+    builder.result()
+  }
+
+  def readFully(ar: Array[Byte]): Unit = {
+    var i = 0
+    while (i < ar.length) {
+      if (idx == count) fill()
+      val n = (count - idx).min(ar.length - i)
+      System.arraycopy(bytes, idx, ar, i, n)
+      idx += n
+      i += n
     }
   }
 
-  def readWhile(predicate: Byte => Boolean): Array[Byte] = {
-    val buffer = new scala.collection.mutable.ArrayBuffer[Byte]()
-    var byte = readByte()
-    while (predicate(byte)) {
-      buffer += byte
-      byte = readByte()
-      _position += 1
-    }
-    buffer.toArray
-  }
+  def skipNBytes(n: Long): Unit = seek(position() + n)
 
-  def readFully(ar: Array[Byte]) = {
-    _position += ar.length
-    ds.readFully(ar)
-  }
-
-  def skipNBytes(n: Long): Unit = {
-    _position += n
-    ds.skipBytes(n.toInt)
-  }
+  def close(): Unit = file.close()
+}
+private object BinaryFile {
+  final val BufferSize = 8192
 }

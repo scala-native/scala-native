@@ -41,7 +41,13 @@ private[linker] class Reach(
   private val delayedMethods = mutable.Set.empty[DelayedMethod]
   private val lambdaDescriptors =
     mutable.Map.empty[nir.Global.Top, nir.LambdaDescriptor]
+  // Lambdas using a shared class until their reflective signature is called
+  private val reflectiveLambdas =
+    mutable.Map
+      .empty[nir.Sig, mutable.Buffer[(nir.LambdaDescriptor, nir.Val.Global)]]
   private val synthesizedNames = mutable.Set.empty[nir.Global.Top]
+  // Reached classes of arrays by element type
+  private val arrayClasses = mutable.Map.empty[nir.Type, nir.Global.Top]
 
   // See LinkedEnums
   private val enumClasses = mutable.Set.empty[nir.Global.Top]
@@ -118,8 +124,9 @@ private[linker] class Reach(
     else
       new ReachabilityAnalysis.Failure(
         defns = defns.toSeq,
-        unreachable = unreachable.values.toSeq,
-        unsupportedFeatures = unsupported.values.toSeq,
+        // In symbol order: the maps iterate in hash order
+        unreachable = unreachable.values.toSeq.sortBy(_.name),
+        unsupportedFeatures = unsupported.toSeq.sortBy(_._1).map(_._2),
         foundServiceProviders = foundServiceProviders
       )
   }
@@ -188,6 +195,7 @@ private[linker] class Reach(
     if (!loaded.contains(owner) && !unreachable.contains(owner)) {
       loader
         .load(owner)
+        .orElse(syntheticArrayClass(owner))
         .fold[Unit] {
           if (!ignoreIfUnavailable) addMissing(global)
         } { defns =>
@@ -205,6 +213,76 @@ private[linker] class Reach(
         None
       }
   }
+
+  /* Definitions of array classes and marker traits, which have no NIR. See
+   * "Array classes" in docs/contrib/runtime-type-information.md.
+   */
+  private def syntheticArrayClass(
+      name: nir.Global.Top
+  ): Option[Seq[nir.Defn]] = {
+    def defnOf(top: nir.Global.Top): Option[nir.Defn] =
+      lookup(top, ignoreIfUnavailable = true)
+    def traitsOf(top: nir.Global.Top): Seq[nir.Global.Top] =
+      defnOf(top) match {
+        case Some(defn: nir.Defn.Class)  => defn.traits
+        case Some(defn: nir.Defn.Module) => defn.traits
+        case Some(defn: nir.Defn.Trait)  => defn.traits
+        case _                           => Seq.empty
+      }
+    def parentOf(top: nir.Global.Top): Option[nir.Global.Top] =
+      defnOf(top) match {
+        case Some(defn: nir.Defn.Class)  => defn.parent
+        case Some(defn: nir.Defn.Module) => defn.parent
+        case _                           => None
+      }
+    implicit val pos: nir.SourcePosition = nir.SourcePosition.NoPosition
+    if (nir.Type.isSyntheticArrayClass(name)) {
+      val elem = nir.Type.classOfClassName(nir.Type.fromArrayClass(name).get)
+      val (parent, skippedTraits) = parentOf(elem) match {
+        case Some(nir.Rt.GenericArray.name) =>
+          nir.Rt.ObjectArray.name -> traitsOf(nir.Rt.GenericArray.name)
+        case Some(p) if p != nir.Rt.Object.name =>
+          nir.Type.arrayClassName(nir.Type.Ref(p)) -> Nil
+        case _ => nir.Rt.ObjectArray.name -> Nil
+      }
+      val traits = defnOf(elem) match {
+        case Some(_: nir.Defn.Trait) => Seq(elem)
+        case _ => (traitsOf(elem) ++ skippedTraits).distinct
+      }
+      Some(
+        Seq(
+          nir.Defn.Class(
+            nir.Attrs.None,
+            name,
+            Some(parent),
+            traits.map(nir.Type.arrayMarkerName)
+          )
+        )
+      )
+    } else if (nir.Type.isArrayMarker(name)) {
+      val elem = nir.Type.arrayMarkerElement(name)
+      Some(
+        Seq(
+          nir.Defn.Trait(
+            nir.Attrs.None,
+            name,
+            traitsOf(elem).map(nir.Type.arrayMarkerName)
+          )
+        )
+      )
+    } else None
+  }
+
+  def reachArrayClass(
+      elem: nir.Type
+  )(implicit srcPosition: nir.SourcePosition): nir.Global.Top =
+    arrayClasses.getOrElseUpdate(
+      elem, {
+        val name = nir.Type.arrayClassName(elem)
+        reachGlobal(name)
+        name
+      }
+    )
 
   def process(): Unit =
     while (todo.nonEmpty || pendingEnumClasses.nonEmpty) {
@@ -245,6 +323,8 @@ private[linker] class Reach(
       /*  Check methods that were marked to not have any defined targets yet when processing loop.
        *  At this stage they should define at least 1 target, or should be marked as a missing symbol.
        */
+      // Appending to `todo` per method would copy the whole list each time
+      val delayedTargets = List.newBuilder[nir.Global]
       delayedMethods.foreach {
         case DelayedMethod(top, sig, position) =>
           def addMissing() = this.addMissing(top.member(sig))
@@ -257,10 +337,11 @@ private[linker] class Reach(
             if (targets.isEmpty && wasAllocated) {
               addMissing()
             } else {
-              todo ++= targets
+              delayedTargets ++= targets
             }
           }
       }
+      todo ++= delayedTargets.result()
 
       delayedMethods.clear()
       process()
@@ -499,12 +580,25 @@ private[linker] class Reach(
     }
   }
 
+  // An instance of `ty`, if it is a class, is allocated
+  private def reachAllocationOf(
+      ty: nir.Type
+  )(implicit srcPosition: nir.SourcePosition): Unit = ty match {
+    case ref: nir.Type.RefKind =>
+      classInfo(ref.className).foreach(reachAllocation)
+    case _ => ()
+  }
+
   def reachAllocation(
       info: Class
   )(implicit srcPosition: nir.SourcePosition): Unit =
     if (info.allocated) info.allocations += 1
     else {
       info.allocations += 1
+      // Array classes inherit the methods of ObjectArray, so these must be
+      // reachable
+      if (info.isSyntheticArray)
+        classInfo(nir.Rt.ObjectArray.name).foreach(reachAllocation)
 
       // Handle all class and trait virtual calls
       // on this class. This includes virtual calls
@@ -724,18 +818,18 @@ private[linker] class Reach(
   def reachClass(defn: nir.Defn.Class): Unit = {
     val nir.Defn.Class(attrs, name, parent, traits) = defn
     implicit val pos: nir.SourcePosition = defn.pos
-    newInfo(
-      new Class(
-        attrs,
-        name,
-        parent.map(classInfoOrObject),
-        traits.flatMap(traitInfo),
-        isModule = false
-      )
+    val info = new Class(
+      attrs,
+      name,
+      parent.map(classInfoOrObject),
+      traits.flatMap(traitInfo),
+      isModule = false
     )
+    newInfo(info)
     reachAttrs(attrs)
     reachExported(name)
     if (parent.contains(LinkedEnums.EnumClass)) onEnumClass(name)
+    if (info.isSyntheticArray) info.arrayElement.foreach(reachType)
   }
 
   def reachModule(defn: nir.Defn.Module): Unit = {
@@ -777,6 +871,7 @@ private[linker] class Reach(
         reachType(ty)
       case nir.Type.Array(ty, _) =>
         reachType(ty)
+        reachArrayClass(ty)
       case _ =>
         ()
     }
@@ -841,10 +936,10 @@ private[linker] class Reach(
       reachType(ty)
       reachVal(ptrv)
       argvs.foreach(reachVal)
-    case nir.Op.Load(ty, ptrv, _) =>
+    case nir.Op.Load(ty, ptrv, _, _) =>
       reachType(ty)
       reachVal(ptrv)
-    case nir.Op.Store(ty, ptrv, v, _) =>
+    case nir.Op.Store(ty, ptrv, v, _, _) =>
       reachType(ty)
       reachVal(ptrv)
       reachVal(v)
@@ -860,11 +955,7 @@ private[linker] class Reach(
     case nir.Op.Stackalloc(ty, v) =>
       reachType(ty)
       reachVal(v)
-      ty match {
-        case ref: nir.Type.RefKind =>
-          classInfo(ref.className).foreach(reachAllocation)
-        case _ => ()
-      }
+      reachAllocationOf(ty)
     case nir.Op.Bin(bin, ty, lv, rv) =>
       reachType(ty)
       reachVal(lv)
@@ -877,6 +968,9 @@ private[linker] class Reach(
       reachType(ty)
       reachVal(v)
     case nir.Op.Fence(attrs) => ()
+    case op: nir.Op.Atomic   =>
+      reachType(op.ty)
+      op.vals.foreach(reachVal)
 
     case nir.Op.Classalloc(n, zoneHandle) =>
       classInfo(n).foreach(reachAllocation)
@@ -924,6 +1018,8 @@ private[linker] class Reach(
     case nir.Op.SizeOf(ty)      => reachType(ty)
     case nir.Op.AlignmentOf(ty) => reachType(ty)
     case nir.Op.Box(code, obj)  =>
+      // Lowered to an allocation, see Lower.genBoxOp
+      reachAllocationOf(code)
       reachVal(obj)
     case nir.Op.Unbox(code, obj) =>
       reachVal(obj)
@@ -939,7 +1035,7 @@ private[linker] class Reach(
       if (!reachLambda(desc, impl)) reachVal(impl)
       captures.foreach(reachVal)
     case nir.Op.Arrayalloc(ty, init, zoneHandle) =>
-      classInfo(nir.Type.toArrayClass(ty)).foreach(reachAllocation)
+      classInfo(reachArrayClass(ty)).foreach(reachAllocation)
       reachType(ty)
       reachVal(init)
       zoneHandle.foreach(reachVal)
@@ -962,10 +1058,11 @@ private[linker] class Reach(
   def reachLambda(desc: nir.LambdaDescriptor, impl: nir.Val.Global)(implicit
       srcPosition: nir.SourcePosition
   ): Boolean = {
-    reachLambdaShape(desc)
+    reachLambdaShape(desc.shape)
     impl.name match {
       case implName: nir.Global.Member
-          if LambdaClasses.isSpecializing(config) =>
+          if LambdaClasses.isSpecializing(config) ||
+            isCalledReflectively(desc, implName) =>
         val name = desc.specializedClassName(implName)
         loadSynthesized(name) {
           // Linktime conditions are resolved before the body is embedded
@@ -996,13 +1093,35 @@ private[linker] class Reach(
     }
   }
 
+  /** Only a specialized class has the method called reflectively. If its
+   *  signature is not called yet, the lambda is reached again once it is.
+   */
+  private def isCalledReflectively(
+      desc: nir.LambdaDescriptor,
+      impl: nir.Global.Member
+  ): Boolean = desc.reflectiveSig.exists { sig =>
+    val dynsig = sig.toProxy
+    // Optimized code relies on the class chosen before, even without the call
+    def wasCalled = loader match {
+      case loader: ClassLoader.FromMemory =>
+        loader.load(desc.specializedClassName(impl)).isDefined
+      case _ => false
+    }
+    val isCalled = dynsigs.contains(dynsig) || wasCalled
+    if (!isCalled)
+      reflectiveLambdas
+        .getOrElseUpdate(dynsig, mutable.UnrolledBuffer.empty)
+        .append((desc, nir.Val.Global(impl, nir.Type.Ptr)))
+    isCalled
+  }
+
   private def reachGenericLambda(
       desc: nir.LambdaDescriptor
   )(implicit srcPosition: nir.SourcePosition): Boolean = {
     val name = desc.genericClassName
     loadSynthesized(name)(LambdaClasses.synthesizeGeneric(desc))
     classInfo(name).foreach { cls =>
-      cls.lambdaDescriptor = Some(desc)
+      cls.lambdaDescriptor = Some(desc.shape)
       reachGlobal(desc.implField)
       reachAllocation(cls)
     }
@@ -1121,6 +1240,9 @@ private[linker] class Reach(
           reachGlobal(impl)
         }
         dyncandidates -= dynsig
+      }
+      reflectiveLambdas.remove(dynsig).foreach {
+        _.foreach { case (desc, impl) => reachLambda(desc, impl) }
       }
     }
   }

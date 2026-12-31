@@ -35,6 +35,7 @@ object BoxesRunTime {
    *  widens to INT.
    */
   private def typeCode(a: java.lang.Object): scala.Int = a match {
+    case _: java.lang.Integer        => INT
     case num: scala.math.ScalaNumber => typeCodeScalaNumber(num)
     case num: java.lang.Number       => typeCodeNumber(num)
     case _: java.lang.Character      => CHAR
@@ -118,7 +119,20 @@ object BoxesRunTime {
     else equals2(x, y)
   }
 
-  def equals2(x: java.lang.Object, y: java.lang.Object): Boolean = x match {
+  // Boxes of the same class compared inline, the rest out of line
+  @inline def equals2(x: java.lang.Object, y: java.lang.Object): Boolean =
+    x match {
+      case x: java.lang.Integer if y.isInstanceOf[java.lang.Integer] =>
+        x.intValue == y.asInstanceOf[java.lang.Integer].intValue
+      case x: java.lang.Long if y.isInstanceOf[java.lang.Long] =>
+        x.longValue == y.asInstanceOf[java.lang.Long].longValue
+      case _ => equalsOther(x, y)
+    }
+
+  @noinline private def equalsOther(
+      x: java.lang.Object,
+      y: java.lang.Object
+  ): Boolean = x match {
     case x: java.lang.Number    => equalsNumObject(x, y)
     case x: java.lang.Character => equalsCharObject(x, y)
     case null                   => y == null
@@ -129,8 +143,7 @@ object BoxesRunTime {
     y match {
       case y: java.lang.Number    => equalsNumNum(xn, y)
       case y: java.lang.Character => equalsNumChar(xn, y)
-      case null                   => xn == null
-      case y                      => xn.equals(y)
+      case y                      => if (xn == null) y == null else xn.equals(y)
     }
 
   def equalsNumNum(xn: java.lang.Number, yn: java.lang.Number): Boolean = {
@@ -166,14 +179,15 @@ object BoxesRunTime {
 
   def equalsCharObject(xc: java.lang.Character, y: java.lang.Object): Boolean =
     y match {
+      case _ if xc == null        => y == null
       case y: java.lang.Character => xc.charValue() == y.charValue()
       case y: java.lang.Number    => equalsNumChar(y, xc)
-      case null                   => xc == null
       case _                      => xc.equals(y)
     }
 
   def equalsNumChar(xn: java.lang.Number, yc: java.lang.Character): Boolean = {
     if (yc == null) xn == null
+    else if (xn == null) false
     else {
       val ch = yc.charValue()
       val typeCode = xn match {

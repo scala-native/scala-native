@@ -86,7 +86,8 @@ trait NirGenStat(using Context) {
     }
     val isAbstract = Option.when(sym.is(Abstract))(nir.Attr.Abstract)
     val isFinal = Option.when(isFinalClass(sym))(nir.Attr.Final)
-    nir.Attrs.fromSeq(annotationAttrs ++ isAbstract ++ isFinal)
+    val isSealed = Option.when(sym.is(Sealed))(nir.Attr.Sealed)
+    nir.Attrs.fromSeq(annotationAttrs ++ isAbstract ++ isFinal ++ isSealed)
   }
 
   // Not isEffectivelyFinal: classes nested in a final class can be extended
@@ -952,26 +953,17 @@ trait NirGenStat(using Context) {
 
     for {
       sym <- members if !isExcluded(sym)
+      forwarderName = genStaticMemberName(sym, moduleClass)
+      // `@static` methods of the object are already defined in the class and take
+      // precedence, as on the JVM. Compares signatures, overloads don't conflict
+      if !existingStaticMethodNames.contains(forwarderName)
     } yield {
       given nir.SourcePosition = sym.span.orElse(moduleClass.span)
 
-      val methodName = genMethodName(sym)
-      val forwarderName = genStaticMemberName(sym, moduleClass)
       val nir.Type.Function(_ +: paramTypes, retType) =
         genMethodSig(sym): @unchecked
       val forwarderParamTypes = paramTypes
       val forwarderType = nir.Type.Function(forwarderParamTypes, retType)
-
-      if (existingStaticMethodNames.contains(forwarderName)) {
-        report.error(
-          "Unexpected situation: found existing public static method " +
-            s"${sym.show} in the companion class of " +
-            s"${moduleClass.fullName}; cannot generate a static forwarder " +
-            "the method of the same name in the object." +
-            "Please report this as a bug in the Scala Native support.",
-          curClassSym.get.sourcePos
-        )
-      }
 
       new nir.Defn.Define(
         attrs = nir.Attrs.None.withInlineHint(nir.Attr.InlineHint),
@@ -996,20 +988,24 @@ trait NirGenStat(using Context) {
     }
   }
 
+  /** Bridges for concrete trait methods narrowing an inherited signature.
+   *  Classes already get theirs from the compiler: another one could replace
+   *  the method it forwards to.
+   */
   private def genInterfaceMethodBridgeForDefDef(dd: DefDef): Seq[nir.Defn] =
     val sym = dd.symbol
-    sym.owner.directlyInheritedTraits
-      .flatMap { parent =>
-        val inheritedSym = parent.info.decl(sym.name)
-        Option.when(
-          inheritedSym.exists &&
-          inheritedSym.symbol.is(Deferred) &&
+    if !sym.owner.is(Trait) || sym.is(Deferred) then Nil
+    else
+      // Unrelated overloads might look like overrides after erasure
+      atPhase(erasurePhase)(sym.allOverriddenSymbols.toList)
+        .filter { inheritedSym =>
+          inheritedSym.is(Deferred) &&
           sym.signature != inheritedSym.signature &&
           sym.info <:< inheritedSym.info
-        )(inheritedSym.symbol.asTerm)
-      }
-      .distinctBy(_.signature)
-      .flatMap(genInterfaceMethodBridge(sym.asTerm, _))
+        }
+        .map(_.asTerm)
+        .distinctBy(_.signature)
+        .flatMap(genInterfaceMethodBridge(sym.asTerm, _))
 
   private def genInterfaceMethodBridge(
       sym: TermSymbol,

@@ -13,8 +13,7 @@ import java.util.function._
 import scala.annotation.tailrec
 
 import scala.scalanative.annotation.safePublish
-import scala.scalanative.libc.stdatomic.AtomicInt
-import scala.scalanative.runtime.{Intrinsics, fromRawPtr}
+import scala.scalanative.concurrent.atomic._
 
 @SerialVersionUID(5595510919245408276L)
 object PriorityBlockingQueue {
@@ -167,10 +166,6 @@ class PriorityBlockingQueue[E <: AnyRef] private (
 
   @volatile private var allocationSpinLock = 0
 
-  private def atomicAllocationSpinLock = new AtomicInt(
-    fromRawPtr(Intrinsics.classFieldRawPtr(this, "allocationSpinLock"))
-  )
-
   def this(initialCapacity: Int, comparator: Comparator[_ >: E]) = {
     this(
       queue = {
@@ -195,7 +190,8 @@ class PriorityBlockingQueue[E <: AnyRef] private (
         val es = c.toArray()
         val n = es.length
         (if (c.getClass() == classOf[java.util.ArrayList[_]]) es
-         else Arrays.copyOf(es, n)).asInstanceOf[Array[E]]
+         else
+           Arrays.copyOf(es, n, classOf[Array[AnyRef]])).asInstanceOf[Array[E]]
       }
     )
 
@@ -228,8 +224,8 @@ class PriorityBlockingQueue[E <: AnyRef] private (
     lock.unlock() // must release and then re-acquire main lock
 
     var newArray: Array[E] = null
-    if (allocationSpinLock == 0 && atomicAllocationSpinLock
-          .compareExchangeStrong(0, 1)) {
+    if (allocationSpinLock == 0 && allocationSpinLock.atomic
+          .compareAndSet(0, 1)) {
       try {
         val growth =
           if (oldCap < 64) oldCap + 2 // grow faster if small}
@@ -493,9 +489,11 @@ class PriorityBlockingQueue[E <: AnyRef] private (
     try {
       val n = curSize
       if (a.length < n) { // Make a new array of a's runtime type, but my contents:
-        util.Arrays
-          .copyOf(queue, curSize)
-          .asInstanceOf[Array[T]]
+        util.Arrays.copyOf[T, AnyRef](
+          queue.asInstanceOf[Array[AnyRef]],
+          curSize,
+          a.getClass()
+        )
       } else {
         System.arraycopy(queue, 0, a, 0, n)
         if (a.length > n) a(n) = null.asInstanceOf[T]

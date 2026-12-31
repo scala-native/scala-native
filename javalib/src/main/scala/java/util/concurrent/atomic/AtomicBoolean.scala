@@ -6,40 +6,21 @@
 
 package java.util.concurrent.atomic
 
-import scala.language.implicitConversions
-
-import scala.scalanative.annotation.alwaysinline
-import scala.scalanative.libc.stdatomic.AtomicByte
-import scala.scalanative.libc.stdatomic.memory_order._
-import scala.scalanative.runtime.{Intrinsics, fromRawPtr}
-import scala.scalanative.unsafe._
+import scala.scalanative.concurrent.atomic._
 
 @SerialVersionUID(4654671469794556979L)
-class AtomicBoolean private (private var value: Byte) extends Serializable {
-
-  // Pointer to field containing underlying Byte.
-  @alwaysinline
-  private[concurrent] def valueRef: AtomicByte = new AtomicByte(
-    fromRawPtr(Intrinsics.classFieldRawPtr(this, "value"))
-  )
+class AtomicBoolean(private var value: Boolean) extends Serializable {
 
   def this() = {
-    this(0.toByte)
+    this(false)
   }
-
-  def this(initialValue: Boolean) = {
-    this(if (initialValue) 1.toByte else 0.toByte)
-  }
-
-  private implicit def byteToBoolean(v: Byte): Boolean = v != 0
-  private implicit def booleanToByte(v: scala.Boolean): Byte = if (v) 1 else 0
 
   /** Returns the current value, with memory effects of volatile read
    *
    *  @return
    *    the current value
    */
-  final def get(): Boolean = valueRef.load()
+  final def get(): Boolean = value.atomic.load()
 
   /** Atomically sets the value to {@code newValue} if the current value {@code
    *  \== expectedValue}, with memory effects as specified by
@@ -57,7 +38,7 @@ class AtomicBoolean private (private var value: Byte) extends Serializable {
       expectedValue: Boolean,
       newValue: Boolean
   ): Boolean = {
-    valueRef.compareExchangeStrong(expectedValue, newValue)
+    value.atomic.compareAndSet(expectedValue, newValue)
   }
 
   /** Possibly atomically sets the value to {@code newValue} if the current
@@ -82,7 +63,7 @@ class AtomicBoolean private (private var value: Byte) extends Serializable {
    */
   @deprecated("", "9")
   def weakCompareAndSet(expectedValue: Boolean, newValue: Boolean): Boolean =
-    valueRef.compareExchangeWeak(expectedValue, newValue)
+    value.atomic.weakCompareAndSet(expectedValue, newValue)
 
   /** Possibly atomically sets the value to {@code newValue} if the current
    *  value {@code == expectedValue}, with memory effects as specified by
@@ -100,7 +81,7 @@ class AtomicBoolean private (private var value: Byte) extends Serializable {
       expectedValue: Boolean,
       newValue: Boolean
   ): Boolean = {
-    valueRef.compareExchangeWeak(expectedValue, newValue, memory_order_relaxed)
+    value.atomic.weakCompareAndSet(expectedValue, newValue, MemoryOrder.Relaxed)
   }
 
   /** Sets the value to {@code newValue}, with memory effects as specified by
@@ -110,7 +91,7 @@ class AtomicBoolean private (private var value: Byte) extends Serializable {
    *    the new value
    */
   final def set(newValue: Boolean): Unit = {
-    valueRef.store(newValue)
+    value.atomic.store(newValue)
   }
 
   /** Sets the value to {@code newValue}, with memory effects as specified by
@@ -121,7 +102,7 @@ class AtomicBoolean private (private var value: Byte) extends Serializable {
    *  @since 1.6
    */
   final def lazySet(newValue: Boolean): Unit = {
-    valueRef.store(newValue, memory_order_release)
+    value.atomic.store(newValue, MemoryOrder.Release)
   }
 
   /** Atomically sets the value to {@code newValue} and returns the old value,
@@ -133,7 +114,7 @@ class AtomicBoolean private (private var value: Byte) extends Serializable {
    *    the previous value
    */
   final def getAndSet(newValue: Boolean): Boolean = {
-    valueRef.exchange(newValue)
+    value.atomic.exchange(newValue)
   }
 
   /** Returns the String representation of the current value.
@@ -170,7 +151,7 @@ class AtomicBoolean private (private var value: Byte) extends Serializable {
    *  @since 9
    */
   final def getOpaque: Boolean = {
-    valueRef.load(memory_order_relaxed)
+    value.atomic.load(MemoryOrder.Relaxed)
   }
 
   /** Sets the value to {@code newValue}, with memory effects as specified by
@@ -181,7 +162,7 @@ class AtomicBoolean private (private var value: Byte) extends Serializable {
    *  @since 9
    */
   final def setOpaque(newValue: Boolean): Unit = {
-    valueRef.store(newValue, memory_order_relaxed)
+    value.atomic.store(newValue, MemoryOrder.Relaxed)
   }
 
   /** Returns the current value, with memory effects as specified by
@@ -192,7 +173,7 @@ class AtomicBoolean private (private var value: Byte) extends Serializable {
    *  @since 9
    */
   final def getAcquire: Boolean = {
-    valueRef.load(memory_order_acquire)
+    value.atomic.load(MemoryOrder.Acquire)
   }
 
   /** Sets the value to {@code newValue}, with memory effects as specified by
@@ -203,7 +184,7 @@ class AtomicBoolean private (private var value: Byte) extends Serializable {
    *  @since 9
    */
   final def setRelease(newValue: Boolean): Unit = {
-    valueRef.store(newValue, memory_order_release)
+    value.atomic.store(newValue, MemoryOrder.Release)
   }
 
   /** Atomically sets the value to {@code newValue} if the current value,
@@ -223,10 +204,7 @@ class AtomicBoolean private (private var value: Byte) extends Serializable {
       expectedValue: Boolean,
       newValue: Boolean
   ): Boolean = {
-    val expected = stackalloc[Byte]()
-    !expected = expectedValue.toByte
-    valueRef.compareExchangeStrong(expected, newValue)
-    !expected
+    value.atomic.compareAndExchange(expectedValue, newValue)
   }
 
   /** Atomically sets the value to {@code newValue} if the current value,
@@ -246,10 +224,11 @@ class AtomicBoolean private (private var value: Byte) extends Serializable {
       expectedValue: Boolean,
       newValue: Boolean
   ): Boolean = {
-    val expected = stackalloc[Byte]()
-    !expected = expectedValue.toByte
-    valueRef.compareExchangeStrong(expected, newValue, memory_order_acquire)
-    !expected
+    value.atomic.compareAndExchange(
+      expectedValue,
+      newValue,
+      MemoryOrder.Acquire
+    )
   }
 
   /** Atomically sets the value to {@code newValue} if the current value,
@@ -269,10 +248,11 @@ class AtomicBoolean private (private var value: Byte) extends Serializable {
       expectedValue: Boolean,
       newValue: Boolean
   ): Boolean = {
-    val expected = stackalloc[Byte]()
-    !expected = expectedValue.toByte
-    valueRef.compareExchangeStrong(expected, newValue, memory_order_release)
-    !expected
+    value.atomic.compareAndExchange(
+      expectedValue,
+      newValue,
+      MemoryOrder.Release
+    )
   }
 
   /** Possibly atomically sets the value to {@code newValue} if the current
@@ -291,7 +271,7 @@ class AtomicBoolean private (private var value: Byte) extends Serializable {
       expectedValue: Boolean,
       newValue: Boolean
   ): Boolean =
-    valueRef.compareExchangeWeak(expectedValue, newValue)
+    value.atomic.weakCompareAndSet(expectedValue, newValue)
 
   /** Possibly atomically sets the value to {@code newValue} if the current
    *  value {@code == expectedValue}, with memory effects as specified by
@@ -309,7 +289,7 @@ class AtomicBoolean private (private var value: Byte) extends Serializable {
       expectedValue: Boolean,
       newValue: Boolean
   ): Boolean =
-    valueRef.compareExchangeWeak(expectedValue, newValue, memory_order_acquire)
+    value.atomic.weakCompareAndSet(expectedValue, newValue, MemoryOrder.Acquire)
 
   /** Possibly atomically sets the value to {@code newValue} if the current
    *  value {@code == expectedValue}, with memory effects as specified by
@@ -327,5 +307,5 @@ class AtomicBoolean private (private var value: Byte) extends Serializable {
       expectedValue: Boolean,
       newValue: Boolean
   ): Boolean =
-    valueRef.compareExchangeWeak(expectedValue, newValue, memory_order_release)
+    value.atomic.weakCompareAndSet(expectedValue, newValue, MemoryOrder.Release)
 }

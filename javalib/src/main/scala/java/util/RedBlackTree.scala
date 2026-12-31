@@ -255,7 +255,11 @@ private[util] object RedBlackTree {
      * monomorphic casts that can fail. This is according to spec for TreeSet
      * and TreeMap.
      */
-    comp.asInstanceOf[Comparator[Any]].compare(key1, key2)
+    NaturalComparator.compareWith(
+      comp.asInstanceOf[Comparator[Any]],
+      key1,
+      key2
+    )
   }
 
   // ---- getters ----

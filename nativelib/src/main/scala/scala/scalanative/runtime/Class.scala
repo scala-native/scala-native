@@ -23,8 +23,10 @@ private[runtime] final class _Class[A] {
   // var lockWord: Object | Long = _ // implicitly, optional
   // Layout defined by codegen.CommonMemoryLayouts.{Rtti, ClassRtti}
   var flags: Int = _ // see _Class.Flags
-  var interfacesCount: Int = _
-  var interfaces: RawPtr = _ // Ptr[_Class[_]], all implemented traits
+  var interfacesCount: Int = _ // direct ones only
+  // Ptr[_Class[_]], direct interfaces. In traits followed by the inherited ones
+  // and a null.
+  var interfaces: RawPtr = _
   var name: String = _
 
   // Warning! Fields below are populated if !isInterface()
@@ -57,7 +59,38 @@ private[runtime] final class _Class[A] {
 
   def getName(): String = name
 
-  def getSimpleName(): String = {
+  def getTypeName(): String =
+    if (isArray()) getComponentType().getTypeName() + "[]"
+    else getName()
+
+  /** @since JDK 12 */
+  def componentType(): Class[_] = getComponentType()
+
+  /** @since JDK 12 */
+  def arrayType(): Class[_] = ArrayClasses.of(this)
+
+  /** @since JDK 12 */
+  def descriptorString(): String =
+    if (isPrimitive()) name match {
+      case "boolean" => "Z"
+      case "byte"    => "B"
+      case "char"    => "C"
+      case "short"   => "S"
+      case "int"     => "I"
+      case "long"    => "J"
+      case "float"   => "F"
+      case "double"  => "D"
+      case "void"    => "V"
+      case other     => other
+    }
+    else if (isArray()) name.replace('.', '/')
+    else "L" + name.replace('.', '/') + ";"
+
+  def getSimpleName(): String =
+    if (isArray()) getComponentType().getSimpleName() + "[]"
+    else getClassSimpleName()
+
+  private def getClassSimpleName(): String = {
     val lastDot = name.lastIndexOf('.'.toInt)
     val lastDollar = name.lastIndexOf('$'.toInt)
     if (lastDollar < 0) name.substring(lastDot + 1)
@@ -101,15 +134,21 @@ private[runtime] final class _Class[A] {
     val left = that.asInstanceOf[_Class[_]]
     // unlikely, only possible when operating on Class[_] instances
     if (left.isInterface()) _Class.interfaceIs(left, this)
+    else if (_Class.isReferenceArray(this)) _Class.arrayIs(left, this)
     else _Class.classIs(Intrinsics.castObjectToRawPtr(left), this)
   }
 
   // The class of an object is never an interface: no check on its side
   @inline def isInstance(obj: Object): scala.Boolean =
-    obj != null && _Class.classIs(
-      ObjectHeader.rtti(Intrinsics.castObjectToRawPtr(obj)),
-      this
-    )
+    obj != null && {
+      val cls = ObjectHeader.rtti(Intrinsics.castObjectToRawPtr(obj))
+      if (_Class.isReferenceArray(this))
+        _Class.arrayIs(
+          Intrinsics.castRawPtrToObject(cls).asInstanceOf[_Class[_]],
+          this
+        )
+      else _Class.classIs(cls, this)
+    }
 
   @inline override def equals(other: Any): scala.Boolean =
     other match {
@@ -130,13 +169,16 @@ private[runtime] final class _Class[A] {
   }
 
   def getInterfaces(): scala.Array[Class[_]] = {
-    val array =
-      if (interfacesCount == 0) scala.Array.emptyObjectArray
-      else ObjectArray.snapshot(interfacesCount, interfaces)
-    array.asInstanceOf[scala.Array[Class[_]]]
+    val arrayClass =
+      Intrinsics.castObjectToRawPtr(classOf[scala.Array[Class[_]]])
+    ObjectArray
+      .snapshot(interfacesCount, arrayClass, interfaces)
+      .asInstanceOf[scala.Array[Class[_]]]
   }
+
   def getSuperclass(): Class[_ >: A] =
     if (isInterface() || superclassCount == 0) null
+    else if (isArray()) classOf[Object].asInstanceOf[Class[_ >: A]]
     else
       _Class.ancestorAt(this, superclassCount - 1).asInstanceOf[Class[_ >: A]]
 
@@ -217,8 +259,27 @@ private[runtime] object _Class {
     final val IsInterface = 0x1 // 1 << 0
     final val IsPrimitive = 0x2 // 1 << 1
     final val IsArray = 0x4 // 1 << 2
+    // Arrays only, bits 3-4: how the GC scans the elements
+    final val ArrayScanMask = 0x18 // 3 << 3
+    final val ArrayScanReferences = 0x8 // 1 << 3
     final val TraitKeyShift = 8
+    // Arrays only, bits 8-15: number of dimensions
+    final val ArrayDimensionsShift = 8
+    final val ArrayDimensionsMask = 0xff00 // 0xff << 8
   }
+
+  // Arrays of references, without BlobArray, which is scanned conservatively
+  @alwaysinline private[runtime] def isReferenceArray(cls: _Class[_]) =
+    (cls.flags & (Flags.IsArray | Flags.ArrayScanMask)) ==
+      (Flags.IsArray | Flags.ArrayScanReferences)
+
+  // Arrays of references are covariant (JLS 4.10.3)
+  @noinline private[runtime] def arrayIs(
+      left: _Class[_],
+      right: _Class[_]
+  ): Boolean =
+    (left eq right) || (isReferenceArray(left) &&
+    right.getComponentType().isAssignableFrom(left.getComponentType()))
 
   // Keep in sync with codegen.CommonMemoryLayouts.LineageSize
   private final val LineageSize = 8
@@ -241,6 +302,16 @@ private[runtime] object _Class {
           Intrinsics.castRawPtrToLong(Intrinsics.castObjectToRawPtr(like))
       )
     )
+
+  // Component type of the array class `cls`, as a raw pointer
+  @alwaysinline private[runtime] def rawComponentType(cls: RawPtr): RawPtr = {
+    Intrinsics.loadRawPtr(componentTypeField(cls))
+  }
+
+  @alwaysinline private[runtime] def componentTypeField(cls: RawPtr): RawPtr = {
+    val like = classOf[ObjectArray].asInstanceOf[_Class[_]]
+    fieldOf(cls, like, Intrinsics.classFieldRawPtr(like, "refFieldOffsets"))
+  }
 
   @alwaysinline private def same(ptr: RawPtr, cls: _Class[_]): Boolean =
     Intrinsics.castRawPtrToLong(ptr) ==
@@ -343,16 +414,15 @@ private[runtime] object _Class {
     false
   }
 
-  // `interfaces` lists every trait implemented by `left`
+  // `interfaces` of a trait lists every trait it extends, up to a null
   private def checkHasTrait(left: _Class[_], right: _Class[_]): Boolean = {
-    val interfaces = left.interfaces
-    var idx = 0
-    while (idx < left.interfacesCount) {
-      val interfacePtr = Intrinsics.elemRawPtr(interfaces, PtrSize * idx)
-      if (Intrinsics.loadObject(interfacePtr) eq right) return true
-      idx += 1
+    var next = left.interfaces
+    var interface = Intrinsics.loadObject(next)
+    while ((interface ne right) && (interface ne null)) {
+      next = Intrinsics.elemRawPtr(next, PtrSize)
+      interface = Intrinsics.loadObject(next)
     }
-    false
+    interface ne null
   }
 
   def forName(name: String): Class[_] = LinkedClasses.forName(name)
@@ -401,7 +471,7 @@ private[runtime] object LinkedEnums {
   @noinline def lookup(cls: _Class[_]): scala.Array[AnyRef] = intrinsic
 }
 
-private object LinkedClasses {
+private[runtime] object LinkedClasses {
   import Intrinsics._
 
   // ConcurrentHashMap does not allow null values
@@ -409,19 +479,56 @@ private object LinkedClasses {
   private val cache = new ConcurrentHashMap[String, AnyRef]
 
   def forName(className: String): Class[_] =
-    cache.computeIfAbsent(
-      className,
-      name => {
-        val cls = find(name)
-        if (cls != null) cls else NotFound
+    if (className.startsWith("[")) arrayForName(className)
+    else
+      cache.computeIfAbsent(
+        className,
+        name => {
+          val cls = find(name)
+          if (cls != null) cls else NotFound
+        }
+      ) match {
+        case cls: Class[_] => cls
+        case _             => throw new ClassNotFoundException(className)
       }
-    ) match {
-      case cls: Class[_] => cls
-      case _             => throw new ClassNotFoundException(className)
-    }
+
+  // Parses `[` for each dimension, then a primitive code or `L<class name>;`
+  private def arrayForName(className: String): Class[_] = {
+    def notFound() = throw new ClassNotFoundException(className)
+    var dims = 0
+    while (dims < className.length() && className.charAt(dims) == '[')
+      dims += 1
+    val element = className.substring(dims)
+    val component: Class[_] =
+      if (element.length() == 1) element.charAt(0) match {
+        case 'Z' => classOf[scala.Boolean]
+        case 'B' => classOf[scala.Byte]
+        case 'C' => classOf[scala.Char]
+        case 'S' => classOf[scala.Short]
+        case 'I' => classOf[scala.Int]
+        case 'J' => classOf[scala.Long]
+        case 'F' => classOf[scala.Float]
+        case 'D' => classOf[scala.Double]
+        case _   => notFound()
+      }
+      else if (element.length() > 2 && element.charAt(0) == 'L' &&
+          element.charAt(element.length() - 1) == ';' &&
+          element.charAt(1) != '[') {
+        // `L...;` cannot name a primitive type
+        val cls = forName(element.substring(1, element.length() - 1))
+        if (cls.isPrimitive()) notFound()
+        cls
+      } else notFound()
+    if (dims > ArrayClasses.MaxDimensions) notFound()
+    ArrayClasses.of(component, dims)
+  }
 
   // The class list section holds a pointer to the RTTI of every class and
-  // trait, the RTTI of a type is its java.lang.Class instance
+  // trait, the RTTI of a type is its java.lang.Class instance.
+  // Not instrumented by ASan, it reads the redzones between the globals of the
+  // section (see nir.Rt.LinkedClassesFind); neither inlined into instrumented
+  // callers nor copied under another name
+  @noinline @nospecialize
   private def find(className: String): Class[_] = {
     val ptrSize = _Class.PtrSize
     val section = StaticRoots.classListSection()

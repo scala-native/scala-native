@@ -1,12 +1,11 @@
 package java.lang
 
+import java.lang.invoke.VarHandle
+
 import scala.annotation.tailrec
 
 import scala.scalanative.annotation.alwaysinline
-import scala.scalanative.libc.stdatomic
-import scala.scalanative.libc.stdatomic.AtomicRef
-import scala.scalanative.libc.stdatomic.memory_order._
-import scala.scalanative.runtime.{ObjectArray, fromRawPtr}
+import scala.scalanative.concurrent.atomic._
 
 /* Values are owned by the ClassValue: classes are never unloaded, so no weak
  * references or state in Class are needed. Reads are lock-free, writes hold the
@@ -21,7 +20,7 @@ abstract class ClassValue[T <: AnyRef] protected () {
   private var occupied: Int = 0
 
   // Safely publish the fields, @safePublish is lost in inlined constructors
-  stdatomic.atomic_thread_fence(memory_order_release)
+  VarHandle.releaseFence()
 
   protected def computeValue(`type`: Class[_]): T
 
@@ -45,10 +44,10 @@ abstract class ClassValue[T <: AnyRef] protected () {
   ): Binding = {
     val mask = bindings.length - 1
     var index = hash(cls) & mask
-    var binding = slot(bindings, index).load(memory_order_acquire)
+    var binding = bindings(index).atomic.load(MemoryOrder.Acquire)
     while ((binding ne null) && (binding.cls ne cls)) {
       index = (index + 1) & mask
-      binding = slot(bindings, index).load(memory_order_acquire)
+      binding = bindings(index).atomic.load(MemoryOrder.Acquire)
     }
     binding
   }
@@ -115,15 +114,8 @@ abstract class ClassValue[T <: AnyRef] protected () {
     var index = hash(binding.cls) & mask
     while ((bindings(index) ne null) && (bindings(index).cls ne binding.cls))
       index = (index + 1) & mask
-    slot(bindings, index).store(binding, memory_order_release)
+    bindings(index).atomic.store(binding, MemoryOrder.Release)
   }
-
-  @alwaysinline private def slot(
-      bindings: scala.Array[Binding],
-      index: Int
-  ): AtomicRef[Binding] = new AtomicRef[Binding](
-    fromRawPtr[Binding](bindings.asInstanceOf[ObjectArray].atRawUnsafe(index))
-  )
 
   // Class hash codes are aligned addresses, their low bits carry no information
   @alwaysinline private def hash(cls: Class[_]): Int = {

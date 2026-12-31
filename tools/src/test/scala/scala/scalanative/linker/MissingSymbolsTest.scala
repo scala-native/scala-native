@@ -122,7 +122,11 @@ class MissingSymbolsTest extends LinkerSpec {
         )
 
         result.unreachable
-          .find(_.symbol.name == "java.sql.Time")
+          .find { unreachable =>
+            // Both the type and its constructor are reported
+            unreachable.symbol.name == "java.sql.Time" &&
+            unreachable.symbol.kind == "type"
+          }
           .map { symbol =>
             val from = symbol.backtrace.head
             assertEquals("type", from.symbol.kind)
@@ -353,9 +357,10 @@ class MissingSymbolsTest extends LinkerSpec {
               |object $mainClass{
               |  import scala.scalanative.meta.LinktimeInfo._
               |  def doUnsupported() = {
-              |    if(isWindows && isLinux && isMac) // mutal exclusion, would always yield false
+              |    if(isWindows && isLinux && isMac) // mutual exclusion, would always yield false
+              |      println("unreachable")
+              |    else
               |      scala.scalanative.runtime.UnsupportedFeature.threads
-              |    println("unreachable")
               |  }
               |  def main(args: Array[String]): Unit = {
               |    doUnsupported()
@@ -378,6 +383,38 @@ class MissingSymbolsTest extends LinkerSpec {
               assertTrue("no-backtrace", backtrace.nonEmpty)
           }
           .getOrElse(fail("Not found required unreachable symbol"))
+    }
+  }
+
+  @Test def unsupportedFeatureInDeadLinktimeBranchLinks(): Unit = {
+    link(
+      entry = mainClass,
+      Map(
+        sourceFile ->
+          s"""|
+              |import java.util.function.IntSupplier
+              |object $mainClass{
+              |  import scala.scalanative.meta.LinktimeInfo._
+              |  def doSupported(): Unit = {
+              |    if (isWindows && isLinux && isMac)
+              |      scala.scalanative.runtime.UnsupportedFeature.threads
+              |  }
+              |  @noinline def runSupplier(s: IntSupplier): Int = s.getAsInt()
+              |  def main(args: Array[String]): Unit = {
+              |    doSupported()
+              |    val zeroArgDeadBranch: IntSupplier = () =>
+              |      if (isWindows && isLinux && isMac) {
+              |        scala.scalanative.runtime.UnsupportedFeature.threads
+              |        0
+              |      } else 1
+              |    println(runSupplier(zeroArgDeadBranch))
+              |  }
+              |}
+              |""".stripMargin
+      )
+    ) {
+      case (_, result) =>
+        assertTrue(result.isSuccessful)
     }
   }
 

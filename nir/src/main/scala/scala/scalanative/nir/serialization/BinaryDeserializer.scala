@@ -207,6 +207,7 @@ final class BinaryDeserializer(buffer: ByteBuffer, nirSource: NIRSource) {
     case T.AbstractAttr    => Attr.Abstract
     case T.VolatileAttr    => Attr.Volatile
     case T.FinalAttr       => Attr.Final
+    case T.SealedAttr      => Attr.Sealed
     case T.SafePublishAttr => Attr.SafePublish
 
     case T.LinkCppRuntimeAttr   => Attr.LinkCppRuntime
@@ -364,19 +365,25 @@ final class BinaryDeserializer(buffer: ByteBuffer, nirSource: NIRSource) {
 
   private def getOp(): Op = {
     (getTag(): @switch) match {
-      case T.CallOp        => Op.Call(getType().narrow[Type.Function], getVal(), getVals())
-      case T.LoadOp        => Op.Load(getType(), getVal(), None)
-      case T.LoadAtomicOp  => Op.Load(getType(), getVal(), Some(getMemoryOrder()))
-      case T.StoreOp       => Op.Store(getType(), getVal(), getVal(), None)
-      case T.StoreAtomicOp => Op.Store(getType(), getVal(), getVal(), Some(getMemoryOrder()))
-      case T.ElemOp        => Op.Elem(getType(), getVal(), getVals())
-      case T.ExtractOp     => Op.Extract(getVal(), getSeq(getLebSignedInt()))
-      case T.InsertOp      => Op.Insert(getVal(), getVal(), getSeq(getLebSignedInt()))
-      case T.StackallocOp  => Op.Stackalloc(getType(), getVal())
-      case T.BinOp         => Op.Bin(getBin(), getType(), getVal(), getVal())
-      case T.CompOp        => Op.Comp(getComp(), getType(), getVal(), getVal())
-      case T.ConvOp        => Op.Conv(getConv(), getType(), getVal())
-      case T.FenceOp       => Op.Fence(getMemoryOrder())
+      case T.CallOp         => Op.Call(getType().narrow[Type.Function], getVal(), getVals())
+      case T.LoadOp         => Op.Load(getType(), getVal(), None)
+      case T.LoadAtomicOp   => Op.Load(getType(), getVal(), Some(getMemoryOrder()))
+      case T.StoreOp        => Op.Store(getType(), getVal(), getVal(), None)
+      case T.StoreAtomicOp  => Op.Store(getType(), getVal(), getVal(), Some(getMemoryOrder()))
+      case T.ElemOp         => Op.Elem(getType(), getVal(), getVals())
+      case T.ExtractOp      => Op.Extract(getVal(), getSeq(getLebSignedInt()))
+      case T.InsertOp       => Op.Insert(getVal(), getVal(), getSeq(getLebSignedInt()))
+      case T.StackallocOp   => Op.Stackalloc(getType(), getVal())
+      case T.BinOp          => Op.Bin(getBin(), getType(), getVal(), getVal())
+      case T.CompOp         => Op.Comp(getComp(), getType(), getVal(), getVal())
+      case T.ConvOp         => Op.Conv(getConv(), getType(), getVal())
+      case T.FenceOp        => Op.Fence(getMemoryOrder())
+      case T.AtomicLoadOp   => Op.AtomicLoad(getType(), getVal(), getVal())
+      case T.AtomicStoreOp  => Op.AtomicStore(getType(), getVal(), getVal(), getVal())
+      case T.AtomicUpdateOp =>
+        Op.AtomicUpdate(AtomicUpdate.byTag(getLebUnsignedInt()), getType(), getVal(), getVal(), getVal())
+      case T.CmpXchgOp     => Op.CmpXchg(getType(), getVal(), getVal(), getVal(), getBool(), getVal(), getVal())
+      case T.AtomicFenceOp => Op.AtomicFence(getVal(), getBool())
 
       case T.ClassallocOp     => Op.Classalloc(getGlobal().narrow[nir.Global.Top], None)
       case T.ClassallocZoneOp => Op.Classalloc(getGlobal().narrow[nir.Global.Top], Some(getVal()))
@@ -406,7 +413,8 @@ final class BinaryDeserializer(buffer: ByteBuffer, nirSource: NIRSource) {
           traits = getGlobals().map(_.narrow[nir.Global.Top]),
           sam = getSig(),
           captureTypes = getTypes(),
-          bridges = getSeq(getSig())
+          bridges = getSeq(getSig()),
+          reflectiveSig = getOpt(getSig())
         )
         Op.Lambda(desc, getVal().asInstanceOf[Val.Global], getVals())
     }
@@ -468,9 +476,11 @@ final class BinaryDeserializer(buffer: ByteBuffer, nirSource: NIRSource) {
       case T.ConstVal   => Val.Const(getVal())
       case T.StringVal  => Val.String(getString())
       case T.VirtualVal => Val.Virtual(getLebUnsignedLong())
-      case T.ClassOfVal => Val.ClassOf(getGlobal().narrow[Global.Top])
-      case T.SizeVal    => Val.Size(getLebUnsignedLong())
-      case T.Int128Val  => Val.Int128(getLebSignedLong(), getLebUnsignedLong())
+      case T.ClassOfVal =>
+        if (prelude.revision >= Versions.arrayTypesRevision) Val.ClassOf(getType())
+        else Val.ClassOf(getGlobal().narrow[Global.Top])
+      case T.SizeVal   => Val.Size(getLebUnsignedLong())
+      case T.Int128Val => Val.Int128(getLebSignedLong(), getLebUnsignedLong())
     }
   }
 

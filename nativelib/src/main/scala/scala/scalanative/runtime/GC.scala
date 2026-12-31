@@ -20,9 +20,10 @@ object GC {
   @name("scalanative_GC_alloc_large")
   private[runtime] def alloc_large(cls: Class[_], size: RawSize): RawPtr =
     extern
+  // `cls` is the RTTI of an array class
   @name("scalanative_GC_alloc_array")
-  private[runtime] def alloc_array[T <: Array[_]](
-      cls: Class[T],
+  private[runtime] def alloc_array(
+      cls: RawPtr,
       length: RawSize,
       stride: RawSize
   ): RawPtr = extern
@@ -51,6 +52,9 @@ object GC {
   // The part of the total heap size not taken by objects
   @name("scalanative_GC_get_free_heapsize")
   def getFreeHeapSize(): CSize = extern
+  // Both of the above, read at once
+  @name("scalanative_GC_get_heap_usage")
+  def getHeapUsage(total: Ptr[CSize], free: Ptr[CSize]): Unit = extern
   // The size the heap does not grow beyond, at least the total heap size and
   // the maximal CSize if unlimited
   @name("scalanative_GC_get_heap_limit")
