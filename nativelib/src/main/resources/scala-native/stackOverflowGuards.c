@@ -264,7 +264,7 @@ static void stackOverflowHandler(int sig, siginfo_t *info, void *context) {
     case SIGSEGV:
     case SIGBUS:;
         void *faultAddr = info->si_addr;
-        /* Fault outside this thread's stack (e.g. in delimcc heap fragment or
+        /* Fault outside this thread's stack (e.g. in the
          * allocator) must not be treated as stack overflow. Otherwise we
          * mis-report "Unrecoverable StackOverflow" and exit.
          * Keep a pending overflow: GC safepoint traps also land here. If one
@@ -461,9 +461,7 @@ void scalanative_StackOverflowGuards_check() {
         rearmStackGuard();
 #else
     // `reset` leaves the guard open when the error is caught by a frame that
-    // is still inside it. Close it once this stack is back above the guard;
-    // code running elsewhere, as a multi-shot continuation resumed from a
-    // heap fragment does, may still have frames of this stack inside it.
+    // is still inside it. Close it once this stack is back above the guard.
     else if (currentThreadInfo.stackGuardOpen &&
              currentThreadInfo.stackGuardPage != NULL) {
         void *guardEnd =
