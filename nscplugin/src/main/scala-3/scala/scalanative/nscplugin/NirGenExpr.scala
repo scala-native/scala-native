@@ -349,13 +349,8 @@ trait NirGenExpr(using Context) {
         )
         val samParamTypes = desc.samParamTypes
         val samRetType = desc.samResultType
-        val implName = genTypeName(curClassSym).member(
-          nir.Sig.Method(
-            nir.LambdaDescriptor.ImplNamePrefix + curClassFresh.get.apply().id,
-            desc.implType.args :+ samRetType,
-            nir.Sig.Scope.PublicStatic
-          )
-        )
+        val implName =
+          desc.implName(genTypeName(curClassSym), curClassFresh.get.apply())
         def genImplBody: Seq[nir.Inst] =
           genClosureMethodBody(tree, methods.sam, tree.span) { (fresh, buf) =>
             given nir.Fresh = fresh
@@ -481,12 +476,10 @@ trait NirGenExpr(using Context) {
     def genClosureAsAnonClass(tree: Closure): nir.Val = {
       given nir.SourcePosition = tree.span
 
-      val anonClassName = {
-        val nir.Global.Top(className) = genTypeName(curClassSym)
-        val suffix =
-          nir.LambdaDescriptor.ClassNameInfix + curClassFresh.get.apply().id
-        nir.Global.Top(className + suffix)
-      }
+      val anonClassName = nir.LambdaDescriptor.anonymousClass(
+        genTypeName(curClassSym),
+        curClassFresh.get.apply()
+      )
 
       val (allCaptureValues, captureTypes) = closureCaptures(tree)
       val captureNames = captureTypes.indices.toList.map(idx =>

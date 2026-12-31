@@ -37,7 +37,8 @@ sealed abstract class Defn extends Positioned {
    */
   final def isEntryPoint = this match {
     case Define(attrs, Global.Member(_, sig), _, _, _) =>
-      sig.isClinit || attrs.isExtern
+      // Exported methods have extern names, unlike the forwarders of CFuncPtrs
+      sig.isClinit || (attrs.isExtern && sig.isExtern)
     case _ => false
   }
 

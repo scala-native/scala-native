@@ -13,7 +13,7 @@ import scala.language.implicitConversions
 
 import scala.scalanative.util
 import scalanative.nir.Defn.Define.DebugInfo
-import scalanative.nir.serialization.serializeBinary
+import scalanative.nir.serialization.{groupByFile, serializeBinary}
 
 import core.Contexts._
 import core.Symbols._
@@ -89,7 +89,6 @@ class NirCodeGen(val settings: GenNIR.Settings)(using ctx: Context)
     } finally {
       generatedDefns.clear()
       generatedMirrorClasses.clear()
-      reflectiveInstantiationBuffers.clear()
       cachedMethodSig.clear()
     }
   }
@@ -108,12 +107,7 @@ class NirCodeGen(val settings: GenNIR.Settings)(using ctx: Context)
     collectTypeDefs(cunit.tpdTree)
       .foreach(genClass)
 
-    generatedDefns.toSeq
-      .groupBy(_.name.top)
-      .foreach((owner, defns) => genIRFile(getFileFor(owner), defns))
-
-    reflectiveInstantiationBuffers
-      .groupMapReduce(_.name.top)(_.toSeq)(_ ++ _)
+    groupByFile(generatedDefns.toSeq)
       .foreach((owner, defns) => genIRFile(getFileFor(owner), defns))
 
     if (generatedMirrorClasses.nonEmpty) {

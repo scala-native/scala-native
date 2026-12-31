@@ -17,6 +17,16 @@ package object serialization {
     finally buf.order(o)
   }
 
+  /** Definitions of each NIR file of a compilation unit, by the class naming
+   *  the file. Files are found by the names of JVM classes, so anonymous
+   *  classes of lambdas are stored with their enclosing class.
+   */
+  def groupByFile(defns: Seq[Defn]): Map[Global.Top, Seq[Defn]] =
+    defns.groupBy { defn =>
+      val cls = defn.name.top
+      LambdaDescriptor.enclosingClass(cls).getOrElse(cls)
+    }
+
   def serializeBinary(defns: Seq[Defn], channel: WritableByteChannel): Unit = {
     new BinarySerializer(channel).serialize(defns)
   }

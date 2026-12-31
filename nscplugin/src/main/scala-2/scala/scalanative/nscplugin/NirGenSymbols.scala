@@ -2,8 +2,6 @@ package scala.scalanative
 
 object NirGenSymbols {
 
-  val serializable = nir.Global.Top("java.io.Serializable")
-
   val jlClass = nir.Global.Top("java.lang.Class")
 
   val jlClassRef = nir.Type.Ref(jlClass)
@@ -16,10 +14,8 @@ object NirGenSymbols {
 
   val tuple2Ref = nir.Type.Ref(tuple2)
 
-  val srAbstractFunction0 =
-    nir.Global.Top("scala.runtime.AbstractFunction0")
-
-  val srAbstractFunction1 =
-    nir.Global.Top("scala.runtime.AbstractFunction1")
+  // Functions registered in scala.scalanative.reflect.Reflect
+  val moduleLoader = nir.LambdaDescriptor.function(arity = 0)
+  val classInstantiator = nir.LambdaDescriptor.function(arity = 1)
 
 }

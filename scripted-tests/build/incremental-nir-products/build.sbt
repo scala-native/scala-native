@@ -7,13 +7,18 @@ lazy val app = project
   .settings(
     checkGenerated := {
       val classes = (Compile / classDirectory).value
-      val files = (classes / "shared" ** "Greeting*.nir").get()
-      // Lambdas no longer produce dedicated NIR files, see nir.Op.Lambda
-      assert(files.exists(_.getName.contains("ReflectivelyInstantiate")))
-      if (scalaVersion.value.startsWith("3.")) {
-        assert(files.exists(_.getName == "GreetingWithLazyVal$.nir"), files)
-        assert(!(classes / "shared" / "GreetingWithLazyVal$.class").exists())
-      }
+      def names(extension: String) =
+        (classes / "shared" ** s"Greeting*.$extension")
+          .get()
+          .map(_.getName.stripSuffix(s".$extension"))
+          .toSet
+      // Lambdas and reflective instantiators produce no dedicated NIR files,
+      // the plugin finds each file by the name of a class
+      val nirOnly = names("nir") -- names("class")
+      val expected =
+        if (scalaVersion.value.startsWith("3.")) Set("GreetingWithLazyVal$")
+        else Set.empty[String]
+      assert(nirOnly == expected, nirOnly)
     },
     checkRecompiled := {
       val classes = (Compile / classDirectory).value
@@ -40,12 +45,7 @@ lazy val renamed = project
         "example/java/lang/_Cloneable.nir",
         "example/java/lang/Cloneable.nir"
       )
-      // Named after the JVM class
-      val (generated, classes) =
-        names.partition(_.contains("ReflectivelyInstantiate"))
-      assert(generated.nonEmpty)
-      assert(generated.forall(_.contains("_NullPointerException")), generated)
-      assert(classes == expected, classes)
+      assert(names == expected, names)
     },
     checkRemoved := {
       val names = nirFiles((Compile / classDirectory).value)

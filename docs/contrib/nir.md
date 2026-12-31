@@ -56,6 +56,20 @@ Here we can see a few distinctive features of the representation:
     unique names. During compilation they are lazily loaded until all
     reachable definitions have been discovered.
 
+### NIR files
+
+The compiler plugin stores the definitions of a class in a `.nir` file next to,
+and named like, its `.class` file, so that the linker and build tools can find it
+by the name of the class. Closures that cannot use [lambda](#lambda) get an
+anonymous class `Enclosing$$Lambda$N`. It has no JVM class, so it is stored in
+the file of `Enclosing`. The only files without a class of the same name are
+companions that Scala 3 emits just as NIR, and a few
+[renamed](https://github.com/scala-native/scala-native/blob/main/nscplugin/src/main/scala-3/scala/scalanative/nscplugin/NirGenName.scala)
+classes of the Java standard library.
+
+Scala Native 0.5.14 and older stored anonymous classes in separate files. The
+linker still reads them, unless the file of the enclosing class has the class.
+
 ## Definitions
 
 ### Var
