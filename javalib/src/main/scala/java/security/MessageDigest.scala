@@ -125,11 +125,10 @@ object MessageDigest {
   ): MessageDigest = {
     val md = service.newInstance(null) match {
       case md: MessageDigest     => md
-      case spi: MessageDigestSpi => new Delegate(spi)
+      case spi: MessageDigestSpi => new Delegate(spi, algorithm)
       case _                     =>
         throw new NoSuchAlgorithmException(s"$service is not a MessageDigest")
     }
-    md.mdAlgorithm = algorithm
     md.mdProvider = service.getProvider()
     md
   }
@@ -151,8 +150,8 @@ object MessageDigest {
   }
 
   /** A digest around an implementation which is only a `MessageDigestSpi`. */
-  private final class Delegate(spi: MessageDigestSpi)
-      extends MessageDigest(null) {
+  private final class Delegate(spi: MessageDigestSpi, algorithm: String)
+      extends MessageDigest(algorithm) {
     override protected[security] def engineGetDigestLength(): Int =
       spi.engineGetDigestLength()
     override protected[security] def engineUpdate(input: Byte): Unit =
@@ -175,8 +174,8 @@ object MessageDigest {
 
     override def clone(): Object =
       if (spi.isInstanceOf[Cloneable]) {
-        val copy = new Delegate(spi.clone().asInstanceOf[MessageDigestSpi])
-        copy.mdAlgorithm = mdAlgorithm
+        val copy =
+          new Delegate(spi.clone().asInstanceOf[MessageDigestSpi], algorithm)
         copy.mdProvider = mdProvider
         copy
       } else throw new CloneNotSupportedException()

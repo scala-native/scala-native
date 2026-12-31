@@ -54,6 +54,10 @@ class ProviderTest {
     assertEquals("sn-xor", md.getAlgorithm())
     assertEquals(1, md.getDigestLength())
     assertEquals(1 ^ 2 ^ 4, md.digest(Array[Byte](1, 2, 4))(0))
+    // Only a MessageDigestSpi gets the requested name
+    val named = MessageDigest.getInstance("sha-256", p)
+    assertSame(p, named.getProvider())
+    assertEquals("SHA-256", named.getAlgorithm())
     assertThrows(
       classOf[NoSuchAlgorithmException],
       MessageDigest.getInstance("SN-XOR")
@@ -75,6 +79,7 @@ class ProviderTest {
       assertEquals(3 ^ 5 ^ 9, md.digest()(0))
       assertEquals(3 ^ 5, copy.digest()(0))
       assertSame(p, copy.getProvider())
+      assertEquals("SN-XOR", copy.getAlgorithm())
       assertTrue(
         Security.getAlgorithms("MessageDigest").contains("SN-XOR")
       )
