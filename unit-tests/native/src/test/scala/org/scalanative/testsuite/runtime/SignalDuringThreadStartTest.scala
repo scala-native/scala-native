@@ -1,4 +1,4 @@
-package scala.scalanative.runtime
+package org.scalanative.testsuite.runtime
 
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -12,6 +12,7 @@ import scala.scalanative.meta.LinktimeInfo.isWindows
 import scala.scalanative.posix.{signal => psignal, unistd}
 import scala.scalanative.unsafe._
 
+// Not in a package of the runtime: handlers there do not attach threads
 object SignalDuringThreadStartTest {
   @BeforeClass def checkRuntime(): Unit = {
     assumeMultithreadingIsEnabled()
@@ -30,17 +31,9 @@ class SignalDuringThreadStartTest {
     val sig = psignal.SIGURG
     val previous = signal.signal(sig, (_: CInt) => handled = true)
     @volatile var done = false
-    val sender = new Thread(() =>
-      while (!done) {
-        var i = 0
-        while (i < 1000) {
-          psignal.kill(unistd.getpid(), sig)
-          i += 1
-        }
-        // Leave the new threads time to make progress
-        Thread.sleep(1)
-      }
-    )
+    // Without pauses, or the signals rarely hit a thread that is starting
+    val sender =
+      new Thread(() => while (!done) { psignal.kill(unistd.getpid(), sig); () })
     sender.start()
     try {
       val ran = new AtomicInteger
