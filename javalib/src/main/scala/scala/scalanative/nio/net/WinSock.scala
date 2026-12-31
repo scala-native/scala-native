@@ -8,7 +8,7 @@ import scala.scalanative.windows.WinSocketApi.WSABuf
 import scala.scalanative.windows.WinSocketApiExt._
 import scala.scalanative.windows.WinSocketApiOps.WSABufOps
 import scala.scalanative.windows.{
-  HandleApi, IoApiSet, WinSocketApi, WinSocketApiOps
+  HandleApi, IoApiSet, ProcessThreadsApi, WinSocketApi, WinSocketApiOps
 }
 
 /** Winsock parts of the net core. A `SOCKET` is carried as an `Int`, like
@@ -204,6 +204,28 @@ private[scalanative] object WinSock {
       null
     )
   }
+
+  /** Whether the peer of a connected `AF_UNIX` socket is this process
+   *  (`SIO_AF_UNIX_GETPEERPID`); false when that cannot be read.
+   */
+  def peerIsThisProcess(fd: Int): Boolean = {
+    val pid = stackalloc[CUnsignedInt]() // a ULONG
+    val bytes = stackalloc[CUnsignedInt]()
+    WinSocketApi.WSAIoctl(
+      handle(fd),
+      SIO_AF_UNIX_GETPEERPID,
+      null,
+      0.toUInt,
+      pid,
+      sizeof[CUnsignedInt].toUInt,
+      bytes,
+      null,
+      null
+    ) == 0 && !pid == ProcessThreadsApi.GetCurrentProcessId()
+  }
+
+  // _WSAIOR(IOC_VENDOR, 256) in afunix.h.
+  private final val SIO_AF_UNIX_GETPEERPID = 0x58000100.toUInt
 
   /** The last Winsock error as an `errno` value; codes with no counterpart are
    *  returned as they are (they are above every `errno` value).

@@ -163,8 +163,8 @@ object Net {
    */
   def openSocketPair(): (Int, Int) = {
     // No socketpair on Windows: connect through a listener that lives only
-    // for this call, bound to a fresh name in the temporary directory, which
-    // on Windows is per user, so other users cannot connect to it.
+    // for this call, bound to a fresh name in the temporary directory. A
+    // connection from another process is dropped, not made the other end.
     val listener = new NetFd(openStreamSocket(Family.Unix))
     var path: java.nio.file.Path = null
     try {
@@ -175,7 +175,7 @@ object Net {
         val cfd = new NetFd(client) // never closed: it owns nothing then
         if (!startConnect(cfd, Family.Unix, UnixDomainSocketAddress.of(path)))
           finishConnect(cfd, blocking = true)
-        (client, accept(listener, blocking = true).fd)
+        (client, acceptOwnPeer(listener))
       } catch {
         case e: Throwable =>
           closeFd(client)
@@ -188,6 +188,21 @@ object Net {
         try java.nio.file.Files.deleteIfExists(path)
         catch { case _: IOException => () }
     }
+  }
+
+  /** Accepts the connection whose peer is this process (checked on Windows);
+   *  closes the others.
+   */
+  private def acceptOwnPeer(listener: NetFd): Int = {
+    var attempts = 0
+    while (attempts < 8) {
+      val fd = accept(listener, blocking = true, deadline(1000)).fd
+      val own = if (isWindows) WinSock.peerIsThisProcess(fd) else true
+      if (own) return fd
+      closeFd(fd)
+      attempts += 1
+    }
+    throw new IOException("no pipe peer from this process")
   }
 
   /** Binds a UNIX socket to a fresh name in the temporary directory. */
