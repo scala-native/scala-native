@@ -9,7 +9,7 @@ provide more complete implementations for some JDK packages.
 ## Included JDK Implementation
 
 For list of currently supported Java Standard Library types and methods refer to [scaladoc
-package](https://www.javadoc.io/doc/org.scala-native/javalib_native0.5_2.13/latest/index.html) or consult
+package](https://javadoc.io/doc/org.scala-native/javalib_native0.5_3/latest/index.html) or consult
 [javalib sources](https://github.com/scala-native/scala-native/tree/main/javalib/src/main/scala/java) for
 details.
 

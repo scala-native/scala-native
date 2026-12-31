@@ -8,6 +8,11 @@ import scala.scalanative.annotation.alwaysinline
 import scala.scalanative.meta.LinktimeInfo
 import scala.scalanative.unsafe.resolvedAtLinktime
 
+/** [[GenericProcessWatcher.startLock]] for code outside of `java`. */
+object ProcessStartLock {
+  def get: ju.concurrent.locks.ReentrantLock = GenericProcessWatcher.startLock
+}
+
 private[java] object GenericProcessWatcher {
 
   @resolvedAtLinktime()

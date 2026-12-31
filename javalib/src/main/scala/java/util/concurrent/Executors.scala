@@ -226,15 +226,14 @@ object Executors {
     private final var namePrefix: String =
       "pool-" + DefaultThreadFactory.poolNumber.getAndIncrement() + "-thread-"
 
-    override def newThread(r: Runnable): Thread = {
-      val t: Thread =
-        new Thread(group, r, namePrefix + threadNumber.getAndIncrement(), 0)
-      if (t.isDaemon()) { t.setDaemon(false) }
-      if (t.getPriority() != Thread.NORM_PRIORITY) {
-        t.setPriority(Thread.NORM_PRIORITY)
-      }
-      return t
-    }
+    override def newThread(r: Runnable): Thread =
+      Thread
+        .ofPlatform()
+        .group(group)
+        .name(namePrefix + threadNumber.getAndIncrement())
+        .daemon(false)
+        .priority(Thread.NORM_PRIORITY)
+        .unstarted(r)
   }
 
   private class PrivilegedThreadFactory()

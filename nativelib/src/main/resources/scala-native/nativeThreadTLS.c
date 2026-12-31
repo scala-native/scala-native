@@ -19,6 +19,7 @@
 #include "string_constants.h"
 #include "nativeThreadTLS.h"
 #include "gc/shared/ThreadUtil.h"
+#include "gc/shared/Asan.h"
 #include "stackOverflowGuards.h"
 #include <assert.h>
 #include <stdint.h>
@@ -258,9 +259,10 @@ fallback:;
 
 void scalanative_setupCurrentThreadInfo(void *stackBottom, int32_t stackSize,
                                         bool isMainThread) {
+    // The caller's stackalloc may be on ASan's fake stack
+    stackBottom = AsanFakeStack_onRealStack(stackBottom);
     // Assert stack grows downwards
-    int dummy;
-    assert((uintptr_t)&dummy < (uintptr_t)stackBottom);
+    assert((uintptr_t)__builtin_frame_address(0) < (uintptr_t)stackBottom);
 
     currentThreadInfo.isInitialized = false;
     currentThreadInfo.isMainThread = isMainThread;

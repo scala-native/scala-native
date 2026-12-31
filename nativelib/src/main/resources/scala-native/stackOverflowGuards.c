@@ -206,9 +206,9 @@ void scalanative_StackOverflowGuards_setup(bool isMainThread) {
 
 // Left open while still unwinding inside the guard; check retries it.
 static void rearmStackGuard() {
-    int dummy;
     bool rearmed = false;
-    if (!inStackPageBound(currentThreadInfo.stackGuardPage, &dummy)) {
+    if (!inStackPageBound(currentThreadInfo.stackGuardPage,
+                          __builtin_frame_address(0))) {
         disarmLastResortGuard();
         rearmed = _resetstkoflw() != 0;
     }
@@ -530,8 +530,8 @@ void scalanative_StackOverflowGuards_setup(bool isMainThread) {
 }
 
 void scalanative_StackOverflowGuards_reset() {
-    int dummy;
-    void *curStackTop = &dummy;
+    // Not the address of a local, see gc/shared/Asan.h
+    void *curStackTop = __builtin_frame_address(0);
     ThreadInfo info = currentThreadInfo;
     setPendingStackOverflow(false);
     if (inStackGuard(&info, curStackTop))
@@ -555,8 +555,8 @@ void scalanative_StackOverflowGuards_closeGuardIfLeft() {
     // is still inside it. Close it once this stack is back above the guard;
     // code running elsewhere, as a multi-shot continuation resumed from a
     // heap fragment does, may still have frames of this stack inside it.
-    int dummy;
-    if (scalanative_StackOverflowGuards_isAboveOpenGuard(&dummy))
+    if (scalanative_StackOverflowGuards_isAboveOpenGuard(
+            __builtin_frame_address(0)))
         protectStackGuardPage();
 #endif
 }
@@ -572,8 +572,7 @@ bool scalanative_StackOverflowGuards_isAboveOpenGuard(void *sp) {
 }
 
 bool scalanative_StackOverflowGuards_closeGuardOffStack() {
-    int here;
-    if (isInRange(&here, currentThreadInfo.stackTop,
+    if (isInRange(__builtin_frame_address(0), currentThreadInfo.stackTop,
                   currentThreadInfo.stackBottom))
         return false;
     protectStackGuardPage();
