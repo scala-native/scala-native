@@ -105,6 +105,8 @@ private[testinterface] object StandaloneRunner {
       runner <- runners
       summary <- Option(runner.done()) if summary.nonEmpty
     } logger.print(summary)
+    // Frameworks can reject the selected classes
+    if (tasks.isEmpty) throw new CannotRun("No tests to run")
 
     val results = events.map { case (name, events) => name -> count(events) }
     val total = results.map(_._2).foldLeft(Result())(_ + _)

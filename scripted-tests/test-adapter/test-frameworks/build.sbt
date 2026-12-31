@@ -100,6 +100,10 @@ checkStandalone := {
       ),
       s"should run all tests with ${args.mkString(" ")}"
     )
+    all.check(
+      all.out.count(_ == "Custom utest setup") == 1,
+      "should use the customized framework"
+    )
   }
 
   // Names of frameworks are not printed if there is only one

@@ -61,13 +61,26 @@ private[testinterface] object TestDiscovery {
       .map {
         case (_, sameName) =>
           val sorted = sameName.sortBy(_.classNames.head)
+          val selected = sorted
+            .find(f => sorted.exists(isCustomized(_, by = f)))
+            .getOrElse(sorted.head)
           new LinkedFramework(
             sorted.flatMap(_.classNames),
-            sorted.head.framework
+            selected.framework
           )
       }
       .toList
       .sortBy(_.classNames.head)
+
+  /** Is it extended by a class defined by the user? Subclasses in the same
+   *  package belong to the framework, like `utest.runner.MillFramework`.
+   */
+  private def isCustomized(base: LinkedFramework, by: LinkedFramework) = {
+    def packageOf(f: LinkedFramework) =
+      f.classNames.head.split('.').init.toList
+    base.framework.getClass().isAssignableFrom(by.framework.getClass()) &&
+      packageOf(base) != packageOf(by)
+  }
 
   /** Test classes of the framework, sorted by name.
    *
