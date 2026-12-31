@@ -21,7 +21,7 @@ object DatagramChannelVirtualThreadTest {
 
 class DatagramChannelVirtualThreadTest {
   import NetChannelTestUtils._
-  import SocketChannelVirtualThreadTest.VBlocked
+  import SocketChannelVirtualThreadTest.vblocked
 
   private def bound(): DatagramChannel = {
     val ch = DatagramChannel.open(StandardProtocolFamily.INET)
@@ -64,7 +64,7 @@ class DatagramChannelVirtualThreadTest {
   }
 
   @Test def closeWakesVirtualReceiver(): Unit = withTwo { (_, b) =>
-    val r = new VBlocked("vreceiver")(b.receive(ByteBuffer.allocate(4)))
+    val r = vblocked("vreceiver")(b.receive(ByteBuffer.allocate(4)))
     Thread.sleep(SettleMillis)
     assertFalse(r.done)
     b.close()
@@ -72,7 +72,7 @@ class DatagramChannelVirtualThreadTest {
   }
 
   @Test def interruptWakesVirtualReceiver(): Unit = withTwo { (_, b) =>
-    val r = new VBlocked("vreceiver")(b.receive(ByteBuffer.allocate(4)))
+    val r = vblocked("vreceiver")(b.receive(ByteBuffer.allocate(4)))
     Thread.sleep(SettleMillis)
     r.thread.interrupt()
     r.assertFailedWith(classOf[ClosedByInterruptException])

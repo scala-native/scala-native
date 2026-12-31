@@ -23,7 +23,7 @@ import scala.scalanative.unsafe.Ptr
 private[channels] final class DatagramChannelImpl private (
     provider: SelectorProvider,
     nfd: NetFd,
-    family: Int
+    family: Net.Family
 ) extends DatagramChannel(provider)
     with BlockingChannelSupport
     with SelChImpl {
@@ -32,7 +32,7 @@ private[channels] final class DatagramChannelImpl private (
   private val writeLock = new ReentrantLock()
   private val stateLock = new ReentrantLock()
 
-  private def ipv6: Boolean = family == Net.INET6
+  private def ipv6: Boolean = family == Net.Family.Inet6
 
   @volatile private var localAddr: InetSocketAddress = null
   @volatile private var remoteAddr: InetSocketAddress = null
@@ -285,18 +285,12 @@ private[channels] final class DatagramChannelImpl private (
   }
 
   def read(dsts: Array[ByteBuffer], offset: Int, length: Int): Long = {
-    SocketChannelImpl.checkBounds(dsts, offset, length)
-    var i = offset
-    while (i < offset + length) {
-      if (dsts(i).isReadOnly())
-        throw new IllegalArgumentException("Read-only buffer")
-      i += 1
-    }
+    BufferVector.checkDestinations(dsts, offset, length)
     ensureOpen()
     ensureConnected()
     blockingOp(readLock) {
       ensureConnected()
-      val v = SocketChannelImpl.vectorOf(dsts, offset, length)
+      val v = BufferVector.of(dsts, offset, length)
       val n: Long =
         if (v.count == 0)
           NetDatagram.read(nfd, null.asInstanceOf[Ptr[Byte]], 0, isBlocking())
@@ -318,12 +312,12 @@ private[channels] final class DatagramChannelImpl private (
   }
 
   def write(srcs: Array[ByteBuffer], offset: Int, length: Int): Long = {
-    SocketChannelImpl.checkBounds(srcs, offset, length)
+    BufferVector.checkBounds(srcs, offset, length)
     ensureOpen()
     ensureConnected()
     blockingOp(writeLock) {
       ensureConnected()
-      val v = SocketChannelImpl.vectorOf(srcs, offset, length)
+      val v = BufferVector.of(srcs, offset, length)
       val n =
         if (v.count == 0) 0L
         else NetDatagram.writev(nfd, v.addrs, v.lens, v.count, isBlocking())
@@ -556,7 +550,10 @@ private[channels] final class DatagramChannelImpl private (
 }
 
 private[channels] object DatagramChannelImpl {
-  def open(provider: SelectorProvider, family: Int): DatagramChannelImpl = {
+  def open(
+      provider: SelectorProvider,
+      family: Net.Family
+  ): DatagramChannelImpl = {
     // Not a stream: close ends a blocked call with dup2 and a signal.
     val ch = new DatagramChannelImpl(
       provider,
