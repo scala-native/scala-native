@@ -1,7 +1,5 @@
 package scala.scalanative.codegen
 
-import java.nio.file.Files
-
 import org.junit.Assert._
 import org.junit.Test
 
@@ -28,9 +26,9 @@ class WindowsExceptionsTest extends CodeGenSpec {
       setupConfig = c => setup(c.withTargetTriple(triple))
     ) {
       case (_, _, outfiles) =>
-        val ir = outfiles.map(p => new String(Files.readAllBytes(p)))
+        val ir = emittedIr(outfiles)
         Set("scalanative_personality", "__CxxFrameHandler3")
-          .filter(name => ir.exists(_.contains(name)))
+          .filter(ir.contains(_))
     }
 
   private val targets = Seq("x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc")

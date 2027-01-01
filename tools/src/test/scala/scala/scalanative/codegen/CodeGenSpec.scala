@@ -109,23 +109,20 @@ abstract class CodeGenSpec extends OptimizerSpec {
 
 object CodeGenSpec {
 
-  /** The textual IR of a program, kept as lines: on Native a fragmented heap
-   *  may have no room for a single string of tens of megabytes.
+  /** The lines of a file with textual IR. Tests should not read it as a single
+   *  string: on Native a fragmented heap may have no room for tens of
+   *  megabytes.
    */
+  def readLines(file: Path): List[String] = {
+    val reader = Files.newBufferedReader(file)
+    try
+      Iterator.continually(reader.readLine()).takeWhile(_ != null).toList
+    finally reader.close()
+  }
+
+  /** The textual IR of a program. */
   final class EmittedIr(outfiles: Seq[Path]) {
-    private val lines: Seq[String] = {
-      val builder = List.newBuilder[String]
-      outfiles.foreach { file =>
-        val reader = Files.newBufferedReader(file)
-        try
-          Iterator
-            .continually(reader.readLine())
-            .takeWhile(_ != null)
-            .foreach(builder += _)
-        finally reader.close()
-      }
-      builder.result()
-    }
+    private val lines: Seq[String] = outfiles.toList.flatMap(readLines)
 
     def linesIterator: Iterator[String] = lines.iterator
 

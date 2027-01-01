@@ -380,9 +380,9 @@ class LoweringTest extends CodeGenSpec {
       val pattern = """bitcast ptr %\S+ to ptr\b""".r
       val offending =
         outfiles.iterator.flatMap { path =>
-          val content = new String(Files.readAllBytes(path))
-          pattern
-            .findAllMatchIn(content)
+          CodeGenSpec
+            .readLines(path)
+            .flatMap(pattern.findAllMatchIn(_))
             .map(m => s"${path.getFileName}: ${m.matched}")
         }.toList
       assertTrue(
@@ -529,11 +529,7 @@ class LoweringTest extends CodeGenSpec {
           s"Main$$D${method.length}$method"
         )
       val source = outfiles
-        .find { path =>
-          new String(Files.readAllBytes(path))
-            .split("\n")
-            .exists(defines(_, "isEven"))
-        }
+        .find(CodeGenSpec.readLines(_).exists(defines(_, "isEven")))
         .getOrElse(throw new AssertionError("Missing definition of isEven"))
       val output = Files.createTempFile("tailcalls", ".ll")
       try {
@@ -548,8 +544,7 @@ class LoweringTest extends CodeGenSpec {
           output.toAbsolutePath.toString
         )
         assertEquals(0, new ProcessBuilder(command: _*).start().waitFor())
-        val optimized =
-          new String(Files.readAllBytes(output)).split("\n").toIndexedSeq
+        val optimized = CodeGenSpec.readLines(output)
         for ((caller, callee) <- Seq(
               "isEven" -> "isOdd",
               "isOdd" -> "isEven"
@@ -559,6 +554,7 @@ class LoweringTest extends CodeGenSpec {
             .takeWhile(_ != "}")
             .map(_.trim)
             .filter(!_.isEmpty)
+            .toIndexedSeq
           // Instructions executed from the given position until the function returns
           def untilReturn(from: Int): Seq[String] = body(from) match {
             case inst if inst.startsWith("ret ")       => Nil

@@ -1,8 +1,5 @@
 package scala.scalanative.codegen
 
-import java.nio.charset.StandardCharsets.UTF_8
-import java.nio.file.Files
-
 import org.junit.Assert._
 import org.junit.{Assume, Test}
 
@@ -38,12 +35,10 @@ class GCPollMemoryEffectsTest extends CodeGenSpec {
     ) {
       case (_, _, outfiles) =>
         val modules =
-          if (textual)
-            outfiles.map(p => new String(Files.readAllBytes(p), UTF_8))
+          if (textual) outfiles.map(CodeGenSpec.readLines)
           else outfiles.filter(_.toString.endsWith(".bc")).map(disassemble)
         val GroupId = """#\d+""".r
-        modules.flatMap { module =>
-          val lines = module.linesIterator.toVector
+        modules.flatMap { lines =>
           lines.filter(_.contains("asm sideeffect \"ldr x16")).map { poll =>
             // Textual IR writes the attributes inline, bitcode as a `#N` group
             val attrs = poll.substring(poll.lastIndexOf(')') + 1).trim
