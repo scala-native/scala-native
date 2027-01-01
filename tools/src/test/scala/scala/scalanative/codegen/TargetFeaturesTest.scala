@@ -2,7 +2,6 @@ package scala.scalanative
 package codegen
 
 import java.io.ByteArrayInputStream
-import java.nio.file.Files
 
 import scala.collection.mutable
 import scala.sys.process._
@@ -10,7 +9,7 @@ import scala.sys.process._
 import org.junit.Assert._
 import org.junit.Test
 
-import scala.scalanative.build._
+import scala.scalanative.build.{Discover, LTO, Mode, NativeConfig}
 import scala.scalanative.nir.TargetFeature
 import scala.scalanative.optimizer.{calls, optimizedMethod}
 
@@ -209,11 +208,21 @@ class TargetFeaturesTest extends CodeGenSpec {
     import Linked._
     val arm = "CpuFeatures.has(AArch64.sha2)"
     val x86 = "CpuFeatures.has(X86.avx)"
-    assertLinked(config(Arm))(arm -> Both, x86 -> Portable)
-    assertLinked(config(X86))(arm -> Portable, x86 -> Both)
+    val size16 = "LinktimeInfo.target.vectorSize == 16"
+    assertLinked(config(Arm))(arm -> Both, x86 -> Portable, size16 -> Fast)
+    assertLinked(config(X86))(arm -> Portable, x86 -> Both, size16 -> Fast)
     assertLinked(config(X86_32))(arm -> Portable, x86 -> Both)
-    assertLinked(config(RiscV))(arm -> Portable, x86 -> Portable)
-    assertLinked(config(X86, Seq("-mavx2")))(arm -> Portable, x86 -> Fast)
+    assertLinked(config(RiscV))(
+      arm -> Portable,
+      x86 -> Portable,
+      size16 -> Fast
+    )
+    // Vectors of 32 bytes need FMA too
+    assertLinked(config(X86, Seq("-mavx2")))(
+      arm -> Portable,
+      x86 -> Fast,
+      size16 -> Fast
+    )
     val armWithSha2 = config(Arm, Seq("-march=armv8-a+sha2"))
     assertLinked(armWithSha2)(arm -> Fast, x86 -> Portable)
     // Same with LTO
@@ -223,33 +232,12 @@ class TargetFeaturesTest extends CodeGenSpec {
   }
 
   @Test def vectorSizeOfTarget(): Unit = {
-    val size = "LinktimeInfo.target.vectorSize"
-    assertLinked(config(X86, Seq("-march=x86-64-v3")))(
-      s"$size == 32" -> Linked.Fast,
-      s"$size > 32" -> Linked.Portable
-    )
-    val dir = Files.createTempDirectory("native-test-vector-size")
-    def check(triple: String, options: String*)(expected: Int): Unit = {
-      val buildConfig = Config.empty
-        .withBaseDir(dir)
-        .withLogger(Logger.nullLogger)
-        .withCompilerConfig((c: NativeConfig) =>
-          config(triple, options)(c.withClang(Discover.clang()))
-        )
-      assertEquals(
-        s"$triple $options",
-        expected,
-        TargetFeatures.vectorSize(buildConfig)
+    def check(options: String*)(expected: Int): Unit =
+      assertLinked(config(X86, options))(
+        s"LinktimeInfo.target.vectorSize == $expected" -> Linked.Fast
       )
-    }
-    try {
-      check(X86)(16)
-      check(X86, "-mavx")(16)
-      check(X86, "-march=x86-64-v3")(32)
-      check(X86, "-march=x86-64-v4")(64)
-      check(Arm)(16)
-      check(RiscV)(16)
-    } finally IO.deleteRecursive(dir)
+    check("-march=x86-64-v3")(32)
+    check("-march=x86-64-v4")(64)
   }
 
   @Test def checksInConditions(): Unit = {

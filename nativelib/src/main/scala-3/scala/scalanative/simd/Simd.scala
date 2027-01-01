@@ -87,6 +87,11 @@ object Simd extends SimdOps {
   /** Creates vectors with lanes of type `T`, whose number `N` is fixed for a
    *  given shape. `Simd.best` passes the one for the CPU, and names of vectors
    *  are shapes too, such as `Int32x4`.
+   *
+   *  ```scala sc:compile
+   *  val ones: Simd[4, Int] = Simd[4, Int].splat(1)
+   *  val same: Int32x4 = Int32x4.splat(1)
+   *  ```
    */
   type Shape[T <: Lane] = SimdShape[T]
 
@@ -94,11 +99,28 @@ object Simd extends SimdOps {
    *  `Simd.best`. It is a compute kernel: a loop written once and compiled for
    *  specific hardware. It has to be an object, because `apply` is inlined.
    *
-   *  Code for a single array or pointer can be a lambda, see `Simd.best`. It
-   *  can't implement this trait, because `apply` has a type parameter.
+   *  Code used in one place can be a lambda, see `Simd.best`. It can't
+   *  implement this trait, because `apply` has a type parameter.
    *
    *  `A` and `R` cannot be vectors, or contain them: these are passed in a
    *  different way depending on the CPU. Use arrays, pointers and numbers.
+   *
+   *  ```scala sc:compile
+   *  object Sum extends Simd.Kernel[Int, Array[Int], Int] {
+   *    inline def apply[N <: Simd.Lanes](xs: Array[Int]): Int = {
+   *      val s = Simd[N, Int]
+   *      var acc = s.zero
+   *      var i = 0
+   *      while (i <= xs.length - s.lanes) {
+   *        acc = acc + s.load(xs, i)
+   *        i += s.lanes
+   *      }
+   *      acc.sum // of whole vectors only
+   *    }
+   *  }
+   *
+   *  def sum(xs: Array[Int]): Int = Simd.best(Sum)(xs)
+   *  ```
    */
   trait Kernel[T <: Lane, A, R] {
     inline def apply[N <: Lanes](input: A): R

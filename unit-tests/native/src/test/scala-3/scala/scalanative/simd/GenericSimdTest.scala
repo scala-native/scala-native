@@ -4,8 +4,7 @@ package simd
 import org.junit.Assert._
 import org.junit.Test
 
-import scala.scalanative.annotation.TargetFeature.X86
-import scala.scalanative.meta.CpuFeatures
+import scala.scalanative.meta.LinktimeInfo
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 
@@ -173,10 +172,14 @@ class GenericSimdTest {
     )
   }
 
+  @Test def bestSizeIsNotSmallerThanOfTarget(): Unit = {
+    assertTrue(Set(16, 32, 64).contains(bytesOfBestVector))
+    assertTrue(bytesOfBestVector >= LinktimeInfo.target.vectorSize)
+  }
+
   @Test def bestSize(): Unit = {
-    val bytes = bytesOfBestVector
     val ints = Array.tabulate(100)(i => i * i)
-    val expected = (ints.sum, bytes / 4)
+    val expected = (ints.sum, bytesOfBestVector / 4)
     assertEquals(expected, Simd.best(Total)(ints))
     // From a lambda, with the same kernel
     assertEquals(
@@ -187,7 +190,7 @@ class GenericSimdTest {
     val doubles = Array.tabulate(21)(_ + 0.5)
     val scaled = doubles.map(_ * 2 + 1)
     val lanes = Simd.best(Scale)(new Scale.Input(doubles, 2, 1))
-    assertEquals(bytes / 8, lanes)
+    assertEquals(bytesOfBestVector / 8, lanes)
     assertArrayEquals(scaled, doubles, 0)
 
     val text = Array.fill(200)('a'.toByte)
@@ -203,36 +206,20 @@ class GenericSimdTest {
     val expected = (ints.sum, bytesOfBestVector / 4)
     assertEquals(
       expected,
-      Simd.best(ints) { (s, xs) =>
-        (total[s.N](xs), s.lanes)
-      }
-    )
-    assertEquals(
-      expected,
-      Simd.best(
-        IArray.unsafeFromArray(ints)
-      ) { (s, xs) =>
-        var acc = s.zero
-        var i = 0
-        while (i <= xs.length - s.lanes) {
-          acc = acc + s.load(xs, i)
-          i += s.lanes
-        }
-        var sum = acc.sum
-        while (i < xs.length) { sum += xs(i); i += 1 }
-        (sum, s.lanes)
+      Simd.best[Int] { s =>
+        (total[s.N](ints), s.lanes)
       }
     )
     assertEquals(Int32x4(0, 1, 4, 9), Int32x4.load(IArray(0, 1, 4, 9), 0))
 
-    // Other arguments are values from outside, also ones that it changes
+    // It can change variables from outside
     def dot(
         xs: Array[Double],
         ys: Array[Double],
         plus: Double
     ): (Double, Int) = {
       var vectors = 0
-      val sum = Simd.best(xs) { (s, xs) =>
+      val sum = Simd.best[Double] { (s: Simd.Shape[Double]) =>
         var acc = s.zero
         var i = 0
         while (i <= xs.length - s.lanes) {
@@ -255,10 +242,10 @@ class GenericSimdTest {
     // Lanes of memory can be unsigned, and nothing has to be returned
     val bytes = stackalloc[UByte](64)
     for (i <- 0 until 64) bytes(i) = (i + 200).toUByte
-    Simd.best(bytes) { (s, ptr) =>
+    Simd.best[UByte] { s =>
       var i = 0
       while (i < 64) {
-        (s.load(ptr + i) >> 1).store(ptr + i)
+        (s.load(bytes + i) >> 1).store(bytes + i)
         i += s.lanes
       }
     }
@@ -269,16 +256,10 @@ class GenericSimdTest {
 
 object GenericSimdTest {
 
-  def bytesOfBestVector: Int =
-    if (CpuFeatures.hasAllOf(
-          X86.avx512f,
-          X86.avx512bw,
-          X86.avx512dq,
-          X86.avx512vl,
-          X86.fma
-        )) 64
-    else if (CpuFeatures.hasAllOf(X86.avx2, X86.fma)) 32
-    else 16
+  /** All uses of `Simd.best` have to select the same size. Which one it is for
+   *  given features is tested by `BestVectorSizeTest` of tools.
+   */
+  val bytesOfBestVector: Int = Simd.best[Byte](s => s.lanes)
 
   /** The sum and the number of lanes. */
   object Total extends Simd.Kernel[Int, Array[Int], (Int, Int)] {
@@ -290,16 +271,17 @@ object GenericSimdTest {
     final class Input(val xs: Array[Double], val by: Double, val plus: Double)
 
     inline def apply[N <: Simd.Lanes](input: Input): Int = {
+      val s = Simd[N, Double]
       val xs = input.xs
-      val by = Simd.splat[N, Double](input.by)
-      val plus = Simd.splat[N, Double](input.plus)
+      val by = s.splat(input.by)
+      val plus = s.splat(input.plus)
       var i = 0
-      while (i <= xs.length - Simd.lanes[N]) {
-        Simd.load[N, Double](xs, i).fma(by, plus).store(xs, i)
-        i += Simd.lanes[N]
+      while (i <= xs.length - s.lanes) {
+        s.load(xs, i).fma(by, plus).store(xs, i)
+        i += s.lanes
       }
       while (i < xs.length) { xs(i) = xs(i) * input.by + input.plus; i += 1 }
-      Simd.lanes[N]
+      s.lanes
     }
   }
 
@@ -315,7 +297,7 @@ object GenericSimdTest {
   }
 
   inline def total[N <: Simd.Lanes](xs: Array[Int]): Int = {
-    val lanes = scala.compiletime.constValue[N]
+    val lanes = Simd.lanes[N]
     var acc = Simd.zero[N, Int]
     var i = 0
     while (i <= xs.length - lanes) {

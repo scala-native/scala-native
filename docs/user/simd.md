@@ -179,7 +179,7 @@ registers of the CPU:
 
 ``` scala
 def sum(xs: Array[Int]): Int =
-  Simd.best(xs) { (s: Simd.Shape[Int], xs) =>
+  Simd.best[Int] { (s: Simd.Shape[Int]) =>
     var acc = s.zero
     var i = 0
     while (i <= xs.length - s.lanes) {
@@ -192,15 +192,12 @@ def sum(xs: Array[Int]): Int =
   }
 ```
 
-It takes an `Array`, an `IArray` or a `Ptr`, whose elements are the lanes. `s` is the
-shape of vectors, with methods that create them. Its type can be left out, as in
-`(s, xs) => ...`. `s.N` is the number of lanes as a type, to call `inline` methods
-that take it. The code can use other values from outside of it, such as a second
-array.
+`Int` is the type of lanes. `s` is the shape of vectors, with methods that create
+them. Its type can be left out, as in `Simd.best[Int] { s => ... }`. `s.N` is the
+number of lanes as a type, to call `inline` methods that take it.
 
-`Simd.Kernel` is the general form, for any argument and for code that is used in
-many places. It is an object with the type of lanes, of the argument and of the
-result:
+`Simd.Kernel` is for code used in many places. It is an object with the type of
+lanes, of the argument and of the result:
 
 ``` scala
 object Sum extends Simd.Kernel[Int, Array[Int], Int] {
@@ -216,12 +213,12 @@ are methods with target features, and `CpuFeatures.hasAllOf` selects one of them
 when the program runs. 256 bits need AVX2 and FMA, 512 bits need the features of
 AVX-512 in `x86-64-v4`. Versions that can't be used, or are always replaced by a
 wider one with options such as `-march=x86-64-v3`, are not linked. On other targets
-only the version of 128 bits is: NEON has no larger registers, and the size of SVE
-registers is not known when compiling.
+only the version of 128 bits is: NEON has no larger registers, and the ones of SVE
+and RISC-V are not used yet.
 
-- The code can't take or return vectors, or use ones from outside of it. Use arrays,
-  pointers and numbers, or a class that contains them for more than one argument of
-  a kernel.
+- The code can use any values from outside of it, except for vectors, and can't take
+  or return them. Use arrays, pointers and numbers, or a class that contains them
+  for more than one argument of a kernel.
 - A lambda can't be used in an `inline` method, where the shape is not known in time.
   Use a kernel there.
 - Every use of `Simd.best` contains all versions of the code. Put whole loops in it,

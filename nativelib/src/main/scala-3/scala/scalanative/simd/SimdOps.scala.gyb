@@ -67,76 +67,63 @@ private[scalanative] trait SimdOps {
    *  Each call contains all versions of the kernel, so put whole loops in it,
    *  and call it from a method if it is used many times.
    */
-  inline def best[T <: Lane, A, R](inline kernel: Kernel[T, A, R])(input: A): R =
-    runOnCpu[A, R](input)(
-      in => kernel.apply[LanesIn512[T]](in),
-      in => kernel.apply[LanesIn256[T]](in),
-      in => kernel.apply[LanesIn128[T]](in)
+  inline def best[T <: Lane, A, R](inline kernel: Kernel[T, A, R])(input: A): R = {
+    rejectVectors[A]
+    runOnCpu[R](
+      kernel.apply[LanesIn512[T]](input),
+      kernel.apply[LanesIn256[T]](input),
+      kernel.apply[LanesIn128[T]](input)
     )
+  }
 
-  /** Runs code for an array with the largest vectors that fit in registers of
-   *  the CPU, without a separate [[Simd.Kernel]]. The first argument creates
-   *  vectors of this size:
+  /** Runs code with the largest vectors that fit in registers of the CPU, without
+   *  a separate [[Simd.Kernel]]. Its argument creates vectors of this size, with
+   *  lanes of type `T`:
    *
-   *  {{{
-   *  Simd.best(xs) { (s, xs) => ... s.load(xs, i) + s.splat(1) ... }
-   *  }}}
+   *  ```scala sc:compile
+   *  def sum(xs: Array[Int]): Int =
+   *    Simd.best[Int] { (s: Simd.Shape[Int]) =>
+   *      var acc = s.zero
+   *      var i = 0
+   *      while (i <= xs.length - s.lanes) {
+   *        acc = acc + s.load(xs, i)
+   *        i += s.lanes
+   *      }
+   *      var result = acc.sum
+   *      while (i < xs.length) { result += xs(i); i += 1 }
+   *      result
+   *    }
+   *  ```
    *
    *  The code has to be a literal function. It can use values defined outside of
    *  it, except for vectors. In an `inline` method use a kernel instead.
    */
-  // Transparent, so that the shape is known before operations in the lambda are
-  // expanded
-  transparent inline def best[T <: Lane, R](array: Array[T])(
-      inline code: (Shape[T], Array[T]) => R): R =
-    runOnCpu[Array[T], R](array)(
-      in => code(new SimdShapeOf[LanesIn512[T], T], in),
-      in => code(new SimdShapeOf[LanesIn256[T], T], in),
-      in => code(new SimdShapeOf[LanesIn128[T], T], in)
-    )
-
-  @targetName("bestImmutable")
-  transparent inline def best[T <: Lane, R](array: IArray[T])(
-      inline code: (Shape[T], IArray[T]) => R): R =
-    runOnCpu[IArray[T], R](array)(
-      in => code(new SimdShapeOf[LanesIn512[T], T], in),
-      in => code(new SimdShapeOf[LanesIn256[T], T], in),
-      in => code(new SimdShapeOf[LanesIn128[T], T], in)
-    )
-
-  transparent inline def best[T <: Lane, R](ptr: Ptr[T])(
-      inline code: (Shape[T], Ptr[T]) => R): R =
-    runOnCpu[Ptr[T], R](ptr)(
-      in => code(new SimdShapeOf[LanesIn512[T], T], in),
-      in => code(new SimdShapeOf[LanesIn256[T], T], in),
-      in => code(new SimdShapeOf[LanesIn128[T], T], in)
-    )
+  inline def best[T <: Lane]: SimdBest[T] = new SimdBest[T]
 
   /** Runs the version of code for the largest registers of the CPU. Features of the
-   *  CPU are detected once, here it is only a test of bits in memory.
+   *  CPU are detected once, here it is only a test of bits in memory. They are the
+   *  same as in `TargetFeatures.vectorSize` of tools.
    */
-  private[scalanative] inline def runOnCpu[A, R](input: A)(
-      inline with512: A => R,
-      inline with256: A => R,
-      inline with128: A => R
+  private[scalanative] inline def runOnCpu[R](
+      inline with512: R,
+      inline with256: R,
+      inline with128: R
   ): R = {
-    rejectVectors[A]
     rejectVectors[R]
 
     // `f` is the foundation: lanes of 32 and 64 bits. `bw` adds 8 and 16 bits, `dq`
     // more operations on 64 bits, `vl` smaller vectors. Code can mix all of them.
     @targetFeatures(X86.avx512f, X86.avx512bw, X86.avx512dq, X86.avx512vl, X86.fma)
-    def in512(input: A): R = with512(input)
+    def in512(): R = with512
 
     @targetFeatures(X86.avx2, X86.fma)
-    def in256(input: A): R = with256(input)
+    def in256(): R = with256
 
-    // NEON has only 128 bits. The size of SVE is not known when compiling, and it is
-    // 128 bits in many CPUs too.
+    // NEON has only 128 bits. Larger registers of SVE and RISC-V are not used yet.
     if (CpuFeatures.hasAllOf(X86.avx512f, X86.avx512bw, X86.avx512dq, X86.avx512vl, X86.fma))
-      in512(input)
-    else if (CpuFeatures.hasAllOf(X86.avx2, X86.fma)) in256(input)
-    else with128(input)
+      in512()
+    else if (CpuFeatures.hasAllOf(X86.avx2, X86.fma)) in256()
+    else with128
   }
 
   /** Vectors are passed in a different way by methods with other features. */

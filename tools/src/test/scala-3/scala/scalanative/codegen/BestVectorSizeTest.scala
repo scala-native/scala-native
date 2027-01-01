@@ -4,81 +4,81 @@ package codegen
 import org.junit.Assert._
 import org.junit.Test
 
-/** Which versions of a kernel `Simd.best` links. */
+/** Which versions of code `Simd.best` links. */
 class BestVectorSizeTest extends CodeGenSpec {
   private val Arm = "aarch64-unknown-linux-gnu"
   private val X86_64 = "x86_64-unknown-linux-gnu"
   private val X86 = "i686-unknown-linux-gnu"
   private val RiscV = "riscv64-unknown-linux-gnu"
 
-  private val kernel =
+  // Types of lanes tell which vectors come from the kernel and from the lambda
+  private val source =
     """|import scala.scalanative.simd._
        |object Sum extends Simd.Kernel[Int, Array[Int], Int] {
        |  inline def apply[N <: Simd.Lanes](xs: Array[Int]): Int = {
-       |    var acc = Simd.zero[N, Int]
+       |    val s = Simd[N, Int]
+       |    var acc = s.zero
        |    var i = 0
-       |    while (i <= xs.length - Simd.lanes[N]) {
-       |      acc = acc + Simd.load[N, Int](xs, i)
-       |      i += Simd.lanes[N]
+       |    while (i <= xs.length - s.lanes) {
+       |      acc = acc + s.load(xs, i)
+       |      i += s.lanes
        |    }
        |    acc.sum
        |  }
        |}
        |object Test {
-       |  def main(args: Array[String]): Unit =
-       |    println(Simd.best(Sum)(Array.fill(64)(args.length)))
-       |}""".stripMargin
-
-  private val lambda =
-    """|import scala.scalanative.simd._
-       |object Test {
-       |  def main(args: Array[String]): Unit = println(
-       |    Simd.best(Array.fill(64)(args.length)) {
-       |      (s, xs) =>
-       |        var acc = s.zero
-       |        var i = 0
-       |        while (i <= xs.length - s.lanes) {
-       |          acc = acc + s.load(xs, i)
-       |          i += s.lanes
-       |        }
-       |        acc.sum
+       |  @noinline def kernel(xs: Array[Int]): Int = Simd.best(Sum)(xs)
+       |  @noinline def lambda(xs: Array[Float]): Float =
+       |    Simd.best[Float] { s =>
+       |      var acc = s.zero
+       |      var i = 0
+       |      while (i <= xs.length - s.lanes) {
+       |        acc = acc + s.load(xs, i)
+       |        i += s.lanes
+       |      }
+       |      acc.sum
        |    }
-       |  )
+       |  def main(args: Array[String]): Unit = {
+       |    println(kernel(Array.fill(64)(args.length)))
+       |    println(lambda(Array.fill(64)(args.length.toFloat)))
+       |  }
        |}""".stripMargin
 
   private def assertLanes(
       triple: String,
-      options: String*
+      options: Seq[String] = Nil,
+      optimize: Boolean = true
   )(expected: Int*): Unit =
-    for {
-      (name, code) <- Seq("kernel" -> kernel, "lambda" -> lambda)
-      optimize <- Seq(true, false)
-    } codegen(
+    codegen(
       entry = "Test",
-      sources = Map("Test.scala" -> code),
+      sources = Map("Test.scala" -> source),
       setupConfig = _.withTargetTriple(triple)
         .withCompileOptions(options)
         .withOptimize(optimize)
     ) {
       case (_, _, outfiles) =>
         val ir = emittedIr(outfiles)
-        assertEquals(
-          s"$name, $triple, $options, optimize = $optimize",
-          expected,
-          Seq(4, 8, 16).filter(n => ir.contains(s"add <$n x i32>"))
-        )
-        // The shape is not allocated
-        if (optimize) assertFalse(name, ir.contains("SimdShapeOf"))
+        def lanes(op: String, ty: String) =
+          Seq(4, 8, 16).filter(n => ir.contains(s"$op <$n x $ty>"))
+        val target = s"$triple, $options, optimize = $optimize"
+        assertEquals(s"kernel, $target", expected, lanes("add", "i32"))
+        assertEquals(s"lambda, $target", expected, lanes("fadd", "float"))
+        // Objects that only the compiler needs are not allocated
+        if (optimize)
+          Seq("SimdShapeOf", "SimdBest").foreach { cls =>
+            assertFalse(s"$cls, $target", ir.contains(cls))
+          }
     }
 
   @Test def linksAllSizesForUnknownCpu(): Unit = {
     assertLanes(X86_64)(4, 8, 16)
+    assertLanes(X86_64, optimize = false)(4, 8, 16)
     assertLanes(X86)(4, 8, 16)
   }
 
   @Test def linksNoSmallerSizesThanOfTarget(): Unit = {
-    assertLanes(X86_64, "-march=x86-64-v3")(8, 16)
-    assertLanes(X86_64, "-march=x86-64-v4")(16)
+    assertLanes(X86_64, Seq("-march=x86-64-v3"))(8, 16)
+    assertLanes(X86_64, Seq("-march=x86-64-v4"))(16)
   }
 
   @Test def linksOneSizeForOtherArchitectures(): Unit = {

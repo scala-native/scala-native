@@ -148,9 +148,7 @@ class GenericSimdTest {
           |object Test { def f = Simd.best(K)($arg) }"""
     def lambda(value: String) =
       s"""|object Test {
-          |  def f(xs: Array[Int]) = Simd.best(xs) {
-          |    (s, xs) => $value
-          |  }
+          |  def f = Simd.best[Int] { s => $value }
           |}"""
     val rejected = assertRejected("Simd.best cannot take or return") _
     rejected(kernel("Int32x4", "Int", "Int32x4.zero", "1"))
@@ -166,10 +164,8 @@ class GenericSimdTest {
   @Test def rejectsLambdasInInlineMethods(): Unit =
     assertRejected("N is not a constant type") {
       """|object Test {
-         |  inline def f(xs: Array[Int]): Int = Simd.best(xs) {
-         |    (s, xs) => s.lanes
-         |  }
-         |  def g(xs: Array[Int]): Int = f(xs)
+         |  inline def f: Int = Simd.best[Int] { s => s.lanes }
+         |  def g: Int = f
          |}"""
     }
 

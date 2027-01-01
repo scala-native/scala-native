@@ -12,7 +12,6 @@ package scala.scalanative
 package simd
 
 import scala.annotation.targetName
-import scala.compiletime.constValue
 
 import scala.scalanative.unsafe.Ptr
 import scala.scalanative.unsigned.{UByte, UInt, ULong, UShort}
@@ -29,7 +28,7 @@ sealed trait SimdShape[T <: Lane] {
   type N <: Lanes
 
   /** The number of lanes. */
-  inline def lanes: Int = constValue[N]
+  inline def lanes: Int = Simd.lanes[N]
 
   /** A vector with the same value in all lanes. */
   inline def splat(value: T): Simd[N, T] = Simd.splat[N, T](value)
@@ -49,20 +48,27 @@ sealed trait SimdShape[T <: Lane] {
   inline def load(array: IArray[Bits[T]], offset: Int): Simd[N, T] = Simd.load[N, T](array, offset)
 }
 
-/** The shape passed by `Simd.best`. */
-private[scalanative] final class SimdShapeOf[M <: Lanes, T <: Lane] extends SimdShape[T] {
+private[scalanative] sealed class SimdShapeOf[M <: Lanes, T <: Lane] extends SimdShape[T] {
   type N = M
 }
 
-/** Methods of `Simd` for a given shape. */
-private[scalanative] sealed abstract class SimdCompanion[M <: Lanes, T <: Lane] extends SimdShape[T] {
-  type N = M
+/** `Simd.best` for a given type of lanes, separate from it to infer the result. */
+private[scalanative] final class SimdBest[T <: Lane] {
+  // Transparent, so that the shape is known before operations in the code are
+  // expanded
+  transparent inline def apply[R](inline code: Shape[T] => R): R =
+    Simd.runOnCpu[R](
+      code(new SimdShapeOf[LanesIn512[T], T]),
+      code(new SimdShapeOf[LanesIn256[T], T]),
+      code(new SimdShapeOf[LanesIn128[T], T])
+    )
 }
+
 % for (V, kind, B, _, n) in vectors:
 %   T = lane_type(kind, B)
 
 type ${V} = Simd[${n}, ${T}]
-object ${V} extends SimdCompanion[${n}, ${T}] {
+object ${V} extends SimdShapeOf[${n}, ${T}] {
   inline def apply(${', '.join('v%d: %s' % (i, T) for i in range(n))}): ${V} =
     Simd[${n}, ${T}](${', '.join('v%d' % i for i in range(n))})
 }
