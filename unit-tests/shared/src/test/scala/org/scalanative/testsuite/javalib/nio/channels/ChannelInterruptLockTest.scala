@@ -7,6 +7,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import org.junit.Assert._
 import org.junit.Test
 
+import scala.scalanative.junit.utils.AssumesHelper._
+
 /* Interrupting a thread that waits for a lock the channel's close also takes:
  * the close runs on the interrupting thread and must not deadlock with the
  * interrupted thread once that one gets the lock.
@@ -17,6 +19,7 @@ class ChannelInterruptLockTest {
   private val lo = InetAddress.getByName("127.0.0.1")
 
   @Test def interruptWhileWaitingForStateLock(): Unit = {
+    assumeMultithreadingIsEnabled()
     val peer = DatagramChannel.open()
     try {
       peer.bind(new InetSocketAddress(lo, 0))

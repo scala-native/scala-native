@@ -248,14 +248,14 @@ class MulticastChannelTest {
   @Test def blockAndUnblockRules(): Unit = withChannel { ch =>
     val k = ch.join(group(), iface)
     val src = InetAddress.getByName("10.1.2.3")
-    try {
-      assertSame(k, k.block(src))
+    val filtering =
+      try { assertSame(k, k.block(src)); true }
+      catch { case _: UnsupportedOperationException => false }
+    if (filtering) {
       k.block(src) // already blocked: no effect
       assertThrows(classOf[IllegalArgumentException], k.block(group()))
       assertSame(k, k.unblock(src))
       assertThrows(classOf[IllegalStateException], k.unblock(src))
-    } catch {
-      case _: UnsupportedOperationException => () // no source filtering
     }
     k.drop()
     assertThrows(classOf[IllegalStateException], k.block(src))

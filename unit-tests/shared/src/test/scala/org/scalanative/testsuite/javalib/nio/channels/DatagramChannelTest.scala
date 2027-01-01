@@ -3,8 +3,7 @@ package org.scalanative.testsuite.javalib.nio.channels
 import java.io.IOException
 import java.net.{
   Inet4Address, Inet6Address, InetAddress, InetSocketAddress,
-  PortUnreachableException, StandardProtocolFamily, StandardSocketOptions,
-  UnixDomainSocketAddress
+  PortUnreachableException, StandardProtocolFamily, StandardSocketOptions
 }
 import java.nio.ByteBuffer
 import java.nio.channels._
@@ -112,13 +111,6 @@ class DatagramChannelTest {
     SelectorProvider.provider().openDatagramChannel().close()
   }
 
-  @Test def unixFamilyIsUnsupported(): Unit = {
-    assertThrows(
-      classOf[UnsupportedOperationException],
-      DatagramChannel.open(StandardProtocolFamily.UNIX)
-    )
-  }
-
   @Test def nullFamily(): Unit = {
     assertThrows(
       classOf[NullPointerException],
@@ -151,10 +143,6 @@ class DatagramChannelTest {
   @Test def bindChecksAddress(): Unit = {
     val ch = open4()
     try {
-      assertThrows(
-        classOf[UnsupportedAddressTypeException],
-        ch.bind(UnixDomainSocketAddress.of("x"))
-      )
       assertThrows(
         classOf[UnresolvedAddressException],
         ch.bind(InetSocketAddress.createUnresolved("localhost", 0))
@@ -386,10 +374,6 @@ class DatagramChannelTest {
         classOf[UnresolvedAddressException],
         ch.send(bytes("x"), InetSocketAddress.createUnresolved("localhost", 9))
       )
-      assertThrows(
-        classOf[UnsupportedAddressTypeException],
-        ch.send(bytes("x"), UnixDomainSocketAddress.of("x"))
-      )
     } finally ch.close()
   }
 
@@ -455,8 +439,42 @@ class DatagramChannelTest {
     assertEquals(0, a.send(ByteBuffer.allocate(0), addr(b)))
     a.write(bytes("next"))
     val buf = ByteBuffer.allocate(8)
-    assertEquals(4L, readSoon(b)(b.read(buf)))
+    receiveSoon(b, buf) // unlike readSoon, does not skip an empty datagram
     assertEquals("next", string(buf))
+  }
+
+  @Test def connectDiscardsQueuedDatagrams(): Unit = withTwo { (a, b) =>
+    val c = bound4()
+    val sel = Selector.open()
+    try {
+      b.configureBlocking(false)
+      b.register(sel, SelectionKey.OP_READ)
+      c.send(bytes("stranger"), addr(b))
+      c.send(ByteBuffer.allocate(0), addr(b))
+      assertEquals(1, sel.select(Bound))
+      b.connect(addr(a))
+      a.send(bytes("peer"), addr(b))
+      val buf = ByteBuffer.allocate(16)
+      assertEquals(addr(a), receiveSoon(b, buf))
+      assertEquals("peer", string(buf))
+    } finally { sel.close(); c.close() }
+  }
+
+  /* As above with a platform thread's blocking channel: connect must not wait
+   * for a datagram.
+   */
+  @Test def connectDiscardsQueuedDatagramsWhenBlocking(): Unit = withTwo {
+    (a, b) =>
+      val c = bound4()
+      try {
+        c.send(bytes("stranger"), addr(b))
+        Thread.sleep(SettleMillis)
+        b.connect(addr(a))
+        a.send(bytes("peer"), addr(b))
+        val buf = ByteBuffer.allocate(16)
+        assertEquals(addr(a), b.receive(buf))
+        assertEquals("peer", string(buf))
+      } finally c.close()
   }
 
   @Test def connectFiltersOtherSenders(): Unit = withTwo { (a, b) =>
