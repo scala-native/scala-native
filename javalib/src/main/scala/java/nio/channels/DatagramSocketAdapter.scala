@@ -6,6 +6,7 @@ import java.net._
 import java.nio.channels.spi.SelectorProvider
 import java.util.{Set => JSet}
 
+import scala.scalanative.meta.LinktimeInfo.isFreeBSD
 import scala.scalanative.nio.net.{Net, NetOptions}
 
 private[java] object DatagramSocketAdapters {
@@ -36,11 +37,13 @@ private[java] object DatagramSocketAdapters {
  * interrupt closes the socket). Channel exceptions become java.net ones.
  */
 private[channels] final class DatagramSocketAdapter(
-    ch: DatagramChannelImpl,
+    channel: DatagramChannelImpl,
     channelRules: Boolean
 ) extends DatagramSocket(null: DatagramSocket)
     with Interruptible {
 
+  // Replaced at most once, by an IPv4 channel: see joinOnIPv4.
+  @volatile private var ch = channel
   @volatile private var timeout = 0
   @volatile private var closedByInterrupt = false
 
@@ -61,6 +64,13 @@ private[channels] final class DatagramSocketAdapter(
     case _: ClosedChannelException                     => closedException()
     case r: RuntimeException => SocketAdapters.translate(r)
     case _                   => e
+  }
+
+  /* Runs `op` on the channel, again if it was closed by its replacement. */
+  @inline private def onChannel[T](op: DatagramChannelImpl => T): T = {
+    val c = ch
+    try op(c)
+    catch { case _: ClosedChannelException if ch ne c => op(ch) }
   }
 
   /* State and option calls. */
@@ -84,8 +94,7 @@ private[channels] final class DatagramSocketAdapter(
 
   private[java] def onInterrupt(thread: Thread): Unit = {
     closedByInterrupt = true
-    try ch.close()
-    catch { case _: IOException => () }
+    close()
   }
 
   // ---------------------------------------------------------------------------
@@ -102,7 +111,15 @@ private[channels] final class DatagramSocketAdapter(
       case _ => throw new IllegalArgumentException("Unsupported address type")
     }
     ensureOpen()
-    mapped(ch.bind(isa))
+    mapped(onChannel { c =>
+      // The replacement takes no IPv6 wildcard.
+      val local =
+        if ((c ne channel) && isa != null &&
+            isa.getAddress.isAnyLocalAddress())
+          Net.anyAddress(ipv6 = false, isa.getPort)
+        else isa
+      c.bind(local)
+    })
   }
 
   override def connect(address: InetAddress, port: Int): Unit = {
@@ -124,10 +141,10 @@ private[channels] final class DatagramSocketAdapter(
    * closed one does nothing, as on the JVM.
    */
   private def connectTo(isa: InetSocketAddress): Unit =
-    if (ch.isOpen()) mapped {
-      if (ch.isConnected()) ch.disconnect()
-      ch.socketConnect(isa, channelRules)
-    }
+    if (ch.isOpen()) mapped(onChannel { c =>
+      if (c.isConnected()) c.disconnect()
+      c.socketConnect(isa, channelRules)
+    })
 
   override def disconnect(): Unit =
     if (ch.isOpen()) {
@@ -178,14 +195,18 @@ private[channels] final class DatagramSocketAdapter(
   override def send(p: DatagramPacket): Unit = {
     ensureOpen()
     p.synchronized {
-      io(ch.socketSend(p, channelRules))
+      io(onChannel(_.socketSend(p, channelRules)))
     }
   }
 
   override def receive(p: DatagramPacket): Unit = {
     ensureOpen()
     p.synchronized {
-      io(ch.socketReceive(p, p.receiveLength(), timeout, channelRules))
+      io(
+        onChannel(
+          _.socketReceive(p, p.receiveLength(), timeout, channelRules)
+        )
+      )
     }
   }
 
@@ -205,12 +226,12 @@ private[channels] final class DatagramSocketAdapter(
 
   private def set[T](name: SocketOption[T], value: T): Unit = {
     ensureOpen()
-    mapped(ch.setOption(name, value))
+    mapped(onChannel { c => c.setOption(name, value); () })
   }
 
   private def get[T](name: SocketOption[T]): T = {
     ensureOpen()
-    mapped(ch.getOption(name))
+    mapped(onChannel(_.getOption(name)))
   }
 
   override def setSendBufferSize(size: Int): Unit = {
@@ -296,8 +317,28 @@ private[channels] final class DatagramSocketAdapter(
     val ni = interfaceFor(netIf)
     if (ch.socketMembership(g, ni) != null)
       throw new SocketException("Already a member of the group")
-    mapped(ch.socketJoin(g, ni))
+    mapped {
+      val c = ch
+      try onChannel(_.socketJoin(g, ni))
+      catch {
+        case e @ (_: SocketException | _: UnsupportedOperationException) =>
+          if (!joinOnIPv4(c, g, ni)) throw e
+      }
+    }
   }
+
+  /* After a failed join on `c`. */
+  private def joinOnIPv4(
+      c: DatagramChannelImpl,
+      g: InetAddress,
+      ni: NetworkInterface
+  ): Boolean =
+    if (isFreeBSD) {
+      if (ch ne c) { ch.socketJoin(g, ni); true } // replaced meanwhile
+      else
+        !channelRules && g.isInstanceOf[Inet4Address] &&
+          c.handOverToIPv4(g, ni)(ch = _)
+    } else false
 
   override def leaveGroup(
       mcastaddr: SocketAddress,
@@ -313,9 +354,13 @@ private[channels] final class DatagramSocketAdapter(
   // ---------------------------------------------------------------------------
   // Lifecycle
 
-  override def close(): Unit =
-    try ch.close()
-    catch { case _: IOException => () }
+  override def close(): Unit = {
+    val c = ch
+    try {
+      c.close()
+      if (ch ne c) ch.close()
+    } catch { case _: IOException => () }
+  }
 
   override def isClosed(): Boolean = !ch.isOpen()
 

@@ -250,6 +250,72 @@ private[channels] final class DatagramChannelImpl private (
     found
   }
 
+  /** Hands over to an IPv4 channel with the same binding and options that has
+   *  joined `group`: FreeBSD before 16 cannot join IPv4 groups on IPv6 sockets,
+   *  see ip6(4). `publish` gets the new channel before this one closes, so an
+   *  operation that fails here as closed can run there. Datagrams queued here
+   *  are lost. Returns false, with nothing changed, if connected, a member of a
+   *  group or bound to an IPv6 address, or if the new channel cannot join.
+   */
+  private[channels] def handOverToIPv4(
+      group: InetAddress,
+      interf: NetworkInterface
+  )(publish: DatagramChannelImpl => Unit): Boolean = {
+    val next = locked(stateLock) {
+      val bound = localAddr
+      val canMove = ipv6 && remoteAddr == null && memberships.isEmpty() &&
+        (bound == null || bound.getAddress.isAnyLocalAddress() ||
+        bound.getAddress.isInstanceOf[Inet4Address])
+      val ch = if (canMove) ipv4Copy(bound, group, interf) else null
+      if (ch != null) {
+        publish(ch)
+        nfd.close() // operations waiting for stateLock fail as closed
+      }
+      ch
+    }
+    if (next != null) {
+      if (!isOpen()) next.close() // closed meanwhile
+      close()
+    }
+    next != null
+  }
+
+  // Under stateLock.
+  private def ipv4Copy(
+      bound: InetSocketAddress,
+      group: InetAddress,
+      interf: NetworkInterface
+  ): DatagramChannelImpl = {
+    import StandardSocketOptions.{IP_MULTICAST_IF, SO_REUSEPORT}
+    def copy[T](name: SocketOption[T], to: DatagramChannelImpl): Unit =
+      if (name != IP_MULTICAST_IF || multicastIf != null)
+        to.setOption(name, getOption(name))
+
+    val shared = getOption(SO_REUSEPORT)
+    val ch = DatagramChannelImpl.open(provider, Net.Family.Inet)
+    try {
+      NetDatagram.options.forEach(copy(_, ch))
+      if (bound != null) {
+        // For a moment both sockets have the port.
+        setOption(SO_REUSEPORT, java.lang.Boolean.TRUE)
+        ch.setOption(SO_REUSEPORT, java.lang.Boolean.TRUE)
+        ch.bind(
+          if (bound.getAddress.isAnyLocalAddress())
+            Net.anyAddress(ipv6 = false, bound.getPort)
+          else bound
+        )
+      }
+      ch.setOption(SO_REUSEPORT, shared)
+      ch.socketJoin(group, interf)
+      ch
+    } catch {
+      case _: Exception =>
+        ch.close()
+        if (isOpen()) setOption(SO_REUSEPORT, shared)
+        null
+    }
+  }
+
   // Connection
 
   def isConnected(): Boolean = remoteAddr != null && isOpen()

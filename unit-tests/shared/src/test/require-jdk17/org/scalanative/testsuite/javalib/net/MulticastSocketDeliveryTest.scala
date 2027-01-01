@@ -3,6 +3,7 @@ package org.scalanative.testsuite.javalib.net
 import java.io.IOException
 import java.net._
 import java.nio.channels.DatagramChannel
+import java.util.concurrent.{CompletableFuture, TimeUnit}
 
 import org.junit.Assert._
 import org.junit.Assume._
@@ -10,6 +11,8 @@ import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 import org.scalanative.testsuite.utils.Platform
+
+import scala.scalanative.junit.utils.AssumesHelper.assumeMultithreadingIsEnabled
 
 /* MulticastSocket memberships deliver datagrams: both joinGroup forms, the
  * interface and loopback options, and the deprecated forms. Skips when the
@@ -182,6 +185,48 @@ class MulticastSocketDeliveryTest {
       ds.leaveGroup(g, null)
       assertThrows(classOf[SocketException], ds.leaveGroup(g, null))
     } finally ch.close()
+  }
+
+  @Test def joinGroupBeforeBind(): Unit = {
+    val ni = assumeIface()
+    assumeDelivery(ni)
+    val g = group()
+    val rx = new MulticastSocket(null: SocketAddress)
+    val tx = sender(ni)
+    try {
+      rx.setTimeToLive(5)
+      rx.joinGroup(new InetSocketAddress(g, 0), ni)
+      assertFalse(rx.isBound())
+      rx.bind(new InetSocketAddress(0))
+      assertEquals(5, rx.getTimeToLive())
+      sendOrSkip(tx, "bound", new InetSocketAddress(g, rx.getLocalPort()))
+      assertEquals("bound", poll(rx, 5000))
+    } finally { rx.close(); tx.close() }
+  }
+
+  @Test def joinGroupDuringReceive(): Unit = {
+    assumeMultithreadingIsEnabled()
+    val ni = assumeIface()
+    assumeDelivery(ni)
+    val g = group()
+    val rx = new MulticastSocket(0)
+    val tx = sender(ni)
+    try {
+      val port = rx.getLocalPort()
+      val got = new CompletableFuture[String]()
+      val receiver = new Thread(() => {
+        try got.complete(poll(rx, 10000))
+        catch { case e: Throwable => got.completeExceptionally(e) }
+        ()
+      })
+      receiver.setDaemon(true)
+      receiver.start()
+      Thread.sleep(200) // most likely blocked in receive now
+      rx.joinGroup(new InetSocketAddress(g, 0), ni)
+      assertEquals(port, rx.getLocalPort())
+      sendOrSkip(tx, "late", new InetSocketAddress(g, port))
+      assertEquals("late", got.get(15, TimeUnit.SECONDS))
+    } finally { rx.close(); tx.close() }
   }
 
   @Test def loopbackModeDisablesLoopback(): Unit = {
