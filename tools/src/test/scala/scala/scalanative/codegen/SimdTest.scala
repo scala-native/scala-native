@@ -22,7 +22,8 @@ class SimdTest extends CodeGenSpec {
   private def llvmIR(
       triple: String,
       mode: Mode = Mode.debug,
-      options: Seq[String] = Nil
+      options: Seq[String] = Nil,
+      optimize: Boolean = true
   )(code: String): CodeGenSpec.EmittedIr =
     codegen(
       entry = "Test",
@@ -30,6 +31,7 @@ class SimdTest extends CodeGenSpec {
       setupConfig = _.withTargetTriple(triple)
         .withMode(mode)
         .withCompileOptions(options)
+        .withOptimize(optimize)
     ) {
       case (_, _, outfiles) =>
         emittedIr(outfiles)
@@ -395,6 +397,43 @@ class SimdTest extends CodeGenSpec {
       val featured = functionLines(ir, "5Test$D8featured")
       assertContains(featured, "add <4 x i32>")
       assertFalse(mode.toString, featured.exists(_.contains("D6helper")))
+    }
+
+  // All of these are calls of methods in Scala 2, in Scala 3 only the ones
+  // implemented with intrinsics of LLVM
+  @Test def operationsAreInlinedWithoutOptimizer(): Unit =
+    for {
+      triple <- Seq(Linux, X86_64)
+      mode <- Seq(Mode.debug, Mode.releaseFast)
+    } {
+      val ir = llvmIR(triple, mode, optimize = false) {
+        """|object Test {
+           |  @noinline @targetFeatures(X86.avx2)
+           |  def featured(xs: Array[Int], fs: Array[Float]): Int = {
+           |    val a = Int32x8.load(xs, 0)
+           |    val b = (a.max(a << 1) + a).saturatingAdd(a)
+           |    val f = Float32x8.load(fs, 0)
+           |    f.fma(f, f.sqrt).min(f).store(fs, 0)
+           |    b.asUInt8x32.swizzle(b.asUInt8x32).asInt32x8.store(xs, 0)
+           |    (b > a).select(b, a).sum + b.reduceMax + b(3)
+           |  }
+           |  @noinline def plain(xs: Array[Int]): Int = Int32x8.load(xs, 0).sum
+           |  def main(args: Array[String]): Unit =
+           |    println(featured(new Array(8), new Array(8)) + plain(new Array(8)))
+           |}"""
+      }
+      def callsWithVectors(name: String) =
+        functionLines(ir, name).filter { line =>
+          line.contains("call ") && line.contains("<8 x ") &&
+          !line.contains("@llvm.")
+        }
+      assertEquals(
+        s"$triple, $mode",
+        Nil,
+        callsWithVectors("5Test$D8featured").toList
+      )
+      // Other methods are left as they are
+      assertTrue(callsWithVectors("5Test$D5plain").nonEmpty)
     }
 
   @Test def methodsWithFeaturesCallIntrinsics(): Unit =

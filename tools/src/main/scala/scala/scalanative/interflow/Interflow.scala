@@ -227,6 +227,34 @@ object Interflow {
       .map(_ => interflow.result())
   }
 
+  private[scalanative] def hasMethodsWithTargetFeatures(
+      analysis: ReachabilityAnalysis.Result
+  ): Boolean = analysis.defns.exists(_.attrs.targetFeatures.nonEmpty)
+
+  /** Used instead of `optimize` when the optimizer is disabled. Methods with
+   *  target features cannot call ones that take or return vectors the CPU may
+   *  have no registers for, see [[codegen.VectorPassing]]. Operations on
+   *  vectors are such methods, so they have to be inlined in every build.
+   */
+  private[scalanative] def inlineIntoMethodsWithTargetFeatures(
+      config: build.Config,
+      analysis: ReachabilityAnalysis.Result
+  )(implicit ec: ExecutionContext): Future[Seq[nir.Defn]] = {
+    // Debug builds inline only what has to be, and visit methods independently
+    // of each other
+    val interflow = new Interflow(
+      config.withCompilerConfig(_.withMode(build.Mode.Debug))
+    )(analysis)
+    analysis.defns.foreach {
+      case defn: nir.Defn.Define if defn.attrs.targetFeatures.nonEmpty =>
+        interflow.visitRoot(defn.name)
+      case _ => ()
+    }
+    interflow
+      .visitLoop()
+      .map(_ => interflow.result())
+  }
+
   private[scalanative] object LLVMIntrinsics {
     private val externAttrs = nir.Attrs.None.withIsExtern(true)
     private val LLVMI =

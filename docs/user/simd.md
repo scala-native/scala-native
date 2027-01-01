@@ -244,7 +244,4 @@ such methods.
   values.
 - On targets other than x86-64 and AArch64 a method with `@targetFeatures` cannot
   take or return any vectors, or call methods that do, as with
-  [wide vectors](#wide-vectors) on x86-64. LLVM intrinsics can be called. Builds
-  with the optimizer disabled do not inline, so operations on vectors are such
-  calls too: all of them in Scala 2, in Scala 3 `min`, `max`, `sqrt`, `fma`,
-  reductions, saturating operations and `swizzle`.
+  [wide vectors](#wide-vectors) on x86-64. LLVM intrinsics can be called.
