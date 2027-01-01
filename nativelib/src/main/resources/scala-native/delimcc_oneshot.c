@@ -1354,7 +1354,9 @@ static void collectUnreachable(size_t limit) {
     scalanative_GC_collect();
     size_t raised = atomic_load(&capturedLimit);
     while (scalanative_GC_completed_mark_cycle() == cycle) {
-        // Fails when another thread claimed the raised limit meanwhile.
+        // Fails when another thread claimed the raised limit meanwhile. Retried
+        // then, as that thread lowers the limit only to the one it claimed. If
+        // both collections were refused, the limit would stay doubled.
         if (raised <= limit ||
             atomic_compare_exchange_strong(&capturedLimit, &raised, limit))
             return;
