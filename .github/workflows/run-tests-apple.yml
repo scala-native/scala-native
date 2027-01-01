@@ -36,6 +36,14 @@ jobs:
       - name: Run unit tests
         timeout-minutes: 60
         run: sbt "tests3/test"
+      # A hung test outlives the step that timed out
+      - name: Print stacks of stuck test processes
+        if: failure()
+        run: |
+          for pid in $(pgrep -x tests-test); do
+            sample "$pid" 1 -mayDie -file /dev/stdout || true
+            lsof -nP -a -p "$pid" -i || true
+          done
 
   # There is no way to execute binaries built for physical devices in the CI,
   # tvOS and watchOS have no simulator launcher yet. Ensure at least that the
