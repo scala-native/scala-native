@@ -31,6 +31,60 @@ the minimal data your application needs; reducing the size of the application.
 [scala-java-locales](https://github.com/cquiroz/scala-java-locales) provides a native, JVM and JS
 implementation of `java.util.Locale`
 
+## Message digests (`java.security`)
+
+`MessageDigest.getInstance` always finds these algorithms: `MD5`, `SHA-1`,
+`SHA-224`, `SHA-256`, `SHA-384`, `SHA-512`, `SHA-512/224` and `SHA-512/256`. The
+aliases and object identifiers which the JDK accepts work too. SHA-3, SHAKE and
+MD2 are not included.
+
+There are known ways to create collisions of MD5 and SHA-1. Use them only where
+an existing format or protocol requires it.
+
+SHA-1 and SHA-2 use instructions of the CPU where it has them: all of them on
+AArch64, SHA-1, SHA-224 and SHA-256 on x86-64. See
+[CPU features](../user/cpu-features.md) for how the CPU is checked.
+
+Differences from the JDK:
+
+-   These digests do not belong to any provider: `getProvider()` returns `null`,
+    and there is no provider named `SUN`.
+-   They come before the installed providers. A provider with its own `SHA-256`
+    is used only when it is passed to `getInstance`, by its name or as an
+    object.
+
+Other algorithms can come from a `java.security.Provider`, installed with
+`Security.addProvider` or found as a [service](service_providers):
+
+``` scala
+nativeConfig ~= { config =>
+  config.withServiceProviders(
+    config.serviceProviders +
+      ("java.security.Provider" -> Seq("com.example.MyProvider"))
+  )
+}
+```
+
+The provider adds a `Provider.Service` for each algorithm with `putService`. Its
+`newInstance` method should be overridden to create the implementation, a
+`MessageDigest` or a `MessageDigestSpi`:
+
+``` scala
+class MyProvider extends Provider("MyProvider", "1.0", "My digests") {
+  putService(
+    new Provider.Service(
+      this, "MessageDigest", "MY-HASH", "com.example.MyHash", null, null
+    ) {
+      override def newInstance(parameter: Object): Object = new MyHash()
+    }
+  )
+}
+```
+
+Algorithms which a provider registers as properties, with
+`put("MessageDigest.MY-HASH", "com.example.MyHash")`, are not found.
+`Security` has no security properties and no filters of providers.
+
 ## Regular expressions (java.util.regex)
 
 Scala Native implements `java.util.regex`-compatible API
