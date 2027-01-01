@@ -639,7 +639,7 @@ final class _String()
     import Intrinsics._
     val count = this.count // spares a load of the field for each char
     val src = utf16Raw(offset)
-    val length = StringCoding.utf8Length(fromRawPtr(src), count.toCSize)
+    val length = _String.utf8Length(src, count)
     if (length > Int.MaxValue)
       throw new OutOfMemoryError("Required array size too large")
     val size = length.toInt
@@ -2284,9 +2284,7 @@ object _String {
   // char at `u`, or `len`
   private def latin1MismatchUtf16(l: RawPtr, u: RawPtr, len: Int): Int =
     if (len >= BulkThreshold)
-      StringCoding
-        .latin1MismatchUtf16(fromRawPtr(l), fromRawPtr(u), len.toCSize)
-        .toInt
+      StringCoding.latin1MismatchUtf16(l, u, len)
     else {
       import Intrinsics._
       var i = 0
@@ -2461,8 +2459,8 @@ object _String {
     isLatin1(RuntimeArray.unsafeElemRawPtr(src, from, UTF16), len)
   }
 
-  // Below this length the C bulk loops cost more than they save
-  private final val BulkThreshold = 32
+  // Shorter strings are handled here, without vectors
+  private final val BulkThreshold = StringCoding.MinLength
 
   // Widens `len` Latin1 bytes at `src` into `dst` from `dstIndex`
   private def inflate(
@@ -2475,7 +2473,7 @@ object _String {
     checkRange(dst.length, dstIndex, len)
     val dstRaw = RuntimeArray.unsafeElemRawPtr(dst, dstIndex, UTF16)
     if (len >= BulkThreshold)
-      StringCoding.inflate(fromRawPtr(src), fromRawPtr(dstRaw), len.toCSize)
+      StringCoding.inflate(src, dstRaw, len)
     else {
       var i = 0
       if (widen4Aligned(src, dstRaw))
@@ -2511,7 +2509,7 @@ object _String {
   private def narrow(src: RawPtr, dst: RawPtr, len: Int): Unit = {
     import Intrinsics._
     if (len >= BulkThreshold)
-      StringCoding.narrow(fromRawPtr(src), fromRawPtr(dst), len.toCSize)
+      StringCoding.narrow(src, dst, len)
     else {
       var i = 0
       while (i <= len - 4) {
@@ -2549,7 +2547,7 @@ object _String {
   // Whether all `len` chars at `src` are <= 0xFF
   private def isLatin1(src: RawPtr, len: Int): scala.Boolean =
     if (len >= BulkThreshold)
-      StringCoding.isLatin1(fromRawPtr(src), len.toCSize)
+      StringCoding.isLatin1(src, len)
     else {
       import Intrinsics._
       var acc = 0
@@ -2569,7 +2567,7 @@ object _String {
   // Length of the run of bytes below 0x80 at the start of the `len` at `raw`
   private def asciiPrefix(raw: RawPtr, len: Int): Int =
     if (len >= BulkThreshold)
-      StringCoding.asciiPrefix(fromRawPtr(raw), len.toCSize).toInt
+      StringCoding.asciiPrefix(raw, len)
     else {
       import Intrinsics._
       var i = 0
@@ -2586,7 +2584,7 @@ object _String {
    */
   private def utf8Latin1Length(raw: RawPtr, len: Int): Int =
     if (len >= BulkThreshold)
-      StringCoding.utf8Latin1Length(fromRawPtr(raw), len.toCSize).toInt
+      StringCoding.utf8Latin1Length(raw, len)
     else {
       import Intrinsics._
       @alwaysinline def byteAt(i: Int): Int = loadByte(elemRawPtr(raw, i))
@@ -2615,14 +2613,7 @@ object _String {
       dstLen: Int
   ): Int =
     if (len >= BulkThreshold)
-      StringCoding
-        .utf8ToLatin1(
-          fromRawPtr(src),
-          len.toCSize,
-          fromRawPtr(dst),
-          dstLen.toCSize
-        )
-        .toInt
+      StringCoding.utf8ToLatin1(src, len, dst, dstLen)
     else {
       import Intrinsics._
       @alwaysinline def byteAt(i: Int): Int = loadByte(elemRawPtr(src, i))
@@ -2647,7 +2638,7 @@ object _String {
   // Number of the `len` bytes at `raw` that are 0x80 or above
   private def countHigh(raw: RawPtr, len: Int): Int =
     if (len >= BulkThreshold)
-      StringCoding.countHigh(fromRawPtr(raw), len.toCSize).toInt
+      StringCoding.countHigh(raw, len)
     else {
       var n = 0
       var i = 0
@@ -2656,6 +2647,28 @@ object _String {
         i += 1
       }
       n
+    }
+
+  /* Number of bytes that the `len` chars at `src` take in UTF-8, if each
+   * surrogate that is not part of a pair becomes '?'.
+   */
+  private def utf8Length(src: RawPtr, len: Int): scala.Long =
+    if (len >= BulkThreshold) StringCoding.utf8Length(src, len)
+    else {
+      var n = 0
+      var afterHigh = false
+      var i = 0
+      while (i < len) {
+        val c = Intrinsics.loadChar(charPtr(src, i))
+        if (c < 0x80) n += 1
+        else if (c < 0x800) n += 2
+        else if (!Character.isSurrogate(c)) n += 3
+        else if (afterHigh && Character.isLowSurrogate(c)) n += 3 // 4 in all
+        else n += 1
+        afterHigh = Character.isHighSurrogate(c)
+        i += 1
+      }
+      n.toLong
     }
 
   /* Whether the `len` bytes at `raw` are the Latin1 chars they encode in
@@ -2733,47 +2746,4 @@ object _String {
     s.asInstanceOf[String]
   @inline private[lang] implicit def string2_string(s: String): _String =
     s.asInstanceOf[_String]
-}
-
-@extern
-@define("__SCALANATIVE_JAVALIB_STRING_CODING")
-private[lang] object StringCoding {
-  @name("scalanative_string_inflate")
-  def inflate(src: Ptr[scala.Byte], dst: Ptr[scala.Byte], len: CSize): Unit =
-    extern
-
-  @name("scalanative_string_narrow")
-  def narrow(src: Ptr[scala.Byte], dst: Ptr[scala.Byte], len: CSize): Unit =
-    extern
-
-  @name("scalanative_string_ascii_prefix")
-  def asciiPrefix(src: Ptr[scala.Byte], len: CSize): CSize = extern
-
-  @name("scalanative_string_utf8_latin1_length")
-  def utf8Latin1Length(src: Ptr[scala.Byte], len: CSize): CSSize = extern
-
-  @name("scalanative_string_utf8_to_latin1")
-  def utf8ToLatin1(
-      src: Ptr[scala.Byte],
-      len: CSize,
-      dst: Ptr[scala.Byte],
-      dstLen: CSize
-  ): CSSize =
-    extern
-
-  @name("scalanative_string_count_high")
-  def countHigh(src: Ptr[scala.Byte], len: CSize): CSize = extern
-
-  @name("scalanative_string_utf8_length")
-  def utf8Length(src: Ptr[scala.Byte], len: CSize): scala.Long = extern
-
-  @name("scalanative_string_latin1_mismatch_utf16")
-  def latin1MismatchUtf16(
-      l: Ptr[scala.Byte],
-      u: Ptr[scala.Byte],
-      len: CSize
-  ): CSize = extern
-
-  @name("scalanative_string_is_latin1")
-  def isLatin1(src: Ptr[scala.Byte], len: CSize): scala.Boolean = extern
 }
