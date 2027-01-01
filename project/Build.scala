@@ -297,18 +297,24 @@ object Build {
   )
 
   /** Settings of programs that run the tools on Native. */
-  private lazy val nativeToolsConfig = nativeConfig ~= {
-    // LLDB formatter script, see `build.LLVM.embedLLDBScript`
-    _.withEmbedResources(true)
-      // Jars on the classpath are read through the zip file system
-      .withServiceProviders(
-        Map(
-          "java.nio.file.spi.FileSystemProvider" -> Seq(
-            "scala.scalanative.nio.fs.zip.ZipFileSystemProvider"
+  private lazy val nativeToolsConfig = Def.settings(
+    nativeConfig ~= {
+      // LLDB formatter script, see `build.LLVM.embedLLDBScript`
+      _.withEmbedResources(true)
+        // Jars on the classpath are read through the zip file system
+        .withServiceProviders(
+          Map(
+            "java.nio.file.spi.FileSystemProvider" -> Seq(
+              "scala.scalanative.nio.fs.zip.ZipFileSystemProvider"
+            )
           )
         )
-      )
-  }
+    },
+    // The heap grows up to the limit, by default the memory of the machine, which the tests share with sbt
+    Test / envVars += Def.uncached {
+      "GC_MAXIMUM_HEAP_SIZE" -> sys.env.getOrElse("GC_MAXIMUM_HEAP_SIZE", "4G")
+    }
+  )
 
   lazy val tools = MultiScalaProject("tools", platform = MultiScalaProject.Native, idNoSuffix = true)
     .settings(
