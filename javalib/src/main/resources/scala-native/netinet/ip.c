@@ -8,8 +8,4 @@
 #endif
 
 int scalanative_ip_multicast_ttl() { return IP_MULTICAST_TTL; }
-
-int scalanative_ip_add_membership() { return IP_ADD_MEMBERSHIP; }
-
-int scalanative_ip_drop_membership() { return IP_DROP_MEMBERSHIP; }
 #endif

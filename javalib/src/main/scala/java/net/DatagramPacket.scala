@@ -14,6 +14,19 @@ final class DatagramPacket(
     throw new IllegalArgumentException("Port out of range:" + port)
   }
 
+  /* The room for a received datagram: `length` becomes the size of the last
+   * datagram received, while this stays as setData/setLength left it.
+   */
+  private var bufLength: Int = length
+
+  private[java] def receiveLength(): Int = bufLength
+
+  private[java] def setReceived(count: Int, from: InetSocketAddress): Unit = {
+    this.length = count
+    this.address = from.getAddress
+    this.port = from.getPort
+  }
+
   def this(buff: Array[Byte], offset: Int, length: Int) =
     this(buff, offset, length, null, 0)
 
@@ -26,6 +39,19 @@ final class DatagramPacket(
   def this(buff: Array[Byte], length: Int, address: InetAddress, port: Int) =
     this(buff, 0, length, address, port)
 
+  def this(
+      buff: Array[Byte],
+      offset: Int,
+      length: Int,
+      address: SocketAddress
+  ) = {
+    this(buff, offset, length, null, 0)
+    setSocketAddress(address)
+  }
+
+  def this(buff: Array[Byte], length: Int, address: SocketAddress) =
+    this(buff, 0, length, address)
+
   def getAddress(): InetAddress = address
 
   def getPort(): Int = port
@@ -37,21 +63,26 @@ final class DatagramPacket(
   def getLength(): Int = length
 
   def setData(buff: Array[Byte], offset: Int, length: Int): Unit = {
-    if (length < 0 || offset < 0 || ((offset + length) > buf.length)) {
+    if (buff == null) {
+      throw new NullPointerException("null packet buffer")
+    }
+    if (length < 0 || offset < 0 || offset > buff.length - length) {
       throw new IllegalArgumentException("illegal length or offset");
     }
     this.buf = buff
-    this.offset = 0
+    this.offset = offset
     this.length = length
+    this.bufLength = length
   }
 
   def setData(buff: Array[Byte]): Unit = {
-    if (buf == null) {
+    if (buff == null) {
       throw new NullPointerException("null packet buffer")
     }
     this.buf = buff
     this.offset = 0
     this.length = buff.length
+    this.bufLength = buff.length
   }
 
   def setAddress(iaddr: InetAddress): Unit = {
@@ -86,6 +117,7 @@ final class DatagramPacket(
       throw new IllegalArgumentException("illegal length")
     }
     this.length = length
+    this.bufLength = length
   }
 
 }
