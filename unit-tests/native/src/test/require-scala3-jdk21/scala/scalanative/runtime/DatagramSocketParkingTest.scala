@@ -23,6 +23,17 @@ object DatagramSocketParkingTest {
 
   final val Bound = 60000L // ms
 
+  /* IPv6 if possible: macOS gives wildcard sockets of other tests ports that
+   * are taken on 127.0.0.1, and these sockets would get their datagrams.
+   */
+  def loopback(): InetAddress = {
+    val v6 = InetAddress.getByName("::1")
+    try { new DatagramSocket(new InetSocketAddress(v6, 0)).close(); v6 }
+    catch {
+      case _: java.io.IOException => InetAddress.getByName("127.0.0.1")
+    }
+  }
+
   def aliveThreads(): Int =
     NativeThread.Registry.aliveThreadsIterator.asScala.size
 }
@@ -36,7 +47,7 @@ class DatagramSocketParkingTest {
     val n = Math.min(wanted, (limit - 256).toInt)
     assumeTrue(s"fd limit $limit too low", n >= 300)
 
-    val lo = InetAddress.getByName("127.0.0.1")
+    val lo = loopback()
     val sockets = new scala.Array[DatagramSocket](n)
     val sender = new DatagramSocket(new InetSocketAddress(lo, 0))
     try {
