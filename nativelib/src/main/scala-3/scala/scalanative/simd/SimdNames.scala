@@ -11,57 +11,11 @@
 package scala.scalanative
 package simd
 
-import scala.annotation.targetName
-
-import scala.scalanative.unsafe.Ptr
 import scala.scalanative.unsigned.{UByte, UInt, ULong, UShort}
 
 import Simd._
 
 // Names of vectors that can be used also in Scala 2, where they are classes
-
-/** A shape of vectors with methods that create them, see [[Simd.Shape]]. It is not
- *  defined there to see `Simd` as users do.
- */
-sealed class SimdShape[M <: Lanes, T <: Lane] {
-  // Methods use the parameter instead of this type. Otherwise the inlined ones would
-  // keep a reference to the shape.
-
-  /** The number of lanes as a type. */
-  type N = M
-
-  /** The number of lanes. */
-  inline def lanes: Int = Simd.lanes[M]
-
-  /** A vector with the same value in all lanes. */
-  inline def splat(value: T): Simd[M, T] = Simd.splat[M, T](value)
-
-  inline def zero: Simd[M, T] = Simd.zero[M, T]
-
-  /** Reads the lanes from memory. */
-  inline def load(ptr: Ptr[T]): Simd[M, T] = Simd.load[M, T](ptr)
-
-  /** Reads the lanes from memory aligned to the size of the vector. */
-  inline def loadAligned(ptr: Ptr[T]): Simd[M, T] = Simd.loadAligned[M, T](ptr)
-
-  /** Reads the lanes from elements of an array starting at `offset`. */
-  inline def load(array: Array[Bits[T]], offset: Int): Simd[M, T] = Simd.load[M, T](array, offset)
-
-  @targetName("loadImmutable")
-  inline def load(array: IArray[Bits[T]], offset: Int): Simd[M, T] = Simd.load[M, T](array, offset)
-}
-
-/** `Simd.best` for a given type of lanes, separate from it to infer the result. */
-private[scalanative] final class SimdBest[T <: Lane] {
-  // Transparent, so that the shape is known before operations in the code are
-  // expanded
-  transparent inline def apply[R](inline code: Shape[T] => R): R =
-    Simd.runOnCpu[R](
-      code(new SimdShape[LanesIn512[T], T]),
-      code(new SimdShape[LanesIn256[T], T]),
-      code(new SimdShape[LanesIn128[T], T])
-    )
-}
 
 
 type Int8x8 = Simd[8, Byte]

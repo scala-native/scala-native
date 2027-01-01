@@ -53,6 +53,15 @@ private[scalanative] trait SimdOps {
   inline def zero[N <: Lanes, T <: Lane]: Simd[N, T] =
     Intrinsics.zero[Simd[N, T]]()
 
+  /** A vector with the index of each lane. */
+  private[scalanative] inline def indices[N <: Lanes, T <: Lane]: Simd[N, T] =
+    inline constValue[N] match {
+% for n in counts:
+      case ${n} =>
+        Intrinsics.make[Simd[N, T], Bits[T]](${', '.join('SimdLanes.bitsOf[T](%d)' % i for i in range(n))})
+% end
+    }
+
   /** The number of lanes as a value. */
   inline def lanes[N <: Lanes]: Int = constValue[N]
 
@@ -82,17 +91,7 @@ private[scalanative] trait SimdOps {
    *
    *  ```scala sc:compile
    *  def sum(xs: Array[Int]): Int =
-   *    Simd.best[Int] { (s: Simd.Shape[Int]) =>
-   *      var acc = s.zero
-   *      var i = 0
-   *      while (i <= xs.length - s.lanes) {
-   *        acc = acc + s.load(xs, i)
-   *        i += s.lanes
-   *      }
-   *      var result = acc.sum
-   *      while (i < xs.length) { result += xs(i); i += 1 }
-   *      result
-   *    }
+   *    Simd.best[Int] { s => s.fold(xs)(s.zero)(_ + _).sum }
    *  ```
    *
    *  The code has to be a literal function. It can use values defined outside of

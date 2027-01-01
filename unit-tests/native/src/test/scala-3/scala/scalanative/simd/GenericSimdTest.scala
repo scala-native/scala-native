@@ -1,10 +1,15 @@
 package scala.scalanative
 package simd
 
+import scala.reflect.ClassTag
+
 import org.junit.Assert._
 import org.junit.Test
 
+import org.scalanative.testsuite.utils.AssertThrows.assertThrows
+
 import scala.scalanative.meta.LinktimeInfo
+import scala.scalanative.runtime.SimdLanes.toBits
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 
@@ -252,6 +257,117 @@ class GenericSimdTest {
     for (i <- 0 until 64)
       assertEquals(((i + 200) & 0xff) >> 1, bytes(i).toInt)
   }
+
+  // No value is 0, as lanes without an element are. Floating point numbers are small, so
+  // that sums are exact
+  @Test def wholeArraysOfIntegers(): Unit = {
+    def value(i: Int) = i * 37 % 100 * 2 - 99
+    checkArrays[Byte](value(_).toByte, Byte.MaxValue)(_ < _)
+    checkArrays[Short](value(_).toShort, Short.MaxValue)(_ < _)
+    checkArrays[Int](value(_), Int.MaxValue)(_ < _)
+    checkArrays[Long](value(_).toLong, Long.MaxValue)(_ < _)
+  }
+
+  @Test def wholeArraysOfUnsignedIntegers(): Unit = {
+    checkArrays[UByte](i => (i * 74 + 1).toByte, UByte.MaxValue)(
+      _.toUByte < _.toUByte
+    )
+    checkArrays[UShort](i => (i * 4098 + 1).toShort, UShort.MaxValue)(
+      _.toUShort < _.toUShort
+    )
+    checkArrays[UInt](i => i * 0x12345678 + 1, UInt.MaxValue)(
+      _.toUInt < _.toUInt
+    )
+    checkArrays[ULong](i => i * 0x123456789abcdeeL + 1, ULong.MaxValue)(
+      _.toULong < _.toULong
+    )
+  }
+
+  @Test def wholeArraysOfFloatingPointNumbers(): Unit = {
+    checkArrays[Float](i => i * 37 % 100 - 50.5f, Float.PositiveInfinity)(_ < _)
+    checkArrays[Double](i => i * 37 % 100 - 50.5, Double.PositiveInfinity)(
+      _ < _
+    )
+  }
+
+  @Test def wholeArraysWithBestSize(): Unit = {
+    for (n <- 0 to 150) {
+      val ints = Array.tabulate(n)(i => i * 37 % 101 + 1)
+      val doubles = ints.map(_.toDouble)
+      val bytes = ints.map(_.toByte)
+      assertEquals(ints.sum, sum(ints))
+      assertEquals(ints.sum, Simd.best(SumOfAll)(ints))
+      assertEquals(doubles.map(d => d * d).sum, dot(doubles, doubles), 0)
+      assertEquals(
+        bytes.foldLeft(0)((a, b) => a.max(b & 0xff)),
+        greatestUnsigned(bytes)
+      )
+      for (x <- Seq[Byte](0, 1, 38, 101))
+        assertEquals(bytes.indexOf(x), indexOf(bytes, x))
+      val scaled = doubles.clone()
+      scale(scaled, 3)
+      assertArrayEquals(doubles.map(_ * 3), scaled, 0)
+    }
+  }
+
+  @Test def rejectsArraysOfDifferentLengths(): Unit =
+    for ((n, m) <- Seq((0, 1), (1, 0), (100, 101), (101, 100)))
+      assertThrows(
+        classOf[IllegalArgumentException],
+        dot(new Array[Double](n), new Array[Double](m))
+      )
+
+  @Test def evaluatesArgumentsOfWholeArraysOnce(): Unit = {
+    var arrays, initials, vectors = 0
+    val s = Simd[4, Int]
+    val result = s.fold({ arrays += 1; Array(1, 2, 3, 4, 5, 6) })({
+      initials += 1; s.zero
+    }) { (acc, x) => vectors += 1; acc + x }
+    assertEquals(Int32x4(6, 8, 3, 4), result)
+    assertEquals((1, 1, 2), (arrays, initials, vectors))
+    vectors = 0
+    assertEquals(
+      4,
+      s.indexWhere(Array.range(0, 20)) { x => vectors += 1; x > s.splat(3) }
+    )
+    assertEquals(2, vectors)
+  }
+
+  @Test def mapInPlaceReturnsTheArray(): Unit = {
+    val xs = Array(1, 2, 3, 4, 5)
+    val ys: xs.type = Int32x4.mapInPlace(xs)(x => x + x)
+    assertSame(xs, ys)
+    assertArrayEquals(Array(2, 4, 6, 8, 10), ys)
+  }
+
+  @Test def foldOfImmutableArrays(): Unit = {
+    val xs = IArray(1, 2, 3, 4, 5)
+    assertEquals(15, Int32x4.fold(xs)(Int32x4.zero)(_ + _).sum)
+    val products =
+      Int32x4.fold(xs, Array(1, 2, 3, 4, 5))(Int32x4.zero)((acc, x, y) =>
+        acc + x * y
+      )
+    assertEquals(55, products.sum)
+  }
+
+  @Test def mapKeepsTheArray(): Unit = {
+    val xs = Array(1, 2, 3, 4, 5)
+    assertArrayEquals(Array(2, 4, 6, 8, 10), Int32x4.map(xs)(x => x + x))
+    assertArrayEquals(Array(1, 2, 3, 4, 5), xs)
+    val immutable = IArray(1, 2, 3, 4, 5)
+    val doubled: IArray[Int] = Int32x4.map(immutable)(x => x + x)
+    assertEquals(Seq(2, 4, 6, 8, 10), doubled.toSeq)
+    assertEquals(Seq(1, 2, 3, 4, 5), immutable.toSeq)
+  }
+
+  // A function that is not a literal gets boxed vectors
+  @Test def wholeArraysWithFunctionValues(): Unit = {
+    val add = (a: Int32x4, b: Int32x4) => a + b
+    assertEquals(
+      Int32x4(6, 8, 3, 4),
+      Int32x4.fold(Array(1, 2, 3, 4, 5, 6))(Int32x4.zero)(add)
+    )
+  }
 }
 
 object GenericSimdTest {
@@ -293,6 +409,148 @@ object GenericSimdTest {
         i += Simd.lanes[N]
       while (i < xs.length && xs(i) != 0) i += 1
       if (i < xs.length) i else -1
+    }
+  }
+
+  object SumOfAll extends Simd.Kernel[Int, Array[Int], Int] {
+    inline def apply[N <: Simd.Lanes](xs: Array[Int]): Int = {
+      val s = Simd[N, Int]
+      s.fold(xs)(s.zero)(_ + _).sum
+    }
+  }
+
+  def sum(xs: Array[Int]): Int =
+    Simd.best[Int] { s => s.fold(xs)(s.zero)(_ + _).sum }
+
+  def dot(xs: Array[Double], ys: Array[Double]): Double =
+    Simd.best[Double] { s =>
+      s.fold(xs, ys)(s.zero)((acc, x, y) => acc + x * y).sum
+    }
+
+  def greatestUnsigned(xs: Array[Byte]): Int =
+    Simd.best[Byte] { s =>
+      val u = Simd[s.N, UByte]
+      u.fold(xs)(u.zero)(_.max(_)).reduceMax.toInt
+    }
+
+  def scale(xs: Array[Double], by: Double): Unit =
+    Simd.best[Double] { s =>
+      val k = s.splat(by)
+      s.mapInPlace(xs)(_ * k)
+    }
+
+  def indexOf(xs: Array[Byte], x: Byte): Int =
+    Simd.best[Byte] { s =>
+      val wanted = s.splat(x)
+      s.indexWhere(xs)(_ === wanted)
+    }
+
+  /** Compares operations on whole arrays with plain Scala, for all sizes of
+   *  vectors.
+   */
+  inline def checkArrays[T <: Simd.Lane](
+      value: Int => Simd.Bits[T],
+      greatest: T
+  )(less: (Simd.Bits[T], Simd.Bits[T]) => Boolean)(using
+      ClassTag[Simd.Bits[T]],
+      Numeric[Simd.Bits[T]]
+  ): Unit = {
+    val maxLanes = Simd.lanes[Simd.LanesIn512[T]]
+    val check = new ArrayChecks[Simd.Bits[T]](value, maxLanes, less)
+    checkArraysOf[Simd.LanesIn128[T], T](check, greatest)
+    checkArraysOf[Simd.LanesIn256[T], T](check, greatest)
+    checkArraysOf[Simd.LanesIn512[T], T](check, greatest)
+  }
+
+  private inline def checkArraysOf[N <: Simd.Lanes, T <: Simd.Lane](
+      check: ArrayChecks[Simd.Bits[T]],
+      greatest: T
+  ): Unit = {
+    val s = Simd[N, T]
+    check.sum(xs => toBits[T](s.fold(xs)(s.zero)(_ + _).sum))
+    check.least(
+      toBits[T](greatest),
+      xs => toBits[T](s.fold(xs)(s.splat(greatest))(_.min(_)).reduceMin)
+    )
+    check.sumOfProducts((xs, ys) =>
+      toBits[T](s.fold(xs, ys)(s.zero)((acc, x, y) => acc + x * y).sum)
+    )
+    check.lastOfLanes(
+      s.lanes,
+      (xs, into) => s.fold(xs)(s.zero)((_, x) => x).store(into, 0)
+    )
+    check.squares(xs => s.mapInPlace(xs)(x => x * x))
+    check.squares(xs => s.map(xs)(x => x * x))
+    check.hasZero(
+      xs => s.exists(xs)(_ === s.zero),
+      xs => s.forall(xs)(_ =!= s.zero)
+    )
+    check.indexOfZero(xs => s.indexWhere(xs)(_ === s.zero))
+  }
+
+  /** `B` are bits of lanes, which are added and multiplied in the same way if
+   *  lanes are unsigned.
+   */
+  final class ArrayChecks[B: ClassTag](
+      value: Int => B,
+      maxLanes: Int,
+      less: (B, B) => Boolean
+  )(using num: Numeric[B]) {
+    import num.{plus, times, zero}
+
+    private val arrays =
+      Seq.tabulate(2 * maxLanes + 4)(n => Array.tabulate(n)(value))
+
+    private def check(f: Array[B] => (Any, Any)): Unit =
+      arrays.foreach { xs =>
+        val (expected, actual) = f(xs)
+        assertEquals(s"length ${xs.length}", expected, actual)
+      }
+
+    def sum(f: Array[B] => B): Unit =
+      check(xs => (xs.foldLeft(zero)(plus), f(xs)))
+
+    def least(greatest: B, f: Array[B] => B): Unit =
+      check { xs =>
+        (xs.foldLeft(greatest)((a, b) => if (less(b, a)) b else a), f(xs))
+      }
+
+    def sumOfProducts(f: (Array[B], Array[B]) => B): Unit =
+      check { xs =>
+        val ys = xs.reverse
+        val products = xs.lazyZip(ys).map(times)
+        (products.foldLeft(zero)(plus), f(xs, ys))
+      }
+
+    def lastOfLanes(lanes: Int, f: (Array[B], Array[B]) => Unit): Unit =
+      check { xs =>
+        val actual, expected = Array.fill(lanes)(zero)
+        for (i <- xs.indices) expected(i % lanes) = xs(i)
+        f(xs, actual)
+        (expected.toSeq, actual.toSeq)
+      }
+
+    def squares(f: Array[B] => Array[B]): Unit =
+      check(xs => (xs.map(x => times(x, x)).toSeq, f(xs.clone()).toSeq))
+
+    def hasZero(exists: Array[B] => Boolean, forall: Array[B] => Boolean) =
+      check { xs =>
+        val withZero = xs :+ zero
+        (
+          (false, true, true, false),
+          (exists(xs), forall(xs), exists(withZero), forall(withZero))
+        )
+      }
+
+    def indexOfZero(f: Array[B] => Int): Unit = {
+      check(xs => (-1, f(xs)))
+      val xs = arrays.last
+      for (length <- Seq(xs.length, xs.length - 5); i <- 0 until length) {
+        val withZeros = xs.take(length)
+        withZeros(i) = zero
+        withZeros(length - 1) = zero
+        assertEquals(i, f(withZeros))
+      }
     }
   }
 

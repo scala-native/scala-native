@@ -109,13 +109,7 @@ object Simd extends SimdOps {
    *  object Sum extends Simd.Kernel[Int, Array[Int], Int] {
    *    inline def apply[N <: Simd.Lanes](xs: Array[Int]): Int = {
    *      val s = Simd[N, Int]
-   *      var acc = s.zero
-   *      var i = 0
-   *      while (i <= xs.length - s.lanes) {
-   *        acc = acc + s.load(xs, i)
-   *        i += s.lanes
-   *      }
-   *      acc.sum // of whole vectors only
+   *      s.fold(xs)(s.zero)(_ + _).sum
    *    }
    *  }
    *

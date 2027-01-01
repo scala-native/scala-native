@@ -174,35 +174,95 @@ table above exist, others are compile errors. The type of `toBitMask` depends on
 
 ### The best size for the CPU
 
-`Simd.best` runs code written this way with the largest vectors that fit in
-registers of the CPU:
+`Simd.best` runs code with the largest vectors that fit in registers of the CPU:
 
 ``` scala
 def sum(xs: Array[Int]): Int =
-  Simd.best[Int] { (s: Simd.Shape[Int]) =>
-    var acc = s.zero
-    var i = 0
-    while (i <= xs.length - s.lanes) {
-      acc = acc + s.load(xs, i)
-      i += s.lanes
-    }
-    var result = acc.sum
-    while (i < xs.length) { result += xs(i); i += 1 }
-    result
+  Simd.best[Int] { s => s.fold(xs)(s.zero)(_ + _).sum }
+
+def dot(xs: Array[Float], ys: Array[Float]): Float =
+  Simd.best[Float] { s =>
+    s.fold(xs, ys)(s.zero)((acc, x, y) => acc + x * y).sum
+  }
+
+def scale(xs: Array[Double], by: Double): Unit =
+  Simd.best[Double] { s =>
+    val factor = s.splat(by)
+    s.mapInPlace(xs)(_ * factor)
+  }
+
+def indexOf(xs: Array[Int], x: Int): Int =
+  Simd.best[Int] { s =>
+    val wanted = s.splat(x)
+    s.indexWhere(xs)(_ === wanted)
   }
 ```
 
-`Int` is the type of lanes. `s` is the shape of vectors, with methods that create
-them. Its type can be left out, as in `Simd.best[Int] { s => ... }`. `s.N` is the
-number of lanes as a type, to call `inline` methods that take it.
+`Int` is the type of lanes. `s` is the shape of vectors, a `Simd.Shape[Int]`, with
+methods that create them. `s.N` is the number of lanes as a type, to call `inline`
+methods that take it.
+
+These methods of a shape go over whole arrays:
+
+- `fold` joins all elements to a vector, and then `sum`, `reduceMin` or another
+  operation joins its lanes. Each lane starts with the initial value, so it has to be
+  neutral, as in `fold` of collections: `s.zero` for a sum, `s.splat(Int.MaxValue)` for
+  the least value. Elements are joined in a different order than they have in the
+  array, which changes how a sum of floating point numbers is rounded.
+- `fold` of two arrays takes elements of both at the same index. Arrays of different
+  lengths are an `IllegalArgumentException`.
+- `mapInPlace` replaces elements with results of the function and returns the same
+  array, `map` returns them in a new one, an `IArray` if it was given one.
+- `indexWhere` returns the index in the array of the first single element for which a
+  comparison holds, or -1. `exists` and `forall` tell whether it holds for any or for
+  all elements.
+
+The function gets element `i` in lane `i % s.lanes`. When the last elements do not
+fill a vector, its other lanes are 0, and what the function returns for them is
+ignored. The function has to be a literal, otherwise vectors passed to it are boxed.
+
+Shapes of a fixed size have these methods too, for example `Int32x4.fold`. Unsigned
+lanes are read from arrays of signed numbers, so the shape for them is a separate one:
+
+``` scala
+def greatest(bytes: Array[Byte]): UByte =
+  Simd.best[Byte] { s =>
+    val u = Simd[s.N, UByte]
+    u.fold(bytes)(u.zero)(_.max(_)).reduceMax
+  }
+```
+
+Write the loop yourself if it looks at neighbouring elements, changes the type of
+elements or works with a `Ptr`. This one counts elements lower than the next one:
+
+``` scala
+def countAscents(xs: Array[Int]): Int =
+  Simd.best[Int] { s =>
+    var acc = s.zero
+    var i = 0
+    while (i < xs.length - s.lanes) {
+      val isLess = s.load(xs, i) < s.load(xs, i + 1)
+      acc = acc + isLess.select(s.splat(1), s.zero)
+      i += s.lanes
+    }
+    var result = acc.sum
+    while (i < xs.length - 1) {
+      if (xs(i) < xs(i + 1)) result += 1
+      i += 1
+    }
+    result
+  }
+```
 
 `Simd.Kernel` is for code used in many places. It is an object with the type of
 lanes, of the argument and of the result:
 
 ``` scala
 object Sum extends Simd.Kernel[Int, Array[Int], Int] {
-  // as above, with val s = Simd[N, Int]
-  inline def apply[N <: Simd.Lanes](xs: Array[Int]): Int = ???
+  inline def apply[N <: Simd.Lanes](xs: Array[Int]): Int = {
+    val s = Simd[N, Int]
+    s.fold(xs)(s.zero)(_ + _).sum
+  }
 }
 
 def sum(xs: Array[Int]): Int = Simd.best(Sum)(xs)

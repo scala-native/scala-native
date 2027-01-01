@@ -39,7 +39,10 @@ class BestVectorSizeTest extends CodeGenSpec {
        |      }
        |      acc.reduceMax
        |    }
+       |  @noinline def fold(xs: Array[Double]): Double =
+       |    Simd.best[Double] { s => s.fold(xs)(s.splat(1d))(_ * _).reduceMax }
        |  def main(args: Array[String]): Unit = {
+       |    println(fold(Array.fill(64)(args.length.toDouble)))
        |    println(kernel(Array.fill(64)(args.length)))
        |    println(lambda(Array.fill(64)(args.length.toFloat)))
        |  }
@@ -60,10 +63,15 @@ class BestVectorSizeTest extends CodeGenSpec {
       case (_, _, outfiles) =>
         val ir = emittedIr(outfiles)
         def lanes(op: String, ty: String) =
-          Seq(4, 8, 16).filter(n => ir.contains(s"$op <$n x $ty>"))
+          Seq(2, 4, 8, 16).filter(n => ir.contains(s"$op <$n x $ty>"))
         val target = s"$triple, $options, optimize = $optimize"
         assertEquals(s"kernel, $target", expected, lanes("add", "i32"))
         assertEquals(s"lambda, $target", expected, lanes("fmul", "float"))
+        assertEquals(
+          s"fold, $target",
+          expected.map(_ / 2),
+          lanes("fmul", "double")
+        )
         // Objects that only the compiler needs are not allocated
         assertFalse(target, ir.contains("SimdBest"))
         if (optimize) assertFalse(target, ir.contains("SimdShape"))
