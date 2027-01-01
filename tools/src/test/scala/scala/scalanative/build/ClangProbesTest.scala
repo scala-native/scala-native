@@ -13,9 +13,10 @@ import org.junit.Assume.assumeFalse
 import org.junit.{After, Before, Test}
 
 import scala.scalanative.build.IO.RichPath
+import scala.scalanative.util.Scope
 
 /** Counts the processes started to ask a fake clang for its version */
-class ClangProbesTest {
+class ClangProbesTest extends scala.scalanative.LinkerSpec {
 
   private var dir: Path = _
   private def clang: Path = dir.resolve("clang")
@@ -41,12 +42,24 @@ class ClangProbesTest {
     assertTrue(path.toFile().setExecutable(true))
   }
 
-  /** Its target is the one of a `--target=` option, if given */
+  /** Its target is the one of a `--target=` option, if given. Creates an empty
+   *  output when it is asked to compile or link.
+   */
   private def install(version: Int, path: Path = clang): Unit = {
     // Slow enough for concurrent callers to overlap
     writeExecutable(
       path,
       s"""|#!/bin/sh
+          |output=
+          |previous=
+          |for arg in "$$@"; do
+          |  if [ "$$previous" = -o ]; then output="$$arg"; fi
+          |  case "$$arg" in
+          |    @*) output=$$(sed -n '/^-o$$/{n;p;}' "$${arg#@}");;
+          |  esac
+          |  previous="$$arg"
+          |done
+          |if [ -n "$$output" ]; then echo > "$$output"; exit; fi
           |echo "$$*" >> "$log"
           |sleep 0.1
           |if [ -f "$broken" ]; then exit 1; fi
@@ -192,6 +205,48 @@ class ClangProbesTest {
     assertEquals("Main.exe", validated.buildPath.getFileName().toString())
     assertEquals(2, calls.size)
   }
+
+  @Test def cachedBuildReturnsArtifactOfNewTarget(): Unit =
+    link("A", "object A { def main(args: Array[String]): Unit = () }") {
+      (linkedConfig, _) =>
+        import scala.concurrent.ExecutionContext.Implicits.global
+        var skipped = 0
+        val logger = Logger(
+          traceFn = _ => (),
+          debugFn = _ => (),
+          infoFn = msg => if (msg.startsWith("Build skipped")) skipped += 1,
+          warnFn = _ => (),
+          errorFn = _ => ()
+        )
+        val config = linkedConfig
+          .withLogger(logger)
+          .withBaseDir(dir)
+          .withModuleName("test")
+          .withCompilerConfig(
+            _.withTargetTriple(None)
+              .withClang(clang)
+              .withClangPP(clang)
+              .withBuildTarget(BuildTarget.libraryDynamic)
+          )
+        def build(config: Config): String = Scope { implicit scope =>
+          val artifact = Await.result(Build.buildCached(config), Duration.Inf)
+          artifact.getFileName().toString()
+        }
+
+        // Left by an earlier build, for the target that the config has detected
+        assertEquals("libtest.so", config.artifactPath.getFileName().toString())
+        IO.write(config.artifactPath, "old")
+        IO.write(defaultTarget, "x86_64-apple-darwin20.0.0")
+
+        assertEquals("libtest.dylib", build(config))
+        assertTrue(Files.exists(dir.resolve("libtest.dylib")))
+        assertEquals("libtest.dylib", build(config))
+        assertEquals(0, skipped)
+        // A config that detects the new target finds what was built
+        val newConfig = config.withCompilerConfig(_.withClang(clang))
+        assertEquals("libtest.dylib", build(newConfig))
+        assertEquals(1, skipped)
+    }
 
   @Test def launchersAreToldFromCompilers(): Unit = {
     def launcher(name: String) = Discover.isCompilerLauncher(dir.resolve(name))

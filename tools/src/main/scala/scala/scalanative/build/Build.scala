@@ -43,18 +43,20 @@ object Build {
     val checksumPath = config.workDir.resolve("build-checksum")
 
     if (Files.exists(config.artifactPath) &&
-        IO.readFully(checksumPath).contains(checkSum(config).toString)) {
+        IO.readFully(checksumPath)
+          .contains(checkSum(config, config.artifactPath).toString)) {
       config.logger.info(
         "Build skipped: No changes detected in build configuration and class path contents since last build."
       )
       Future.successful(config.artifactPath)
     } else {
       run(config).andThen {
-        case Success(_) =>
+        case Success(artifact) =>
           // Need to re-calculate the checksum because the content of `output` have changed.
+          // Its path might differ from the one in the config, if clang has a new target.
           IO.write(
             path = checksumPath,
-            content = checkSum(config).toString
+            content = checkSum(config, artifact).toString
           )
       }
     }
@@ -282,8 +284,10 @@ object Build {
       artifact
     }
 
-  /** Returns a checksum of a compilation pipeline with the given `config`. */
-  private def checkSum(config: Config): Int = {
+  /** Returns a checksum of a compilation pipeline with the given `config` that
+   *  has produced the `artifact`.
+   */
+  private def checkSum(config: Config, artifact: Path): Int = {
     // skip the whole nativeLink process if the followings are unchanged since the previous build
     // - build configuration
     // - class paths' mtime
@@ -300,7 +304,7 @@ object Build {
       Discover.compactUnwindOptOut,
       scalanative.codegen.ClassReference.switches,
       config.classPath.map(getLastModifiedChild(_)),
-      getLastModified(config.artifactPath)
+      getLastModified(artifact)
     ).hashCode()
   }
 
