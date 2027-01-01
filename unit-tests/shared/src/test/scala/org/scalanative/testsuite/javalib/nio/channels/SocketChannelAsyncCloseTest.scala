@@ -255,18 +255,21 @@ class SocketChannelAsyncCloseTest {
   }
 
   /* A thread starting to wait may queue for locks of the runtime; an interrupt
-   * then must not deadlock with the close it causes.
+   * then must not deadlock with the close it causes. Limited by time too:
+   * thousands of listeners take a minute, or all socket buffers, on Windows.
    */
   @Test def interruptsWhileManyAcceptsStart(): Unit = {
     assumeMultithreadingIsEnabled()
     val rounds = 1000
+    val deadline = System.nanoTime() + 5000000000L
     val stuck = new java.util.concurrent.atomic.AtomicInteger
     val failure = new java.util.concurrent.atomic.AtomicReference[Throwable]
-    def failed = stuck.get() != 0 || failure.get() != null
+    def ended = stuck.get() != 0 || failure.get() != null ||
+      System.nanoTime() - deadline >= 0
     val workers = (0 until 4).map { n =>
       daemon(s"worker-$n") {
         try {
-          for (i <- 0 until rounds if !failed) withServer { server =>
+          for (i <- 0 until rounds if !ended) withServer { server =>
             val acceptor = daemon(s"acceptor-$n") {
               try server.accept()
               catch {
