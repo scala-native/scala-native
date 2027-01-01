@@ -1,5 +1,6 @@
 package org.scalanative.testsuite.javalib.util
 
+import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.{CountDownLatch, TimeUnit}
 import java.util.{Date, Timer, TimerTask}
@@ -22,6 +23,8 @@ object TimerTest {
  */
 class TimerTest {
   private val timers = new java.util.ArrayList[Timer]()
+  // Not to be kept reachable by the test
+  private val idleTimers = new java.util.ArrayList[WeakReference[Timer]]()
 
   private def timer(): Timer = {
     val t = new Timer(true)
@@ -32,6 +35,10 @@ class TimerTest {
   @After def cancelTimers(): Unit = {
     val it = timers.iterator()
     while (it.hasNext()) it.next().cancel()
+    idleTimers.forEach { ref =>
+      val timer = ref.get()
+      if (timer != null) timer.cancel()
+    }
   }
 
   private def task(body: => Unit = ()): TimerTask = new TimerTask {
@@ -369,10 +376,13 @@ class TimerTest {
 
   // The Timer is created and dropped on another thread, so that no stale stack
   // slot of the test thread keeps it alive (stack scanning is conservative).
-  private def startIdleTimer(keep: Array[Timer]): Thread = {
+  // `padding` moves the Timer within its heap block.
+  private def startIdleTimer(keep: Array[Timer], padding: Int = 0): Thread = {
     val thread = new Array[Thread](1)
     val creator = new Thread(() => {
+      paddingSink = new Array[Byte](padding)
       val t = new Timer(true)
+      idleTimers.add(new WeakReference(t))
       if (keep != null) keep(0) = t
       val ran = new CountDownLatch(1)
       t.schedule(
@@ -387,12 +397,18 @@ class TimerTest {
     thread(0)
   }
 
-  private def gcUntilDead(thread: Thread, timeoutMillis: Long): Unit = {
+  @volatile private var paddingSink: Array[Byte] = _
+
+  private def gcUntilAnyDead(
+      threads: Seq[Thread],
+      timeoutMillis: Long
+  ): Unit = {
     val deadline = System.currentTimeMillis() + timeoutMillis
-    while (thread.isAlive() && System.currentTimeMillis() < deadline) {
+    while (threads.forall(_.isAlive()) &&
+        System.currentTimeMillis() < deadline) {
       locally { val _ = Seq.fill(1000)(new Object {}) }
       System.gc()
-      thread.join(200)
+      threads.foreach(_.join(200L / threads.size))
     }
   }
 
@@ -402,11 +418,14 @@ class TimerTest {
       "weak references are sometimes not cleared on Windows CI, see WeakReferenceTestOnJDK9",
       sys.env.contains("CI") && Platform.isWindows
     )
-    val thread = startIdleTimer(null)
-    gcUntilDead(thread, 30000L)
+    // Any word on the stack of the waiting thread that happens to point into
+    // its Timer keeps it alive (stack scanning is conservative), so one of
+    // several timers at different places has to end
+    val threads = (0 until 8).map(i => startIdleTimer(null, padding = i * 32))
+    gcUntilAnyDead(threads, 30000L)
     assertFalse(
-      "thread of an unreachable idle Timer still alive",
-      thread.isAlive()
+      "threads of unreachable idle Timers still alive",
+      threads.forall(_.isAlive())
     )
   }
 
@@ -415,7 +434,7 @@ class TimerTest {
     val keep = new Array[Timer](1)
     val thread = startIdleTimer(keep)
     timers.add(keep(0))
-    gcUntilDead(thread, 2000L)
+    gcUntilAnyDead(Seq(thread), 2000L)
     assertTrue("thread of a reachable idle Timer ended", thread.isAlive())
     assertNotNull(keep(0))
   }

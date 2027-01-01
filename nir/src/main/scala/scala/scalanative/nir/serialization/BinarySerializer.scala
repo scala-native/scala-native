@@ -114,6 +114,7 @@ final class BinarySerializer(channel: WritableByteChannel) {
       case Type.Array(ty, _)      => intern(ty)
       case Type.StructValue(tys)  => tys.foreach(intern)
       case Type.ArrayValue(ty, _) => intern(ty)
+      case Type.Vector(ty, _)     => intern(ty)
       case Type.Var(ty)           => intern(ty)
       case _                      => ()
     }
@@ -137,6 +138,7 @@ final class BinarySerializer(channel: WritableByteChannel) {
       case Type.Nothing                 => putTag(T.NothingType)
       case Type.ArrayValue(ty, n)       => putTag(T.ArrayValueType); putType(ty); putLebUnsignedInt(n)
       case Type.StructValue(tys)        => putTag(T.StructValueType); putTypes(tys)
+      case Type.Vector(ty, n)           => putTag(T.VectorType); putType(ty); putLebUnsignedInt(n)
       case Type.Vararg                  => putTag(T.VarargType)
       case Type.Var(ty)                 => putTag(T.VarType); putType(ty)
       case Type.Virtual                 =>
@@ -150,35 +152,37 @@ final class BinarySerializer(channel: WritableByteChannel) {
 
   private object Vals extends InternedBinarySectionWriter[Val] with Common {
     override def internDeps(value: Val): Unit = value match {
-      case Val.Const(v)          => intern(v)
-      case Val.ArrayValue(_, vs) => vs.foreach(intern)
-      case Val.StructValue(vs)   => vs.foreach(intern)
-      case _                     => ()
+      case Val.Const(v)           => intern(v)
+      case Val.ArrayValue(_, vs)  => vs.foreach(intern)
+      case Val.VectorValue(_, vs) => vs.foreach(intern)
+      case Val.StructValue(vs)    => vs.foreach(intern)
+      case _                      => ()
     }
 
     override def put(value: Val): Unit = value match {
-      case Val.Local(n, ty)       => putTag(T.LocalVal); putLocal(n); putType(ty)
-      case Val.Global(n, ty)      => putTag(T.GlobalVal); putGlobal(n); putType(ty)
-      case Val.Unit               => putTag(T.UnitVal)
-      case Val.Null               => putTag(T.NullVal)
-      case Val.True               => putTag(T.TrueVal)
-      case Val.False              => putTag(T.FalseVal)
-      case Val.Byte(v)            => putTag(T.ByteVal); put(v)
-      case Val.Char(v)            => putTag(T.CharVal); putLebChar(v)
-      case Val.Short(v)           => putTag(T.ShortVal); putLebSignedInt(v)
-      case Val.Int(v)             => putTag(T.IntVal); putLebSignedInt(v)
-      case Val.Long(v)            => putTag(T.LongVal); putLebSignedLong(v)
-      case Val.Float(v)           => putTag(T.FloatVal); putFloat(v)
-      case Val.Double(v)          => putTag(T.DoubleVal); putDouble(v)
-      case Val.String(v)          => putTag(T.StringVal); putString(v)
-      case Val.ByteString(v)      => putTag(T.ByteStringVal); putLebUnsignedInt(v.length); put(v)
-      case Val.Const(v)           => putTag(T.ConstVal); putVal(v)
-      case Val.Size(v)            => putTag(T.SizeVal); putLebUnsignedLong(v)
-      case cls: Val.ClassOf       => putTag(T.ClassOfVal); putType(cls.tpe)
-      case Val.Zero(ty)           => putTag(T.ZeroVal); putType(ty)
-      case Val.ArrayValue(ty, vs) => putTag(T.ArrayValueVal); putType(ty); putVals(vs)
-      case Val.StructValue(vs)    => putTag(T.StructValueVal); putVals(vs)
-      case Val.Virtual(v)         =>
+      case Val.Local(n, ty)        => putTag(T.LocalVal); putLocal(n); putType(ty)
+      case Val.Global(n, ty)       => putTag(T.GlobalVal); putGlobal(n); putType(ty)
+      case Val.Unit                => putTag(T.UnitVal)
+      case Val.Null                => putTag(T.NullVal)
+      case Val.True                => putTag(T.TrueVal)
+      case Val.False               => putTag(T.FalseVal)
+      case Val.Byte(v)             => putTag(T.ByteVal); put(v)
+      case Val.Char(v)             => putTag(T.CharVal); putLebChar(v)
+      case Val.Short(v)            => putTag(T.ShortVal); putLebSignedInt(v)
+      case Val.Int(v)              => putTag(T.IntVal); putLebSignedInt(v)
+      case Val.Long(v)             => putTag(T.LongVal); putLebSignedLong(v)
+      case Val.Float(v)            => putTag(T.FloatVal); putFloat(v)
+      case Val.Double(v)           => putTag(T.DoubleVal); putDouble(v)
+      case Val.String(v)           => putTag(T.StringVal); putString(v)
+      case Val.ByteString(v)       => putTag(T.ByteStringVal); putLebUnsignedInt(v.length); put(v)
+      case Val.Const(v)            => putTag(T.ConstVal); putVal(v)
+      case Val.Size(v)             => putTag(T.SizeVal); putLebUnsignedLong(v)
+      case cls: Val.ClassOf        => putTag(T.ClassOfVal); putType(cls.tpe)
+      case Val.Zero(ty)            => putTag(T.ZeroVal); putType(ty)
+      case Val.ArrayValue(ty, vs)  => putTag(T.ArrayValueVal); putType(ty); putVals(vs)
+      case Val.StructValue(vs)     => putTag(T.StructValueVal); putVals(vs)
+      case Val.VectorValue(ty, vs) => putTag(T.VectorValueVal); putType(ty); putVals(vs)
+      case Val.Virtual(v)          =>
         nonSerializable("Val.Virtual")
       // putTag(T.VirtualVal); putLebUnsignedLong(v)
       case Val.Int128(hi, lo) =>
@@ -223,6 +227,7 @@ final class BinarySerializer(channel: WritableByteChannel) {
         putTag(T.AlignAttr)
         putLebSignedInt(size)
         putOpt(group)(putString)
+      case Attr.TargetFeatures(features) => putTag(T.TargetFeaturesAttr); putSeq(features)(putString)
     }
 
     private def putInsts(insts: Seq[Inst]): Unit = {
@@ -445,24 +450,39 @@ final class BinarySerializer(channel: WritableByteChannel) {
         putVal(r)
 
       // The access kind is not serialized: only lowering sets it.
-      case Op.Load(ty, ptr, None, _) =>
+      case Op.Load(ty, ptr, memoryOrder, _, Some(alignment)) =>
+        putTag(T.LoadAlignedOp)
+        putType(ty)
+        putVal(ptr)
+        putOpt(memoryOrder)(putMemoryOrder)
+        putLebUnsignedInt(alignment)
+
+      case Op.Load(ty, ptr, None, _, None) =>
         putTag(T.LoadOp)
         putType(ty)
         putVal(ptr)
 
-      case Op.Load(ty, ptr, Some(memoryOrder), _) =>
+      case Op.Load(ty, ptr, Some(memoryOrder), _, None) =>
         putTag(T.LoadAtomicOp)
         putType(ty)
         putVal(ptr)
         putMemoryOrder(memoryOrder)
 
-      case Op.Store(ty, value, ptr, None, _) =>
+      case Op.Store(ty, ptr, value, memoryOrder, _, Some(alignment)) =>
+        putTag(T.StoreAlignedOp)
+        putType(ty)
+        putVal(ptr)
+        putVal(value)
+        putOpt(memoryOrder)(putMemoryOrder)
+        putLebUnsignedInt(alignment)
+
+      case Op.Store(ty, value, ptr, None, _, None) =>
         putTag(T.StoreOp)
         putType(ty)
         putVal(value)
         putVal(ptr)
 
-      case Op.Store(ty, value, ptr, Some(memoryOrder), _) =>
+      case Op.Store(ty, value, ptr, Some(memoryOrder), _, None) =>
         putTag(T.StoreAtomicOp)
         putType(ty)
         putVal(value)
@@ -495,6 +515,23 @@ final class BinarySerializer(channel: WritableByteChannel) {
         putVal(v)
         putVal(value)
         putSeq(indexes)(putLebSignedInt)
+
+      case Op.VectorExtract(vec, idx) =>
+        putTag(T.VectorExtractOp)
+        putVal(vec)
+        putVal(idx)
+
+      case Op.VectorInsert(vec, value, idx) =>
+        putTag(T.VectorInsertOp)
+        putVal(vec)
+        putVal(value)
+        putVal(idx)
+
+      case Op.VectorShuffle(l, r, mask) =>
+        putTag(T.VectorShuffleOp)
+        putVal(l)
+        putVal(r)
+        putSeq(mask)(putLebUnsignedInt)
 
       case Op.Copy(v) =>
         putTag(T.CopyOp)

@@ -6,6 +6,8 @@
 #include <sys/resource.h>
 #include <sys/mman.h>
 #include <signal.h>
+#include <pthread.h>
+#include <sched.h>
 #include <unistd.h>
 #endif
 
@@ -33,6 +35,77 @@ __attribute((noreturn)) extern void scalanative_throwStackOverflowError();
 #endif
 
 _Atomic int32_t scalanative_StackOverflowGuards_pendingCount = 0;
+
+#ifndef _WIN32
+static void protectOrExit(void *addr, size_t length, int prot,
+                          const char *error) {
+    if (mprotect(addr, length, prot) == -1) {
+        perror(error);
+        // _exit rather than exit: reachable from the signal handler.
+        _exit(EXIT_FAILURE);
+    }
+}
+
+static void *_Atomic stackOverflowTrap = NULL;
+
+void scalanative_StackOverflowGuards_setTrap(void *page) {
+    atomic_store(&stackOverflowTrap, page);
+    scalanative_StackOverflowGuards_syncTrap();
+}
+
+bool scalanative_StackOverflowGuards_isTrapFault(void *addr) {
+    void *trap = atomic_load_explicit(&stackOverflowTrap, memory_order_relaxed);
+    return trap != NULL &&
+           isInRange(addr, trap, (char *)trap + resolvePageSize());
+}
+
+static int trapProtection() {
+    return atomic_load(&scalanative_StackOverflowGuards_pendingCount)
+               ? PROT_NONE
+               : PROT_READ | PROT_WRITE;
+}
+
+/* The thread updating the trap's protection, tagged with 1 when its own
+ * signal handler changes the count meanwhile. Reading the count and applying
+ * it are one step: a thread descheduled in between would leave the page open
+ * while another has a raised flag, or closed for good. */
+static _Atomic uintptr_t trapOwner = 0;
+
+/* Called when a flag is raised or the count reaches zero, also from signal
+ * handlers. */
+void scalanative_StackOverflowGuards_syncTrap() {
+    void *trap = atomic_load(&stackOverflowTrap);
+    if (trap == NULL)
+        return;
+    uintptr_t self = (uintptr_t)&currentThreadInfo;
+    if ((atomic_load(&trapOwner) | 1) == (self | 1)) {
+        // Only this thread writes it while it owns it
+        atomic_store(&trapOwner, self | 1);
+        return;
+    }
+    uintptr_t none = 0;
+    while (!atomic_compare_exchange_weak(&trapOwner, &none, self)) {
+        none = 0;
+        sched_yield();
+    }
+    for (;;) {
+        protectOrExit(
+            trap, resolvePageSize(), trapProtection(),
+            SN_FATAL_ERROR_MSG("StackOverflowGuards trap protection failed"));
+        uintptr_t owned = self;
+        if (atomic_compare_exchange_strong(&trapOwner, &owned, 0))
+            return;
+        atomic_store(&trapOwner, self); // changed meanwhile: apply it again
+    }
+}
+#else
+void scalanative_StackOverflowGuards_setTrap(void *page) { (void)page; }
+bool scalanative_StackOverflowGuards_isTrapFault(void *addr) {
+    (void)addr;
+    return false;
+}
+void scalanative_StackOverflowGuards_syncTrap() {}
+#endif
 
 static inline void setPendingStackOverflow(bool pending) {
     scalanative_StackOverflowGuards_setPending(&currentThreadInfo, pending);
@@ -228,21 +301,22 @@ static void closeStackGuard(void *low, size_t size) {
     }
 }
 
-static void protectStackGuardPage() {
+// `sp` is the lowest address this stack is used at by the caller.
+static void protectStackGuardPage(void *sp) {
     if (currentThreadInfo.stackGuardAdvised) {
         // Closing a guard region discards what it holds. A later check closes
         // what is left open here.
-        volatile char here;
         size_t page = resolvePageSize();
         char *guardPage = currentThreadInfo.stackGuardPage;
         char *guardEnd = guardPage + page;
         // Elsewhere, as on the heap fragment of a multi-shot continuation,
         // frames of this stack may still be inside the guard.
-        if (!isInRange((void *)&here, guardEnd, currentThreadInfo.stackBottom))
+        if (!isInRange(sp, guardEnd, currentThreadInfo.stackBottom))
             return;
-        if ((char *)&here - page < guardEnd) {
-            // The frames of this call can reach into the last page: close the
-            // rest, which is enough to detect the next overflow.
+        if ((char *)sp - page < guardEnd) {
+            // What is below `sp`, as the frames of this call or a red zone,
+            // can reach into the last page: close the rest, which is enough
+            // to detect the next overflow.
             char *low = stackGuardStart();
             if (!currentThreadInfo.stackGuardLastPageOpen && low < guardPage) {
                 closeStackGuard(low, (size_t)(guardPage - low));
@@ -257,9 +331,9 @@ static void protectStackGuardPage() {
     scalanative_StackOverflowGuards_setGuardOpen(&currentThreadInfo, false);
     closeStackGuard(stackGuardStart(), stackGuardLength());
 }
-static void unprotectStackGuardPage() {
+static bool openStackGuardPage() {
     if (currentThreadInfo.stackGuardPage == NULL)
-        return;
+        return false;
     if (scalanative_StackOverflowGuards_protectRegion(
             stackGuardStart(), stackGuardLength(),
             currentThreadInfo.stackGuardAdvised, false) == -1) {
@@ -269,7 +343,11 @@ static void unprotectStackGuardPage() {
         _exit(EXIT_FAILURE);
     }
     currentThreadInfo.stackGuardLastPageOpen = false;
-    scalanative_StackOverflowGuards_setGuardOpen(&currentThreadInfo, true);
+    return true;
+}
+static void unprotectStackGuardPage() {
+    if (openStackGuardPage())
+        scalanative_StackOverflowGuards_setGuardOpen(&currentThreadInfo, true);
 }
 
 static bool tryGrowStack() {
@@ -316,7 +394,7 @@ static void setupStackOverflowGuards() {
     assert(currentThreadInfo.stackGuardPage > currentThreadInfo.stackTop);
     assert(currentThreadInfo.stackGuardPage < currentThreadInfo.stackBottom);
 
-    protectStackGuardPage();
+    protectStackGuardPage(__builtin_frame_address(0));
 }
 
 static void stackOverflowHandler(int sig, siginfo_t *info, void *context) {
@@ -490,7 +568,27 @@ static void setupSignalHandler(int signal) {
     }
 }
 
+// Only this thread is left: the flags of the others are gone, and so is the
+// trap's owner if another thread was updating it.
+static void afterForkChild(void) {
+    atomic_store(&trapOwner, 0);
+    atomic_store(&scalanative_StackOverflowGuards_pendingCount,
+                 (int32_t)currentThreadInfo.pendingStackOverflowException +
+                     (int32_t)currentThreadInfo.stackGuardOpen);
+    scalanative_StackOverflowGuards_syncTrap();
+}
+
+static void registerForkHandler(void) {
+    if (pthread_atfork(NULL, NULL, afterForkChild) != 0) {
+        fprintf(stderr, "%s Failed to register stack overflow fork handler\n",
+                SN_FATAL_ERROR_PREFIX);
+        exit(1);
+    }
+}
+
 void scalanative_StackOverflowGuards_setup(bool isMainThread) {
+    static pthread_once_t forkHandlerOnce = PTHREAD_ONCE_INIT;
+    pthread_once(&forkHandlerOnce, registerForkHandler);
     setupStackOverflowGuards();
 
     static bool isHandlerConfigured = false;
@@ -514,33 +612,54 @@ void scalanative_StackOverflowGuards_reset() {
     setPendingStackOverflow(false);
     if (inStackGuard(&info, curStackTop))
         return; // still unwinding
-    protectStackGuardPage();
+    protectStackGuardPage(curStackTop);
 }
 
 #endif // Unix
 
-void scalanative_StackOverflowGuards_check() {
-    if (currentThreadInfo.pendingStackOverflowException) {
-        setPendingStackOverflow(false);
-        scalanative_throwStackOverflowError();
-    }
+void scalanative_StackOverflowGuards_throwPending() {
+    setPendingStackOverflow(false);
+    scalanative_throwStackOverflowError();
+}
+
+void scalanative_StackOverflowGuards_closeGuardIfLeft() {
 #ifdef _WIN32
-    else if (currentThreadInfo.stackGuardOpen)
+    if (currentThreadInfo.stackGuardOpen)
         rearmStackGuard();
 #else
     // `reset` leaves the guard open when the error is caught by a frame that
     // is still inside it. Close it once this stack is back above the guard;
     // code running elsewhere, as a multi-shot continuation resumed from a
     // heap fragment does, may still have frames of this stack inside it.
-    else if (currentThreadInfo.stackGuardOpen &&
-             currentThreadInfo.stackGuardPage != NULL) {
-        void *guardEnd =
-            (char *)currentThreadInfo.stackGuardPage + resolvePageSize();
-        if (isInRange(__builtin_frame_address(0), guardEnd,
-                      currentThreadInfo.stackBottom))
-            protectStackGuardPage();
-    }
+    void *sp = __builtin_frame_address(0);
+    if (scalanative_StackOverflowGuards_isAboveOpenGuard(sp))
+        protectStackGuardPage(sp);
 #endif
+}
+
+#ifndef _WIN32
+bool scalanative_StackOverflowGuards_isAboveOpenGuard(void *sp) {
+    if (!currentThreadInfo.stackGuardOpen ||
+        currentThreadInfo.stackGuardPage == NULL)
+        return false;
+    void *guardEnd =
+        (char *)currentThreadInfo.stackGuardPage + resolvePageSize();
+    return isInRange(sp, guardEnd, currentThreadInfo.stackBottom);
+}
+
+bool scalanative_StackOverflowGuards_closeGuardOffStack(void *sp) {
+    if (isInRange(__builtin_frame_address(0), currentThreadInfo.stackTop,
+                  currentThreadInfo.stackBottom))
+        return false;
+    protectStackGuardPage(sp);
+    return true;
+}
+#endif
+
+void scalanative_StackOverflowGuards_check() {
+    if (currentThreadInfo.pendingStackOverflowException)
+        scalanative_StackOverflowGuards_throwPending();
+    scalanative_StackOverflowGuards_closeGuardIfLeft();
 }
 
 void scalanative_StackOverflowGuards_close() {
@@ -551,9 +670,9 @@ void scalanative_StackOverflowGuards_close() {
     scalanative_StackOverflowGuards_setGuardOpen(&currentThreadInfo, false);
     disarmLastResortGuard();
 #else
-    unprotectStackGuardPage();
     // No guard left to protect again.
     scalanative_StackOverflowGuards_setGuardOpen(&currentThreadInfo, false);
+    openStackGuardPage();
     currentThreadInfo.stackGuardPage = NULL;
     currentThreadInfo.stackGuardLow = NULL;
     currentThreadInfo.stackGuardAdvised = false;

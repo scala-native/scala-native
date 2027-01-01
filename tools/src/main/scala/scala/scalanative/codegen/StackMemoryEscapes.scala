@@ -26,9 +26,9 @@ private[codegen] object StackMemoryEscapes {
     var found = false
 
     override def onOp(op: nir.Op): Unit = op match {
-      case nir.Op.Load(_, _: nir.Val.Local, _, _)         => ()
-      case nir.Op.Store(_, _: nir.Val.Local, value, _, _) => onVal(value)
-      case _                                              => super.onOp(op)
+      case nir.Op.Load(_, _: nir.Val.Local, _, _, _)         => ()
+      case nir.Op.Store(_, _: nir.Val.Local, value, _, _, _) => onVal(value)
+      case _                                                 => super.onOp(op)
     }
 
     override def onVal(value: nir.Val): Unit = value match {

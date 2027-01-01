@@ -296,6 +296,8 @@ bool Heap_Collect(Heap *heap, bool allowHeapGrowth, bool clearSoftReferences) {
                       heap->mark.currentEnd_ns);
     Phase_Nullify(heap, stats);
     Phase_StartSweep(heap);
+    // While the other mutators are stopped, a finished pause is in the file
+    Stats_WriteToFile(stats);
 #ifdef SCALANATIVE_MULTITHREADING_ENABLED
     Synchronizer_release();
 #else

@@ -8,6 +8,7 @@
 #include <time.h>
 #include "shared/Time.h"
 #include "shared/GCConfig.h"
+#include "shared/ThreadUtil.h"
 
 #define MUTATOR_THREAD_ID -1
 
@@ -49,6 +50,8 @@ typedef enum {
 
 typedef struct {
     FILE *outFile;
+    // Mutators sweeping lazily record events of the same stats
+    mutex_t lock;
     uint64_t events;
     int8_t gc_thread;
     uint8_t event_types[STATS_MEASUREMENTS];
@@ -64,8 +67,10 @@ typedef struct {
 bool Stats_Init(Stats *stats, const char *statsFile, int8_t gc_thread);
 void Stats_RecordEvent(Stats *stats, eventType eType, uint64_t start_ns,
                        uint64_t end_ns);
-void Stats_OnExit(Stats *stats);
 void Stats_WriteToFile(Stats *stats);
+// Recursive
+void Stats_Lock(Stats *stats);
+void Stats_Unlock(Stats *stats);
 
 void Stats_CollectionStarted(Stats *stats);
 
@@ -91,7 +96,7 @@ static inline void Stats_CollectionStarted(Stats *stats) {}
 // make them look like functions by handling ; correctly
 #ifdef ENABLE_GC_STATS
 #define Stats_RecordTime(S, T)                                                 \
-    uint64_t T;                                                                \
+    uint64_t T = 0ULL;                                                         \
     do {                                                                       \
         if (S != NULL) {                                                       \
             T = Time_current_nanos();                                          \
@@ -103,7 +108,7 @@ static inline void Stats_CollectionStarted(Stats *stats) {}
 
 #ifdef ENABLE_GC_STATS_BATCHES
 #define Stats_RecordTimeBatch(S, T)                                            \
-    uint64_t T;                                                                \
+    uint64_t T = 0ULL;                                                         \
     do {                                                                       \
         if (S != NULL) {                                                       \
             T = Time_current_nanos();                                          \
@@ -117,7 +122,7 @@ static inline void Stats_CollectionStarted(Stats *stats) {}
 
 #ifdef GC_ENABLE_STATS_SYNC
 #define Stats_RecordTimeSync(S, T)                                             \
-    uint64_t T;                                                                \
+    uint64_t T = 0ULL;                                                         \
     do {                                                                       \
         if (S != NULL) {                                                       \
             T = Time_current_nanos();                                          \

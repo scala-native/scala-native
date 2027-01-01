@@ -1369,6 +1369,29 @@ static void reclaimUnreachable(ThreadState *thread) {
     }
 }
 
+// One thread collects per limit: it doubles the limit first, so that others do
+// not collect too unless twice as many continuations wait. The collector may
+// refuse, e.g. when another thread collects already. Unless a mark cycle
+// completed, the limit is lowered again, for the next suspension to retry.
+static void collectUnreachable(size_t limit) {
+    size_t claimed = limit;
+    if (!atomic_compare_exchange_strong(&capturedLimit, &claimed, limit * 2))
+        return;
+    uint_fast64_t cycle = scalanative_GC_completed_mark_cycle();
+    scalanative_GC_collect();
+    size_t raised = atomic_load(&capturedLimit);
+    while (scalanative_GC_completed_mark_cycle() == cycle) {
+        // Fails when another thread claimed the raised limit meanwhile. Retried
+        // then, as that thread lowers the limit only to the one it claimed. If
+        // both collections were refused, the limit would stay doubled.
+        if (raised <= limit ||
+            atomic_compare_exchange_strong(&capturedLimit, &raised, limit))
+            return;
+    }
+    // Sets the limit, here or in the thread that reclaims already.
+    reclaimUnreachable(currentThread());
+}
+
 // Runs in the context that received control in `boundary` or `resume`, with
 // collections still paused by the side that switched here.
 static void *dispatch(ThreadState *thread, Coroutine *self) {
@@ -1509,10 +1532,9 @@ void *scalanative_continuation_oneshot_captured(Continuation *continuation,
         anchor[1] = (void *)(uintptr_t)capture;
     }
     resumeCollections();
-    if (atomic_fetch_add(&capturedCount, 1) >= atomic_load(&capturedLimit)) {
-        scalanative_GC_collect();
-        reclaimUnreachable(currentThread());
-    }
+    size_t limit = atomic_load(&capturedLimit);
+    if (atomic_fetch_add(&capturedCount, 1) >= limit)
+        collectUnreachable(limit);
     return anchor;
 }
 

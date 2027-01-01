@@ -274,6 +274,36 @@ class ThreadTest {
     )
   }
 
+  // The OS may time the sleep with a clock adjusted by NTP, unlike nanoTime
+  @Test def repeatedSleepIsNeverShorterThanRequested(): Unit = {
+    if (isWindows) assumeNotJVMCompliant()
+    val sleepForMillis = 100
+    val shortest = (1 to 10).map { _ =>
+      val start = System.nanoTime()
+      Thread.sleep(sleepForMillis)
+      System.nanoTime() - start
+    }.min
+    assertTrue(
+      s"Shortest sleep took $shortest ns",
+      shortest >= sleepForMillis * 1000000L
+    )
+  }
+
+  @Test def sleepForMaxMillisDoesNotOverflow(): Unit = {
+    assumeMultithreadingIsEnabled()
+    val interrupted = new CountDownLatch(1)
+    val thread = new Thread(() =>
+      try Thread.sleep(scala.Long.MaxValue)
+      catch { case _: InterruptedException => interrupted.countDown() }
+    )
+    thread.start()
+    thread.join(100)
+    assertTrue("sleep returned early", thread.isAlive())
+    thread.interrupt()
+    assertTrue("not interrupted", interrupted.await(10, TimeUnit.SECONDS))
+    thread.join()
+  }
+
   @Test def sleepShouldSuspendForAtLeastSpecifiedNanos(): Unit = {
     if (isWindows) {
       // Behaviour for Thread.sleep(0, nanos) is not well documented on the JVM

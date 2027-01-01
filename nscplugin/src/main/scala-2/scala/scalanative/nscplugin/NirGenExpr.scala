@@ -187,7 +187,7 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
 
       buf.label(local, params)(label.pos)
       if (isStatic) {
-        genExpr(label.rhs)
+        genResult(label.rhs)
       } else
         withFreshBlockScope(label.rhs.pos) { _ =>
           // In a trait with a self-type, `_$this` is typed as the self-type
@@ -200,7 +200,7 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
             }
           scoped(
             curMethodThis := Some(self)
-          )(genExpr(label.rhs))
+          )(genResult(label.rhs))
         }
     }
 
@@ -210,7 +210,7 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
       val isMutable = curMethodInfo.mutableVars.contains(vd.symbol)
       def name = genLocalName(vd.symbol)
 
-      val rhs = genExpr(vd.rhs) match {
+      val rhs = genExprAs(vd.rhs, genType(vd.symbol.tpe)) match {
         case v @ nir.Val.Local(id, _) =>
           if (localNames.contains(id) || isMutable) ()
           else localNames.update(id, name)
@@ -253,6 +253,29 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
       val thenn, elsen, mergen = fresh()
       val mergev = nir.Val.Local(fresh(), retty)
 
+      if (!ensureLinktime && checksCpuFeature(condp))
+        genConditionCheckingCpu(condp, thenn, elsen)
+      else genBranch(condp, thenn, elsen, ensureLinktime)
+
+      locally {
+        buf.label(thenn)(thenp.pos.orElse(ifPos))
+        val thenv = genExprAs(thenp, retty)
+        buf.jumpExcludeUnitValue(retty)(mergen, thenv)
+      }
+      locally {
+        buf.label(elsen)(elsep.pos.orElse(ifPos))
+        val elsev = genExprAs(elsep, retty)
+        buf.jumpExcludeUnitValue(retty)(mergen, elsev)
+      }
+      buf.labelExcludeUnitValue(mergen, mergev)
+    }
+
+    private def genBranch(
+        condp: Tree,
+        thenn: nir.Local,
+        elsen: nir.Local,
+        ensureLinktime: Boolean = false
+    )(implicit enclosingPos: nir.SourcePosition): Unit =
       getLinktimeCondition(condp).fold {
         if (ensureLinktime) {
           globalError(
@@ -262,27 +285,104 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
         }
         val cond = genExpr(condp)
         buf.branch(cond, nir.Next(thenn), nir.Next(elsen))(
-          condp.pos.orElse(ifPos)
+          condp.pos.orElse(enclosingPos)
         )
       } { cond =>
         curMethodEnv.get.isUsingLinktimeResolvedValue = true
         buf.branchLinktime(cond, nir.Next(thenn), nir.Next(elsen))(
-          condp.pos.orElse(ifPos)
+          condp.pos.orElse(enclosingPos)
         )
       }
 
-      locally {
-        buf.label(thenn)(thenp.pos.orElse(ifPos))
-        val thenv = genExpr(thenp)
-        buf.jumpExcludeUnitValue(retty)(mergen, thenv)
+    /** Call of `CpuFeatures.has` */
+    private object CpuFeatureCheck {
+      def unapply(tree: Tree): Option[Tree] = tree match {
+        case Apply(fun, List(feature)) if fun.symbol == CpuFeatures_has =>
+          Some(feature)
+        case _ => None
       }
-      locally {
-        buf.label(elsen)(elsep.pos.orElse(ifPos))
-        val elsev = genExpr(elsep)
-        buf.jumpExcludeUnitValue(retty)(mergen, elsev)
-      }
-      buf.labelExcludeUnitValue(mergen, mergev)
     }
+
+    /** Operator of Boolean, not a method of another class with its name */
+    private class BooleanOperator(operator: Symbol) {
+      def unapply(tree: Tree): Option[(Tree, Tree)] = tree match {
+        case Apply(fun @ Select(left, _), List(right))
+            if fun.symbol == operator =>
+          Some((left, right))
+        case _ => None
+      }
+    }
+    private lazy val And = new BooleanOperator(Boolean_and)
+    private lazy val Or = new BooleanOperator(Boolean_or)
+    private object Not {
+      def unapply(tree: Tree): Option[Tree] = tree match {
+        case Apply(fun @ Select(cond, _), Nil) if fun.symbol == Boolean_not =>
+          Some(cond)
+        case _ => None
+      }
+    }
+
+    /** Whether a condition is a check of a CPU feature, or has one among those
+     *  joined with `&&`, `||` and `!`.
+     */
+    private def checksCpuFeature(condp: Tree): Boolean = condp match {
+      case CpuFeatureCheck(_) => true
+      case And(left, right)   =>
+        checksCpuFeature(left) || checksCpuFeature(right)
+      case Or(left, right) =>
+        checksCpuFeature(left) || checksCpuFeature(right)
+      case Not(cond) => checksCpuFeature(cond)
+      case _         => false
+    }
+
+    /** Branches after each part of a condition, so that a branch of the `if`
+     *  that is excluded at link time can't be reached.
+     */
+    private def genConditionCheckingCpu(
+        condp: Tree,
+        thenn: nir.Local,
+        elsen: nir.Local
+    )(implicit enclosingPos: nir.SourcePosition): Unit = {
+      val pos: nir.SourcePosition = condp.pos.orElse(enclosingPos)
+      condp match {
+        case CpuFeatureCheck(feature) =>
+          genCpuFeatureBranch(feature, thenn, elsen)(pos)
+        case And(left, right) =>
+          val rightn = fresh()
+          genConditionCheckingCpu(left, rightn, elsen)
+          buf.label(rightn)(pos)
+          genConditionCheckingCpu(right, thenn, elsen)
+        case Or(left, right) =>
+          val rightn = fresh()
+          genConditionCheckingCpu(left, thenn, rightn)
+          buf.label(rightn)(pos)
+          genConditionCheckingCpu(right, thenn, elsen)
+        case Not(cond) =>
+          genConditionCheckingCpu(cond, elsen, thenn)
+        case _ => genBranch(condp, thenn, elsen)
+      }
+    }
+
+    private def genCpuFeatureBranch(
+        featurep: Tree,
+        thenn: nir.Local,
+        elsen: nir.Local
+    )(implicit pos: nir.SourcePosition): Unit =
+      TargetFeatures.checked(ConstantString.unapply(featurep)) match {
+        case Left(error) =>
+          reporter.error(featurep.pos, error)
+          buf.jump(nir.Next(elsen))
+        case Right(feature) =>
+          curMethodEnv.get.isUsingLinktimeResolvedValue = true
+          val detection =
+            TargetFeatures.genDetection(buf, feature, thenn, elsen)
+          val isDetected = genApplyModuleMethod(
+            CpuFeaturesModule,
+            CpuFeatures_isDetected,
+            detection.map(ValTree(featurep)(_))
+          )
+          buf.branch(isDetected, nir.Next(thenn), nir.Next(elsen))
+      }
 
     def genMatch(m: Match): nir.Val = {
       val Match(scrutp, allcaseps) = m
@@ -313,13 +413,15 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
         val merge = fresh()
         val mergev = nir.Val.Local(fresh(), retty)
         buf.label(default)(defaultp.pos)
-        buf.jumpExcludeUnitValue(retty)(merge, genExpr(defaultp))(
+        buf.jumpExcludeUnitValue(retty)(merge, genExprAs(defaultp, retty))(
           defaultp.pos
         )
         cases.foreach {
           case (n, _, body, casePos) =>
             buf.label(n)(casePos)
-            buf.jumpExcludeUnitValue(retty)(merge, genExpr(body))(casePos)
+            buf.jumpExcludeUnitValue(retty)(merge, genExprAs(body, retty))(
+              casePos
+            )
         }
         buf.labelExcludeUnitValue(merge, mergev)
       }
@@ -535,7 +637,7 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
           curUnwindHandler := Some(handler)
         ) {
           nested.label(normaln)
-          val res = nested.genExpr(expr)
+          val res = nested.genExprAs(expr, retty)
           nested.jumpExcludeUnitValue(retty)(mergen, res)
         }
       }
@@ -591,7 +693,7 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
                 curMethodLocalNames.get.update(cast.id, genLocalName(sym))
                 curMethodEnv.enter(sym, cast)
               }
-              val res = genExpr(body)
+              val res = genExprAs(body, retty)
               buf.jumpExcludeUnitValue(retty)(mergen, res)
             }
             nir.Val.Unit
@@ -671,7 +773,7 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
 
     def genReturn(tree: Return): nir.Val = {
       val Return(exprp) = tree
-      genReturn(genExpr(exprp))(exprp.pos)
+      genReturn(genResult(exprp))(exprp.pos)
     }
 
     def genReturn(value: nir.Val)(implicit pos: nir.SourcePosition): nir.Val = {
@@ -884,11 +986,11 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
           } else {
             val ty = genType(sym.tpe)
             val qual = genExpr(qualp)
-            buf.fieldstore(ty, qual, name, rhs, unwind)
+            buf.fieldstore(ty, qual, name, adaptVector(rhs, ty, rhsp), unwind)
           }
 
         case id: Ident =>
-          val rhs = genExpr(rhsp)
+          val rhs = genExprAs(rhsp, genType(id.symbol.tpe))
           val slot = curMethodEnv.resolve(id.symbol)
           buf.varstore(slot, rhs, unwind)
       }
@@ -940,13 +1042,8 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
         )
         val sigTypes = desc.samParamTypes
         val retType = desc.samResultType
-        val implName = genTypeName(curClassSym.get).member(
-          nir.Sig.Method(
-            nir.LambdaDescriptor.ImplNamePrefix + curClassFresh.get.apply().id,
-            desc.implType.args :+ retType,
-            nir.Sig.Scope.PublicStatic
-          )
-        )
+        val implName =
+          desc.implName(genTypeName(curClassSym.get), curClassFresh.get.apply())
 
         val implBody = scoped(
           curMethodEnv := new MethodEnv(curFresh.get),
@@ -1014,9 +1111,10 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
 
       // Generate an anonymous class definition.
 
-      val suffix =
-        nir.LambdaDescriptor.ClassNameInfix + curClassFresh.get.apply().id
-      val anonName = nir.Global.Top(genName(curClassSym).top.id + suffix)
+      val anonName = nir.LambdaDescriptor.anonymousClass(
+        genTypeName(curClassSym.get),
+        curClassFresh.get.apply()
+      )
       val traitName = genTypeName(funSym)
 
       statBuf += nir.Defn.Class(
@@ -1205,9 +1303,9 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
 
       val sym = targetTree.symbol
       val method = nir.Val.Global(genMethodName(sym), nir.Type.Ptr)
-      val values =
-        buf.genMethodArgs(sym, Ident(curClassSym.get) +: functionArgs)
       val sig = genMethodSig(sym)
+      val values =
+        buf.genMethodArgs(sym, Ident(curClassSym.get) +: functionArgs, sig)
       val res = buf.call(sig, method, values, nir.Next.None)
 
       // Get the result type of the lambda after erasure, when entering posterasure.
@@ -1474,7 +1572,7 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
 
         val retType = nir.Type.Ref(nir.Global.Top("java.lang.Object"))
         val signature = nir.Type.Function(callerType :: boxedArgTypes, retType)
-        val args = genMethodArgs(sym, argsp)
+        val args = genMethodArgs(sym, argsp, methodSig)
 
         val method = buf.dynmethod(self, methodName, unwind)
         val values = self +: args
@@ -1613,6 +1711,8 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
           val sym = fun.symbol
           if (sym.isLabel) {
             genApplyLabel(app)
+          } else if (isSimdOp(sym)) {
+            genSimdOp(app)
           } else if (scalaPrimitives.isPrimitive(sym)) {
             genApplyPrimitive(app)
           } else if (currentRun.runDefinitions.isBox(sym)) {
@@ -1635,7 +1735,11 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
     def genApplyLabel(tree: Tree): nir.Val = {
       val Apply(fun, argsp) = tree
       val nir.Val.Local(label, _) = curMethodEnv.resolve(fun.symbol)
-      val args = genSimpleArgs(argsp)
+      val paramTypes = fun.symbol.tpe.paramTypes
+      assert(paramTypes.size == argsp.size, fun.symbol)
+      val args = argsp.zip(paramTypes).map {
+        case (argp, tpe) => genExprAs(argp, genType(tpe))
+      }
       buf.jump(label, args)(tree.pos)
       nir.Val.Unit
     }
@@ -1712,7 +1816,14 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
         case CQUOTE                  => genCQuoteOp(app)
         case BOXED_UNIT              => nir.Val.Unit
         case USES_LINKTIME_INTRINSIC => genLinktimeIntrinsicApply(app)
-        case code                    =>
+        case CPU_FEATURE_CHECK       =>
+          genIf(
+            nir.Type.Bool,
+            app,
+            Literal(Constant(true)),
+            Literal(Constant(false))
+          )(app.pos)
+        case code =>
           if (isArithmeticOp(code) || isLogicalOp(code) || isComparisonOp(code))
             genSimpleOp(app, receiver :: args, code)
           else if (isArrayOp(code) || code == ARRAY_CLONE) genArrayOp(app, code)
@@ -1900,6 +2011,13 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
 
       def withGeneratedForwarder(fnRef: nir.Val)(sym: Symbol): nir.Val = {
         val nir.Type.Ref(className, _, _) = fnRef.ty
+        // Vectors are passed as values only after erasure
+        val sig = enteringPhase(currentRun.posterasurePhase)(sym.tpe)
+        val types = (sig.resultType :: sig.paramTypes).map {
+          case ErasedValueType(cls, _) => cls.tpe
+          case tpe                     => tpe
+        }
+        reportVectors(types, SimdOps.Messages.UsedInCFuncPtr, app)
         curStatBuffer += genFuncExternForwarder(className, sym)
         fnRef
       }
@@ -2144,6 +2262,11 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
             case NE | NI =>
               genBinaryOp(nir.Op.Comp(nir.Comp.Ine, _, _, _), left, right, opty)
           }
+
+        case _: nir.Type.Vector =>
+          val negated = code == NE || code == NI
+          val l = genExpr(left)
+          SimdOps.genEquals(buf, l, genExpr(right), negated, unwind)
 
         case ty =>
           abort("Unknown binary operation type: " + ty)
@@ -2497,6 +2620,114 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
       }
     }
 
+    // Vectors ---------------------------------------------------------------
+
+    private def isSimdShuffle(sym: Symbol): Boolean =
+      sym.name == SimdShuffleName && sym.owner.linkedClassOfClass.isSimdClass
+
+    private def isSimdOp(sym: Symbol): Boolean =
+      sym.owner == SimdIntrinsicsClass || isSimdShuffle(sym)
+
+    private def genSimdOp(app: Apply): nir.Val = {
+      implicit val pos: nir.SourcePosition =
+        app.pos.orElse(fallbackSourcePosition)
+      val Apply(fun @ Select(receiverp, _), argsp) = app
+      val sym = fun.symbol
+      val isShuffle = isSimdShuffle(sym)
+      // The method of the class forwards its parameters to the extension method,
+      // it is used only by calls that cannot be generated here
+      if (isShuffle && curMethodSym.get.owner == sym.owner.linkedClassOfClass)
+        genApplyMethod(sym, statically = false, receiverp, argsp)
+      else {
+        val name =
+          if (isShuffle) SimdOps.ShuffleName
+          else sym.name.toString
+        val types = sym.tpe.resultType :: sym.tpe.paramTypes
+        SimdOps.gen(
+          buf,
+          name,
+          args = argsp.map(genExpr),
+          retty = genType(app.tpe),
+          isUnsigned =
+            SimdOps.isUnsigned(types.map(_.typeSymbol.name.toString)),
+          unwind
+        )(reporter.error(app.pos, _))
+      }
+    }
+
+    /** Value of an expression as `expected`, the type of its destination. */
+    def genExprAs(tree: Tree, expected: => nir.Type): nir.Val =
+      adaptVector(genExpr(tree), expected, tree)
+
+    /** Value of an expression returned from the current method. */
+    def genResult(tree: Tree): nir.Val =
+      if (curMethodIsExtern.get) genExpr(tree)
+      else genExprAs(tree, genMethodSig(curMethodSym).ret)
+
+    /** Fits a vector to the type of its destination. Values of classes stored
+     *  as objects by phases that follow erasure, such as captured variables,
+     *  are not boxed by it.
+     *
+     *  @param source
+     *    the tree that `value` was generated from
+     */
+    private def adaptVector(
+        value: nir.Val,
+        expected: => nir.Type,
+        source: Tree
+    ): nir.Val = SimdOps.adapt(value, expected) {
+      boxVector(value, simdClassOf(source))(source.pos)
+    }
+
+    /** The class of a vector, known only from the tree: signed and unsigned
+     *  lanes have the same type in NIR.
+     */
+    private def findSimdClass(tree: Tree): Option[Symbol] =
+      Option(tree.tpe)
+        .flatMap(tpe => SimdClassOf.get(tpe.dealiasWiden.typeSymbol))
+        .orElse(tree match {
+          case Typed(expr, _) => findSimdClass(expr)
+          case Block(_, expr) => findSimdClass(expr)
+          case _              => None
+        })
+
+    private def simdClassOf(tree: Tree): Symbol =
+      findSimdClass(tree).getOrElse {
+        reporter.error(tree.pos, SimdOps.Messages.UnknownClass)
+        SimdClassOf.head._2
+      }
+
+    private def boxVector(value: nir.Val, cls: Symbol)(implicit
+        pos: nir.SourcePosition
+    ): nir.Val =
+      genApplyNew(cls, cls.primaryConstructor, List(ValTree(value)()))
+
+    private def unboxVector(boxed: nir.Val, cls: Symbol)(implicit
+        pos: nir.SourcePosition
+    ): nir.Val =
+      genApplyMethod(
+        sym = cls.derivedValueClassUnbox,
+        statically = false,
+        self = buf.as(genRefType(cls.info), boxed, unwind),
+        argsp = Nil
+      )
+
+    /** Whether any of the types is a vector, reported as an error. */
+    private def reportVectors(
+        types: List[Type],
+        usage: String,
+        tree: Tree
+    ): Boolean =
+      types.find(_.dealiasWiden.typeSymbol.isSimdClass) match {
+        case Some(tpe) =>
+          reporter.error(
+            tree.pos,
+            SimdOps.Messages.unsupportedUsage(tpe.toString, usage)
+          )
+          true
+        case None => false
+      }
+
     def boxValue(tpe: Type, value: nir.Val)(implicit
         pos: nir.SourcePosition
     ): nir.Val =
@@ -2716,6 +2947,8 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
           Nil
         case Some(NonErasedTypes(paramTys)) => paramTys
       }
+      if (reportVectors(paramTypes, SimdOps.Messages.UsedInCFuncPtr, app))
+        return nir.Val.Zero(genType(app.tpe))
 
       implicit val pos: nir.SourcePosition = app.pos
 
@@ -3226,7 +3459,12 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
       val value = genExpr(receiverp)
       implicit val pos: nir.SourcePosition =
         tapp.pos.orElse(app.pos).orElse(fallbackSourcePosition)
-      lazy val boxed = boxValue(receiverp.tpe, value)(receiverp.pos.orElse(pos))
+      lazy val boxed = {
+        val boxPos: nir.SourcePosition = receiverp.pos.orElse(pos)
+        if (SimdOps.isVector(value))
+          boxVector(value, simdClassOf(receiverp))(boxPos)
+        else boxValue(receiverp.tpe, value)(boxPos)
+      }
 
       fun.symbol match {
         case Object_isInstanceOf =>
@@ -3236,6 +3474,14 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
           (fromty, toty) match {
             case (_: nir.Type.PrimitiveKind, _: nir.Type.PrimitiveKind) =>
               genCoercion(value, fromty, toty)
+            case (_, vec: nir.Type.Vector) if value.ty != nir.Type.Nothing =>
+              val cls = SimdClassOf(targs.head.tpe.dealiasWiden.typeSymbol)
+              // The same type of NIR may stand for a vector of another class
+              val isSame =
+                value.ty == vec && findSimdClass(receiverp).forall(_ == cls)
+              if (isSame) value
+              else if (value.ty == nir.Type.Null) nir.Val.Zero(vec)
+              else unboxVector(boxed, cls)
             case _ if boxed.ty =?= boxty => boxed
             case (_, nir.Type.Nothing)   => genCastToNothing(boxed)
             case _                       =>
@@ -3330,7 +3576,14 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
         genApplyStaticMethod(sym, selfp.symbol, argsp)
       } else {
         val self = genExpr(selfp)
-        genApplyMethod(sym, statically, self, argsp)
+        if (!SimdOps.isVector(self))
+          genApplyMethod(sym, statically, self, argsp)
+        else if (sym.name == nme.hashCode_)
+          SimdOps.genHashCode(buf, self, unwind)
+        else {
+          val boxed = boxVector(self, simdClassOf(selfp))
+          genApplyMethod(sym, statically, boxed, argsp)
+        }
       }
     }
 
@@ -3343,7 +3596,7 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
       val name = genStaticMemberName(sym, receiver)
       val method = nir.Val.Global(name, nir.Type.Ptr)
       val sig = genMethodSig(sym, statically = true)
-      val args = genMethodArgs(sym, argsp)
+      val args = genMethodArgs(sym, argsp, sig)
       buf.call(sig, method, args, unwind)
     }
 
@@ -3473,7 +3726,7 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
       val sig =
         if (isExtern) genExternMethodSig(sym)
         else origSig
-      val args = genMethodArgs(sym, argsp)
+      val args = genMethodArgs(sym, argsp, origSig)
       val method =
         if (statically || owner.isStruct || isExtern) {
           nir.Val.Global(name, nir.Type.Ptr)
@@ -3495,9 +3748,25 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
       }
     }
 
-    def genMethodArgs(sym: Symbol, argsp: Seq[Tree]): Seq[nir.Val] =
+    /** @param sig
+     *    signature of the method, may start with the receiver
+     */
+    def genMethodArgs(
+        sym: Symbol,
+        argsp: Seq[Tree],
+        sig: nir.Type.Function
+    ): Seq[nir.Val] =
       if (sym.isExtern) genExternMethodArgs(sym, argsp)
-      else genSimpleArgs(argsp)
+      else genArgsAs(argsp, sig.args.takeRight(argsp.size))
+
+    /** Values of arguments as types of the parameters, which matter only for
+     *  vectors.
+     */
+    private def genArgsAs(
+        argsp: Seq[Tree],
+        paramTypes: Seq[nir.Type]
+    ): Seq[nir.Val] =
+      argsp.zip(paramTypes).map { case (argp, ty) => genExprAs(argp, ty) }
 
     private def genSimpleArgs(argsp: Seq[Tree]): Seq[nir.Val] =
       argsp.map(genExpr)
@@ -3565,6 +3834,11 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
                           tree.symbol.tpe.finalResultType
                         else tree.tpe
                       }
+                  reportVectors(
+                    tpe :: Nil,
+                    SimdOps.Messages.UsedAsVararg,
+                    tree
+                  )
                   val arg = genArg(tree, tpe, isVarArg = true)
                   def isUnsigned = nir.Type.isUnsignedType(genType(tpe))
                   // Decimal varargs needs to be promoted to at least Int, and float needs to be promoted to Double

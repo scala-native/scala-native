@@ -11,11 +11,8 @@ private[codegen] class UnixCompat(codegen: AbstractCodeGen)
 
   // ARM EHABI needs `_Unwind_Resume` called from the landing pad's own frame
   private val usingArmEHABI = {
-    import scala.scalanative.build.TargetTriple.Arch
-    val arch =
-      codegen.meta.buildConfig.compilerConfig.configuredOrDetectedTriple.arch
-    Seq(Arch.arm, Arch.armeb, Arch.thumb, Arch.thumbeb).contains(arch) &&
-      !codegen.meta.buildConfig.targetsApple
+    val config = codegen.meta.buildConfig
+    config.targetsArm32 && !config.targetsApple
   }
 
   def supportsCleanupLandingPads: Boolean =

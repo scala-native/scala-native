@@ -11,6 +11,8 @@ User's Guide
   cli
   lang
   interop
+  simd
+  cpu-features
   embedding
   native
   testing

@@ -14,21 +14,6 @@ import scalanative.posix.unistd
 
 object TestMain {
 
-  private val usage: String = {
-    """|Usage: test-main <server_port>
-       |
-       |arguments:
-       |  server_port             -  the sbt test server port to use (required)
-       |
-       |*** Warning - dragons ahead ***
-       |
-       |This binary is meant to be executed by the Scala Native
-       |testing framework and not standalone.
-       |
-       |Execute at your own risk!
-       |""".stripMargin
-  }
-
   /* Sandboxes that allow only "localhost" may refuse 127.0.0.1 sent as
    * ::ffff:127.0.0.1 over a dual-stack socket; retry on ::1.
    */
@@ -52,21 +37,9 @@ object TestMain {
     }
   }
 
-  /** Main method of the test runner. */
-  def main(args: Array[String]): Unit = {
-    if (args.length != 1) {
-      System.err.println(usage)
-      throw new IllegalArgumentException("One argument expected")
-    }
-
-    val serverPort = args(0).toInt
-    val clientSocket = connectToServer(serverPort)
-    val nativeRPC = new NativeRPC(clientSocket)(ExecutionContext.global)
-    val bridge = new TestAdapterBridge(nativeRPC)
-
-    // Loading debug metadata can take up to few seconds which might mess up timeout specific tests
-    // Prefetch the debug metadata before the actual tests do start
-    // Execute after creating connection with the TestRunnner server
+  // Loading debug metadata can take up to few seconds which might mess up timeout specific tests
+  // Prefetch the debug metadata before the actual tests do start
+  private def prefetchDebugInfo(): Unit =
     if (LinktimeInfo.sourceLevelDebuging.generateFunctionSourcePositions) {
       val shouldPrefetch =
         sys.env
@@ -76,10 +49,35 @@ object TestMain {
         new RuntimeException().fillInStackTrace().ensuring(_ != null)
     }
 
-    bridge.start()
-
-    val exitCode = nativeRPC.loop()
+  /** Main method of the test runner. */
+  def main(args: Array[String]): Unit = {
+    val exitCode = Command.parse(args.toList) match {
+      case Left(error) =>
+        System.err.println(error)
+        System.err.println(Command.usage)
+        StandaloneRunner.NotRun
+      case Right(Command.Help) =>
+        println(Command.usage)
+        0
+      case Right(Command.Connect(port)) =>
+        runForBuildTool(port)
+      case Right(command: Command.Standalone) =>
+        prefetchDebugInfo()
+        StandaloneRunner.run(command)
+    }
     sys.exit(exitCode)
+  }
+
+  private def runForBuildTool(serverPort: Int): Int = {
+    val clientSocket = connectToServer(serverPort)
+    val nativeRPC = new NativeRPC(clientSocket)(ExecutionContext.global)
+    val bridge = new TestAdapterBridge(nativeRPC)
+
+    // Execute after creating connection with the TestRunnner server
+    prefetchDebugInfo()
+
+    bridge.start()
+    nativeRPC.loop()
   }
 
 }

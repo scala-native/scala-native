@@ -101,7 +101,7 @@ trait AtomicInterop { self: PluginPhase & NativeInteropUtil =>
     }
   }
 
-  private def strip(tree: Tree): Tree = tree match {
+  protected def strip(tree: Tree): Tree = tree match {
     case Inlined(_, Nil, expr) => strip(expr)
     case Typed(expr, _)        => strip(expr)
     case Block(Nil, expr)      => strip(expr)

@@ -192,11 +192,16 @@ class LinkerInterfaceTest {
       "memory",
       "--service-providers",
       "missing-separator",
+      "--embed-resources-merge",
+      "**=unknown",
+      "--embed-resources-merge",
+      "missing-separator",
       "--base-name",
       "  "
     ).nativeConfig
     assertEquals(None, nc.sanitizer)
     assertEquals(Map.empty, nc.serviceProviders)
+    assertEquals(Seq.empty, nc.resourceMergeStrategies)
     assertEquals("", nc.baseName)
   }
 
@@ -208,6 +213,10 @@ class LinkerInterfaceTest {
       "b/**",
       "--embed-resources-exclude",
       "c/**",
+      "--embed-resources-merge",
+      "a=b.conf=concat",
+      "--embed-resources-merge",
+      "**=first",
       "--ltp",
       "a=1",
       "--ltp",
@@ -220,6 +229,13 @@ class LinkerInterfaceTest {
     // Released behaviour: resource patterns are prepended
     assertEquals(Seq("b/**", "a/**"), nc.resourceIncludePatterns)
     assertEquals(Seq("c/**"), nc.resourceExcludePatterns)
+    assertEquals(
+      Seq(
+        "a=b.conf" -> ResourceMergeStrategy.concat,
+        "**" -> ResourceMergeStrategy.first
+      ),
+      nc.resourceMergeStrategies
+    )
     assertEquals(Map("a" -> "1", "b" -> "true"), nc.linktimeProperties)
     assertEquals(Seq("I1", "I2"), nc.serviceProviders("S").toSeq)
   }

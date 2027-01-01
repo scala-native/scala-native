@@ -177,6 +177,14 @@ object Reflect {
   def lookupLoadableModuleClass(fqcn: String): Option[LoadableModuleClass] =
     loadableModuleClasses.get(fqcn)
 
+  /** All classes accepted by [[lookupLoadableModuleClass]], in no order. */
+  private[scalanative] def allLoadableModuleClasses: List[LoadableModuleClass] =
+    loadableModuleClasses.values.toList
+
+  /** All classes accepted by [[lookupInstantiatableClass]], in no order. */
+  private[scalanative] def allInstantiatableClasses: List[InstantiatableClass] =
+    instantiatableClasses.values.toList
+
   /** Reflectively looks up an instantiable class.
    *
    *  The class or one of its super types (classes or traits) must be annotated

@@ -213,6 +213,8 @@ object Interflow {
     def size = cachedSize
     def contains(symbol: nir.Global.Member, lambdas: Seq[nir.Global]): Boolean =
       state.exists { case (s, l) => s == symbol && l == lambdas }
+    def contains(symbol: nir.Global.Member): Boolean =
+      state.exists { case (s, _) => s == symbol }
   }
 
   def optimize(config: build.Config, analysis: ReachabilityAnalysis.Result)(

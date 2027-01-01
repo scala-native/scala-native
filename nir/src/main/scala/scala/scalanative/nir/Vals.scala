@@ -37,6 +37,8 @@ sealed abstract class Val {
       Type.StructValue(vals.map(_.ty))
     case Val.ArrayValue(ty, vals) =>
       Type.ArrayValue(ty, vals.length)
+    case Val.VectorValue(ty, vals) =>
+      Type.Vector(ty, vals.length)
     case v: Val.ByteString =>
       Type.ArrayValue(Type.Byte, v.byteCount)
     case Val.Local(_, ty) =>
@@ -232,6 +234,7 @@ sealed abstract class Val {
     case _: Val.Global | _: Val.Local | _: Val.Const => false
     case v: Val.StructValue => v.values.forall(_.isLiteral)
     case v: Val.ArrayValue  => v.values.forall(_.isLiteral)
+    case v: Val.VectorValue => v.values.forall(_.isLiteral)
     // All remaining value can be always treated as literals
     // Val.Zero is effectively literal
     // Val.ByteString is always a literal
@@ -240,6 +243,24 @@ sealed abstract class Val {
 }
 
 object Val {
+
+  /** `value` as a constant of the integer type `ty`. */
+  private[scalanative] def integer(ty: Type, value: scala.Long): Val =
+    ty match {
+      case Type.Bool  => Bool(value != 0)
+      case Type.Byte  => Byte(value.toByte)
+      case Type.Char  => Char(value.toChar)
+      case Type.Short => Short(value.toShort)
+      case Type.Int   => Int(value.toInt)
+      case Type.Long  => Long(value)
+      case Type.Size  => Size(value)
+      case _          =>
+        throw new IllegalArgumentException(s"Not an integer: ${ty.show}")
+    }
+
+  /** A vector with the same value in all lanes. */
+  private[scalanative] def splat(value: Val, lanes: scala.Int): Val =
+    VectorValue(value.ty, Seq.fill(lanes)(value))
 
   /** The constant Boolean 'true'. */
   case object True extends Val
@@ -320,6 +341,11 @@ object Val {
 
   /** A homogeneous collection of data members. */
   final case class ArrayValue(elemty: nir.Type, values: Seq[Val]) extends Val
+
+  /** A constant SIMD vector. Lanes have to be literals, vectors of computed
+   *  values are built with `Op.VectorInsert`.
+   */
+  final case class VectorValue(elemty: nir.Type, values: Seq[Val]) extends Val
 
   /** A collection of bytes.
    *

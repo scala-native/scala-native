@@ -138,6 +138,13 @@ sealed trait NativeConfig {
    */
   def resourceExcludePatterns: Seq[String]
 
+  /** Rules selecting what to embed when multiple classpath entries contain a
+   *  resource with the same path: pairs of a glob pattern and a strategy. The
+   *  first matching rule is used, or [[ResourceMergeStrategy.default]] if there
+   *  is none.
+   */
+  def resourceMergeStrategies: ResourceMergeStrategy.Rules
+
   /** Base name for executable or library, typically the project name. */
   def baseName: String
 
@@ -332,6 +339,13 @@ sealed trait NativeConfig {
   /** Create a new [[NativeConfig]] with updated resource exclude patterns. */
   def withResourceExcludePatterns(value: Seq[String]): NativeConfig
 
+  /** Create a new [[NativeConfig]] with updated rules for resources with the
+   *  same path, see [[resourceMergeStrategies]].
+   */
+  def withResourceMergeStrategies(
+      value: ResourceMergeStrategy.Rules
+  ): NativeConfig
+
   /** Create a new [[NativeConfig]] with an updated list of service providers
    *  allowed in the final binary
    */
@@ -404,6 +418,7 @@ object NativeConfig {
       embedResources = false,
       resourceIncludePatterns = Seq("**"),
       resourceExcludePatterns = Seq.empty,
+      resourceMergeStrategies = Seq.empty,
       serviceProviders = Map.empty,
       baseName = "",
       optimizerConfig = OptimizerConfig.empty,
@@ -438,6 +453,7 @@ object NativeConfig {
       embedResources: Boolean,
       resourceIncludePatterns: Seq[String],
       resourceExcludePatterns: Seq[String],
+      resourceMergeStrategies: ResourceMergeStrategy.Rules,
       serviceProviders: Map[ServiceName, Iterable[ServiceProviderName]],
       baseName: String,
       optimizerConfig: OptimizerConfig,
@@ -546,6 +562,12 @@ object NativeConfig {
       copy(resourceExcludePatterns = value)
     }
 
+    def withResourceMergeStrategies(
+        value: ResourceMergeStrategy.Rules
+    ): NativeConfig = {
+      copy(resourceMergeStrategies = value)
+    }
+
     def withServiceProviders(
         value: Map[ServiceName, Iterable[ServiceProviderName]]
     ): NativeConfig = {
@@ -620,6 +642,9 @@ object NativeConfig {
           | - embedResources:          $embedResources
           | - resourceIncludePatterns: ${showSeq(resourceIncludePatterns)}
           | - resourceExcludePatterns: ${showSeq(resourceExcludePatterns)}
+          | - resourceMergeStrategies: ${showSeq(resourceMergeStrategies.map {
+           case (pattern, strategy) => s"$pattern=$strategy"
+         })}
           | - serviceProviders:        ${showMap(serviceProviders)}
           | - optimizerConfig:         ${optimizerConfig.show(" " * 4)}
           | - semanticsConfig:         ${semanticsConfig.show(" " * 4)}

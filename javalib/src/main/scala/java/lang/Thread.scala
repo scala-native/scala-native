@@ -778,8 +778,11 @@ object Thread {
   @throws[InterruptedException](
     "if the current thread is interrupted while sleeping"
   )
-  def sleep(duration: Duration): Unit =
-    sleep(millis = duration.getSeconds() * 1000, nanos = duration.getNano())
+  def sleep(duration: Duration): Unit = {
+    // Saturates for durations longer than Long.MaxValue nanoseconds
+    val nanos = TimeUnit.NANOSECONDS.convert(duration)
+    if (nanos >= 0) sleepNanos(nanos)
+  }
 
   def ofPlatform(): Builder.OfPlatform =
     new ThreadBuilders.PlatformThreadBuilder

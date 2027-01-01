@@ -541,6 +541,20 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
   private def generateMetadataType(ty: nir.Type): ir.MetadataRef = {
     import nir.Type._
     implicit def analysis: ReachabilityAnalysis.Result = meta.analysis
+    def arrayType(elemTy: nir.Type, count: Int, flags: ir.DIFlags) =
+      compositeType(
+        ir.DW.TAG_array_type,
+        building = ty,
+        baseType = toMetadataType(elemTy),
+        size = sizeInBits(MemoryLayout.sizeOf(ty)),
+        flags = flags
+      )(_ =>
+        Seq(
+          moduleBuilder.metadata.unique(
+            ir.MetadataNode.DISubrange(count = count.toLong, lowerBound = 0L)
+          )
+        )
+      )
     val generated = ty match {
       case nir.Type.Unit    => toMetadataType(nir.Rt.BoxedUnit)
       case StructValue(tys) =>
@@ -564,19 +578,8 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
           }
         }
 
-      case ArrayValue(elemTy, n) =>
-        compositeType(
-          ir.DW.TAG_array_type,
-          building = ty,
-          baseType = toMetadataType(elemTy),
-          size = sizeInBits(MemoryLayout.sizeOf(ty))
-        )(_ =>
-          Seq(
-            moduleBuilder.metadata.unique(
-              ir.MetadataNode.DISubrange(count = n.toLong, lowerBound = 0L)
-            )
-          )
-        )
+      case ArrayValue(elemTy, n) => arrayType(elemTy, n, ir.DIFlags.Zero)
+      case Vector(elemTy, n)     => arrayType(elemTy, n, ir.DIFlags.Vector)
 
       case ty: nir.Type.ValueKind => basicType(ty)
 

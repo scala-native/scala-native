@@ -106,13 +106,7 @@ abstract class NirGenPhase[G <: Global with Singleton](override val global: G)
         classDefs.foreach(cd => statBuffer.genClass(cd))
       }
 
-      val reflectiveInstFiles = reflectiveInstantiationInfo.map {
-        reflectiveInstBuf =>
-          val path = genPathFor(cunit, reflectiveInstBuf.name)
-          (path, reflectiveInstBuf.toSeq)
-      }.toMap
-
-      val allRegularDefns = if (generatedMirrorClasses.isEmpty) {
+      val allDefns = if (generatedMirrorClasses.isEmpty) {
         /* Fast path, applicable under -Xno-forwarders, as well as when all
          * the `object`s of a compilation unit have a companion class.
          */
@@ -167,16 +161,12 @@ abstract class NirGenPhase[G <: Global with Singleton](override val global: G)
         regularDefns ::: staticForwarderDefns
       }
 
-      val regularFiles = allRegularDefns.toSeq
-        .groupBy(_.name.top)
-        .map {
-          case (ownerName, defns) =>
-            (genPathFor(cunit, ownerName), defns)
-        }
-      val allFiles = regularFiles ++ reflectiveInstFiles
+      val files = nir.serialization.groupByFile(allDefns).map {
+        case (ownerName, defns) => (genPathFor(cunit, ownerName), defns)
+      }
 
       JStream
-        .of(allFiles.toSeq: _*)
+        .of(files.toSeq: _*)
         .parallel()
         .forEach { case (path, stats) => genIRFile(path, stats) }
     } finally {

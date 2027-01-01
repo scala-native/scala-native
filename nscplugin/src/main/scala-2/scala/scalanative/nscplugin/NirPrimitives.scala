@@ -94,7 +94,9 @@ object NirPrimitives {
 
   final val FIELD_RAWPTR = 1 + ATOMIC_SIGNAL_FENCE
 
-  final val LastNirPrimitiveCode = FIELD_RAWPTR
+  final val CPU_FEATURE_CHECK = 1 + FIELD_RAWPTR
+
+  final val LastNirPrimitiveCode = CPU_FEATURE_CHECK
 
   /** The atomic intrinsics, by name. Loads are by type. */
   val AtomicIntrinsics: Seq[(String, Int)] =
@@ -255,5 +257,6 @@ abstract class NirPrimitives {
         getMember(IntrinsicsModule, TermName(name)).alternatives,
         code
       )
+    addPrimitive(CpuFeatures_has, CPU_FEATURE_CHECK)
   }
 }

@@ -33,6 +33,7 @@ object Tags {
   final val DefineAttr = 1 + AlignAttr
   final val LinkCppRuntimeAttr = 1 + DefineAttr
   final val SealedAttr = 1 + LinkCppRuntimeAttr
+  final val TargetFeaturesAttr = 1 + SealedAttr
 
   // Binary ops
   final val IaddBin = 1
@@ -172,6 +173,11 @@ object Tags {
   final val AtomicUpdateOp = 1 + AtomicStoreOp
   final val CmpXchgOp = 1 + AtomicUpdateOp
   final val AtomicFenceOp = 1 + CmpXchgOp
+  final val LoadAlignedOp = 1 + AtomicFenceOp
+  final val StoreAlignedOp = 1 + LoadAlignedOp
+  final val VectorExtractOp = 1 + StoreAlignedOp
+  final val VectorInsertOp = 1 + VectorExtractOp
+  final val VectorShuffleOp = 1 + VectorInsertOp
 
   // Types
   final val VarargType = 1
@@ -196,6 +202,7 @@ object Tags {
   final val RefType = 1 + ArrayType
   final val SizeType = 1 + RefType
   final val Int128Type = 1 + SizeType
+  final val VectorType = 1 + Int128Type
 
   // Values
   final val TrueVal = 1
@@ -222,6 +229,7 @@ object Tags {
   final val LinktimeConditionVal = 1 + ClassOfVal
   final val SizeVal = 1 + LinktimeConditionVal
   final val Int128Val = 1 + SizeVal
+  final val VectorValueVal = 1 + Int128Val
 
   // Synchronization info
   final val Unordered = 1

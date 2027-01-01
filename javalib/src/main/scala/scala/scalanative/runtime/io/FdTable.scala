@@ -10,7 +10,7 @@ import java.util.Arrays
  *  One array for all of them would reach 1 MB with 10,000 sockets, a size Boehm
  *  GC can fail to place in a heap with many false pointers.
  */
-private[io] final class FdTable[T <: AnyRef] {
+final class FdTable[T <: AnyRef] {
   import FdTable._
 
   // Replaced to add a chunk, so readers without the lock see it initialized.
