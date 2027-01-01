@@ -13,6 +13,9 @@ package simd
 
 import scala.compiletime.{constValue, erasedValue}
 
+import scala.scalanative.annotation.TargetFeature.X86
+import scala.scalanative.annotation.targetFeatures
+import scala.scalanative.meta.CpuFeatures
 import scala.scalanative.runtime.{GenericSimdIntrinsics => Intrinsics, SimdLanes, SimdSupport, toRawPtr}
 import scala.scalanative.unsafe.Ptr
 import scala.scalanative.unsigned.{UByte, UInt, ULong, UShort}
@@ -87,6 +90,33 @@ private[scalanative] trait SimdOps {
 
   inline def zero[N <: Lanes, T <: Lane]: Simd[N, T] =
     Intrinsics.zero[Simd[N, T]]()
+
+  /** The number of lanes as a value. */
+  inline def lanes[N <: Lanes]: Int = constValue[N]
+
+  /** Runs the kernel with the largest vectors that fit in registers of the CPU,
+   *  of 128, 256 or 512 bits.
+   *
+   *  The kernel is compiled for each of these sizes. The CPU is asked when the
+   *  program runs, unless the answer is known at link time. Versions that are
+   *  never used are not linked, only the one of 128 bits is left on targets
+   *  other than x86.
+   *
+   *  Each call contains all versions of the kernel, so put whole loops in it,
+   *  and call it from a method if it is used many times.
+   */
+  inline def best[T <: Lane, A, R](inline kernel: Kernel[T, A, R])(input: A): R = {
+    @targetFeatures(X86.avx512f, X86.avx512bw, X86.avx512dq, X86.avx512vl, X86.fma)
+    def in512(input: A): R = kernel.apply[LanesIn512[T]](input)
+    @targetFeatures(X86.avx2, X86.fma)
+    def in256(input: A): R = kernel.apply[LanesIn256[T]](input)
+
+    if (CpuFeatures.has(X86.avx512f) && CpuFeatures.has(X86.avx512bw) &&
+        CpuFeatures.has(X86.avx512dq) && CpuFeatures.has(X86.avx512vl) &&
+        CpuFeatures.has(X86.fma)) in512(input)
+    else if (CpuFeatures.has(X86.avx2) && CpuFeatures.has(X86.fma)) in256(input)
+    else kernel.apply[LanesIn128[T]](input)
+  }
 
   /** Reads the lanes from memory. */
   inline def load[N <: Lanes, T <: Lane](ptr: Ptr[T]): Simd[N, T] =

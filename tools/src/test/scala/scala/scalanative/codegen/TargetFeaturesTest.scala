@@ -2,6 +2,7 @@ package scala.scalanative
 package codegen
 
 import java.io.ByteArrayInputStream
+import java.nio.file.Files
 
 import scala.collection.mutable
 import scala.sys.process._
@@ -9,7 +10,7 @@ import scala.sys.process._
 import org.junit.Assert._
 import org.junit.Test
 
-import scala.scalanative.build.{Discover, LTO, Mode, NativeConfig}
+import scala.scalanative.build._
 import scala.scalanative.nir.TargetFeature
 import scala.scalanative.optimizer.{calls, optimizedMethod}
 
@@ -219,6 +220,36 @@ class TargetFeaturesTest extends CodeGenSpec {
     assertLinked(armWithSha2.andThen(_.withLTO(LTO.thin)))(arm -> Fast)
     // Every Mac with an Arm CPU has it
     assertLinked(config("arm64-apple-macosx11.0.0"))(arm -> Fast)
+  }
+
+  @Test def vectorSizeOfTarget(): Unit = {
+    val size = "LinktimeInfo.target.vectorSize"
+    assertLinked(config(X86, Seq("-march=x86-64-v3")))(
+      s"$size == 32" -> Linked.Fast,
+      s"$size > 32" -> Linked.Portable
+    )
+    val dir = Files.createTempDirectory("native-test-vector-size")
+    def check(triple: String, options: String*)(expected: Int): Unit = {
+      val buildConfig = Config.empty
+        .withBaseDir(dir)
+        .withLogger(Logger.nullLogger)
+        .withCompilerConfig((c: NativeConfig) =>
+          config(triple, options)(c.withClang(Discover.clang()))
+        )
+      assertEquals(
+        s"$triple $options",
+        expected,
+        TargetFeatures.vectorSize(buildConfig)
+      )
+    }
+    try {
+      check(X86)(16)
+      check(X86, "-mavx")(16)
+      check(X86, "-march=x86-64-v3")(32)
+      check(X86, "-march=x86-64-v4")(64)
+      check(Arm)(16)
+      check(RiscV)(16)
+    } finally IO.deleteRecursive(dir)
   }
 
   @Test def checksInConditions(): Unit = {

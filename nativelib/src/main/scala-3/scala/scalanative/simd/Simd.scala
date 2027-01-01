@@ -74,6 +74,26 @@ object Simd extends SimdOps {
     case 32 => 64
   }
 
+  /** Lanes of vectors of 128 bits, which registers of every CPU hold. */
+  private[scalanative] type LanesIn128[T <: Lane] <: Lanes = T match {
+    case Byte | UByte          => 16
+    case Short | UShort        => 8
+    case Int | UInt | Float    => 4
+    case Long | ULong | Double => 2
+  }
+  private[scalanative] type LanesIn256[T <: Lane] = Twice[LanesIn128[T]]
+  private[scalanative] type LanesIn512[T <: Lane] = Twice[LanesIn256[T]]
+
+  /** Code that works with vectors of any size with lanes of type `T`, run by
+   *  `Simd.best`. It has to be an object, because `apply` is inlined.
+   *
+   *  `A` and `R` cannot be vectors, or contain them: these are passed in a
+   *  different way depending on the CPU. Use arrays, pointers and numbers.
+   */
+  trait Kernel[T <: Lane, A, R] {
+    inline def apply[N <: Lanes](input: A): R
+  }
+
   /** Supported vectors and their representation. The first case never applies,
    *  it makes the type erase to `Object` when `N` or `T` is not known. The
    *  erasure of value classes alone depends on what the compiler has already

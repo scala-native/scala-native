@@ -116,7 +116,21 @@ def fastSum(xs: Array[Int]): Int =
 
 The alternative is to compile the whole program for newer CPUs, with
 `-march=x86-64-v3` in `NativeConfig.compileOptions` for AVX2, or
-`-march=x86-64-v4` for AVX-512.
+`-march=x86-64-v4` for AVX-512. `LinktimeInfo.target.vectorSize` is the size in
+bytes of the largest vectors that fit in one register of all these CPUs: 16, 32
+or 64. Only the chosen branch is linked:
+
+``` scala
+import scala.scalanative.meta.LinktimeInfo
+
+def fastSum(xs: Array[Int]): Int =
+  if (LinktimeInfo.target.vectorSize >= 32) sumOf8Lanes(xs)
+  else sumOf4Lanes(xs)
+```
+
+It does not depend on the CPU that runs the program, or on features of the method
+that uses it. In Scala 3 [`Simd.best`](#the-best-size-for-the-cpu) selects the size
+by the CPU too, for code written once.
 
 Methods compiled for AVX pass these vectors in different registers than other
 ones. Because of that, on x86-64:
@@ -152,9 +166,48 @@ inline def scale[N <: Simd.Lanes, T <: Simd.FloatingLane](
 scale(Float32x4.splat(2f), 3f)
 ```
 
-Only the shapes listed in the table above exist, others are compile errors. The
-type of `toBitMask` depends on `N`, it is `Mask.Bits[N]`: `Long` for 64 lanes and
-`Int` for fewer of them.
+`Simd.lanes[N]` is the number of lanes as a value. Only the shapes listed in the
+table above exist, others are compile errors. The type of `toBitMask` depends on
+`N`, it is `Mask.Bits[N]`: `Long` for 64 lanes and `Int` for fewer of them.
+
+### The best size for the CPU
+
+`Simd.best` runs code written this way with the largest vectors that fit in
+registers of the CPU. The code is an object that extends `Simd.Kernel`, with the
+type of lanes, of the argument and of the result:
+
+``` scala
+object Sum extends Simd.Kernel[Int, Array[Int], Int] {
+  inline def apply[N <: Simd.Lanes](xs: Array[Int]): Int = {
+    var acc = Simd.zero[N, Int]
+    var i = 0
+    while (i <= xs.length - Simd.lanes[N]) {
+      acc = acc + Simd.load[N, Int](xs, i)
+      i += Simd.lanes[N]
+    }
+    var result = acc.sum
+    while (i < xs.length) { result += xs(i); i += 1 }
+    result
+  }
+}
+
+def sum(xs: Array[Int]): Int = Simd.best(Sum)(xs)
+```
+
+On x86-64 the loop is compiled three times, for 4, 8 and 16 lanes. The wider ones
+are methods with target features, and `CpuFeatures.has` selects one of them when
+the program runs. 256 bits need AVX2 and FMA, 512 bits need the features of
+AVX-512 in `x86-64-v4`. Versions that can't be used, or are always replaced by a
+wider one with options such as `-march=x86-64-v3`, are not linked. On other targets
+only the version of 128 bits is.
+
+- A kernel has to be an object. It can't be a lambda, because `N` has to be known to
+  compile its body.
+- It can't take or return vectors. Use arrays, pointers and numbers, or a class that
+  contains them for more than one argument.
+- Every use of `Simd.best` contains all versions of the code. Put whole loops in a
+  kernel, and use it in a method that other code calls.
+- On some CPUs 512 bits are not faster than 256, because they lower the clock speed.
 
 ## Instructions of a specific CPU
 
