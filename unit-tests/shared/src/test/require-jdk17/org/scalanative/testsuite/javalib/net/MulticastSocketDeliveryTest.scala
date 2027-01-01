@@ -172,6 +172,18 @@ class MulticastSocketDeliveryTest {
     } finally { rx.close(); tx.close() }
   }
 
+  @Test def ipv4SocketJoinsWithoutInterface(): Unit = {
+    assumeIface()
+    val g = new InetSocketAddress(group(), 0)
+    val ch = DatagramChannel.open(StandardProtocolFamily.INET)
+    try {
+      val ds = ch.socket()
+      ds.joinGroup(g, null)
+      ds.leaveGroup(g, null)
+      assertThrows(classOf[SocketException], ds.leaveGroup(g, null))
+    } finally ch.close()
+  }
+
   @Test def loopbackModeDisablesLoopback(): Unit = {
     val ni = assumeIface()
     assumeFalse("loopback interface always loops", ni.isLoopback())
