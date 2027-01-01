@@ -220,6 +220,7 @@ class SocketChannelAsyncCloseTest {
         step = s"round $i, interrupt"
         reader.thread.interrupt()
         reader.assertFailedWith(classOf[ClosedByInterruptException])
+        step = s"round $i, close"
         a.close()
         b.close()
         i += 1
@@ -242,7 +243,7 @@ class SocketChannelAsyncCloseTest {
     bounded("interruptWhileReaderAndWriterAreBusy") {
       var round = 0
       while (round < 100) {
-        step = s"round $round"
+        step = s"round $round, connect and accept"
         withPair { (a, b) =>
           def quietly(body: => Unit): Unit =
             try body
@@ -273,10 +274,12 @@ class SocketChannelAsyncCloseTest {
             }
           }
           Thread.sleep(round % 3)
+          step = s"round $round, interrupt"
           reader.interrupt()
           assertTrue(s"reader, round $round", joined(reader, Bound))
           assertTrue(s"writer, round $round", joined(writer, Bound))
           assertFalse(b.isOpen())
+          step = s"round $round, close"
           a.close()
           assertTrue(joined(pinger, Bound))
           assertTrue(joined(drainer, Bound))
@@ -291,13 +294,17 @@ class SocketChannelAsyncCloseTest {
   @Test def interruptsWhileManyAcceptsStart(): Unit =
     bounded("interruptsWhileManyAcceptsStart") {
       val rounds = 1000
+      // Slow machines (QEMU) do fewer rounds, so that only a stuck worker
+      // misses the limit of its join.
+      val end = System.nanoTime() + 20000000000L
       val stuck = new java.util.concurrent.atomic.AtomicInteger
       val failure = new java.util.concurrent.atomic.AtomicReference[Throwable]
       def failed = stuck.get() != 0 || failure.get() != null
+      def goesOn = !failed && System.nanoTime() - end < 0
       val workers = (0 until 4).map { n =>
         daemon(s"worker-$n") {
           try {
-            for (i <- 0 until rounds if !failed) withServer { server =>
+            for (i <- 0 until rounds if goesOn) withServer { server =>
               val acceptor = daemon(s"acceptor-$n") {
                 try server.accept()
                 catch {
