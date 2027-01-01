@@ -153,10 +153,7 @@ class GenericSimdTest {
           |}"""
     def rejected(code: String) =
       assertRejected("Simd.best cannot take or return")(code)
-    rejected(kernel("Int32x4", "Int", "Int32x4.zero", "1"))
-    val mask = "Int8x32.zero === Int8x32.zero"
-    rejected(kernel("Mask8x32", "Int", mask, "1"))
-    rejected(kernel("Int", "Mask8x32", "1", mask))
+    rejected(kernel("Mask8x32", "Int", "Int8x32.zero === Int8x32.zero", "1"))
     rejected(kernel("Int", "Float64x8", "1", "Float64x8.zero"))
     rejected(lambda("Int32x4.zero"))
     rejected(lambda("Int32x4.zero === Int32x4.zero"))

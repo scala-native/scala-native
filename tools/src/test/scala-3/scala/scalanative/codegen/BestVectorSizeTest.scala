@@ -65,10 +65,8 @@ class BestVectorSizeTest extends CodeGenSpec {
         assertEquals(s"kernel, $target", expected, lanes("add", "i32"))
         assertEquals(s"lambda, $target", expected, lanes("fmul", "float"))
         // Objects that only the compiler needs are not allocated
-        if (optimize)
-          Seq("SimdShape", "SimdBest").foreach { cls =>
-            assertFalse(s"$cls, $target", ir.contains(cls))
-          }
+        assertFalse(target, ir.contains("SimdBest"))
+        if (optimize) assertFalse(target, ir.contains("SimdShape"))
     }
 
   @Test def linksAllSizesForUnknownCpu(): Unit = {

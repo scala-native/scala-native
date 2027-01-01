@@ -51,6 +51,7 @@ class GenericSimdTest {
       Float32x4(0f, 1f, 2f, 3f),
       Simd[4, Float].load(xs.at(0))
     )
+    assertEquals(Int32x4(0, 1, 4, 9), Int32x4.load(IArray(0, 1, 4, 9), 0))
     inline def ones[N <: Simd.Lanes]: Simd[N, Byte] = Simd[N, Byte].splat(1)
     assertEquals(Int8x16.splat(1), ones[16])
   }
@@ -210,7 +211,6 @@ class GenericSimdTest {
         (total[s.N](ints), s.lanes)
       }
     )
-    assertEquals(Int32x4(0, 1, 4, 9), Int32x4.load(IArray(0, 1, 4, 9), 0))
 
     // It can change variables from outside
     def dot(

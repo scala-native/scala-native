@@ -98,7 +98,7 @@ private[scalanative] trait SimdOps {
    *  The code has to be a literal function. It can use values defined outside of
    *  it, except for vectors. In an `inline` method use a kernel instead.
    */
-  inline def best[T <: Lane]: SimdBest[T] = new SimdBest[T]
+  transparent inline def best[T <: Lane]: SimdBest[T] = new SimdBest[T]
 
   /** Runs the version of code for the largest registers of the CPU. Features of the
    *  CPU are detected once, here it is only a test of bits in memory. They are the

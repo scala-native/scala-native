@@ -67,8 +67,6 @@ object SimdLanes {
 final class IsVector[A] private ()
 
 object IsVector {
-  given simd[N <: Simd.Lanes, T <: Simd.Lane]: IsVector[Simd[N, T]] =
-    new IsVector
-  given mask[N <: Simd.Lanes, T <: Simd.Lane]: IsVector[Mask[N, T]] =
-    new IsVector
+  given simd[N <: Lanes, T <: Lane]: IsVector[Simd[N, T]] = new IsVector
+  given mask[N <: Lanes, T <: Lane]: IsVector[Mask[N, T]] = new IsVector
 }

@@ -144,6 +144,36 @@ class CpuFeaturesTest {
     if (!isAArch64) assertFalse(aarch64.toString, aarch64.exists(_._2))
   }
 
+  /** Combines features that are known at link time with detected ones, on CPUs
+   *  that have all, some or none of them.
+   */
+  @Test def combinedFeatures(): Unit = {
+    def check(result: Boolean, features: Boolean*): Unit =
+      assertEquals(s"$x86 $aarch64", features.forall(identity), result)
+    import CpuFeatures.hasAllOf
+    check(hasAllOf(X86.sse2), x86(X86.sse2))
+    check(hasAllOf(X86.avx2, X86.fma), x86(X86.avx2), x86(X86.fma))
+    check(
+      hasAllOf(X86.sse2, X86.avx2, X86.avx512f, X86.avx512bw),
+      x86(X86.sse2),
+      x86(X86.avx2),
+      x86(X86.avx512f),
+      x86(X86.avx512bw)
+    )
+    check(hasAllOf(X86.avx2, X86.xop), x86(X86.avx2), x86(X86.xop))
+    check(
+      hasAllOf(AArch64.crc, AArch64.lse),
+      aarch64(AArch64.crc),
+      aarch64(AArch64.lse)
+    )
+    check(
+      hasAllOf(AArch64.crc, AArch64.sve2),
+      aarch64(AArch64.crc),
+      aarch64(AArch64.sve2)
+    )
+    check(hasAllOf(X86.sse2, AArch64.crc), false)
+  }
+
   @Test def impliedFeatures(): Unit = {
     def implies(feature: Boolean, implied: Boolean*): Unit =
       if (feature) assertFalse(s"$x86 $aarch64", implied.contains(false))
