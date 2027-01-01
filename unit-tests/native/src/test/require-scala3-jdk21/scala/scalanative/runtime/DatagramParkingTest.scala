@@ -1,7 +1,9 @@
 package scala.scalanative.runtime
 
 import java.io.IOException
-import java.net.{InetAddress, InetSocketAddress, StandardProtocolFamily}
+import java.net.{
+  InetAddress, InetSocketAddress, SocketAddress, StandardProtocolFamily
+}
 import java.nio.ByteBuffer
 import java.nio.channels.DatagramChannel
 import java.util.concurrent._
@@ -34,6 +36,12 @@ object DatagramParkingTest {
         openBound(StandardProtocolFamily.INET, "127.0.0.1")
     }
 
+  /* Skips datagrams of other tests: macOS delivers an IPv6 group's datagram to
+   * every socket on that port, even one bound to ::1.
+   */
+  def receiveFrom(ch: DatagramChannel, sender: SocketAddress): Unit =
+    while (ch.receive(ByteBuffer.allocate(4)) != sender) {}
+
   private def openBound(
       family: StandardProtocolFamily,
       host: String
@@ -56,6 +64,7 @@ class DatagramParkingTest {
 
     val channels = new scala.Array[DatagramChannel](n)
     val sender = openOnLoopback()
+    val from = sender.getLocalAddress()
     try {
       var i = 0
       while (i < n) {
@@ -74,8 +83,8 @@ class DatagramParkingTest {
         Thread.ofVirtual().start { () =>
           try {
             parked.countDown()
-            if (ch.receive(ByteBuffer.allocate(4)) != null)
-              got.incrementAndGet()
+            receiveFrom(ch, from)
+            got.incrementAndGet()
           } catch { case t: java.lang.Throwable => failures.add(t) }
           finally done.countDown()
         }
