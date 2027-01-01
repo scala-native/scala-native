@@ -22,11 +22,17 @@ private[build] object Validator {
       .andThen(validateCompileConfig)
       .apply(config)
 
-  // The first use of clang in a build, it might refresh what is known about it
+  /* The first use of clang in a build, it might refresh what is known about it.
+   * The given config might have kept an older answer in its lazy vals, e.g. when
+   * its `artifactPath` was read before, so the build continues with a copy.
+   */
   private def validateClangVersion(config: Config): Config = {
     val clang = config.compilerConfig.clang
-    if (Files.exists(clang)) Discover.checkClangVersion(clang, config.logger)
-    config
+    if (!Files.exists(clang)) config
+    else {
+      Discover.checkClangVersion(clang, config.logger)
+      config.withCompilerConfig(_.withClang(clang))
+    }
   }
 
   private def validateWindowsTarget(config: Config): Config = {

@@ -21,6 +21,9 @@ class ClangProbesTest {
   private def clang: Path = dir.resolve("clang")
   private def log: Path = dir.resolve("calls.log")
 
+  /** Contains the default target of the fake clang, if it exists */
+  private def defaultTarget: Path = dir.resolve("target")
+
   /** The fake clang fails while this file exists */
   private def broken: Path = dir.resolve("broken")
 
@@ -48,6 +51,7 @@ class ClangProbesTest {
           |sleep 0.1
           |if [ -f "$broken" ]; then exit 1; fi
           |target=x86_64-unknown-linux-gnu
+          |if [ -f "$defaultTarget" ]; then target=$$(cat "$defaultTarget"); fi
           |for arg in "$$@"; do
           |  case "$$arg" in --target=*) target="$${arg#--target=}";; esac
           |done
@@ -170,6 +174,23 @@ class ClangProbesTest {
     assertEquals("x86_64-unknown-linux-gnu", Discover.targetTriple(config()))
     assertTrue(hasThreadLocalAddress(config()))
     assertEquals(4, calls.size)
+  }
+
+  @Test def buildSeesNewTargetOfLauncher(): Unit = {
+    val config = Config.empty
+      .withLogger(Logger.nullLogger)
+      .withBaseDir(dir)
+      .withModuleName("test")
+      .withMainClass(Some("Main"))
+      .withCompilerConfig(_.withClang(clang).withClangPP(clang))
+    // Read before the build, as the lookup of an earlier result does
+    assertFalse(config.targetsWindows)
+    IO.write(defaultTarget, "x86_64-pc-windows-msvc")
+
+    val validated = Validator.validate(config)
+    assertTrue(validated.targetsWindows)
+    assertEquals("Main.exe", validated.buildPath.getFileName().toString())
+    assertEquals(2, calls.size)
   }
 
   @Test def launchersAreToldFromCompilers(): Unit = {
