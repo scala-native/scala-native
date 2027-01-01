@@ -41,7 +41,8 @@ safepoint_t YieldPointTrap_init() {
                      PAGE_READWRITE);
     allocated = addr != NULL;
 #else
-        mmap(NULL, sizeof(safepoint_t), PROT_WRITE | PROT_READ,
+        mmap(NULL, 2 * YIELDPOINT_TRAP_STACK_OVERFLOW_OFFSET,
+             PROT_WRITE | PROT_READ,
              MAP_NORESERVE | MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     allocated = addr != MAP_FAILED;
 #endif

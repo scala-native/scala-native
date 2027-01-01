@@ -1,6 +1,6 @@
 package scala.scalanative.codegen
 
-import scala.scalanative.build.{Config, TargetTriple}
+import scala.scalanative.build.{Config, GC, TargetTriple}
 
 private[scalanative] case class PlatformInfo(
     targetTriple: Option[String],
@@ -9,6 +9,7 @@ private[scalanative] case class PlatformInfo(
     is32Bit: Boolean,
     isMultithreadingEnabled: Boolean,
     useGCYieldPointTraps: Boolean,
+    useStackOverflowPollTraps: Boolean,
     // Otherwise the runtime runs the hook on entry to a landing pad
     handlersCallOnCatch: Boolean,
     alignmentOf64BitPrimitives: Int,
@@ -31,6 +32,13 @@ private[scalanative] object PlatformInfo {
     is32Bit = config.compilerConfig.is32BitPlatform,
     isMultithreadingEnabled = config.compilerConfig.multithreadingSupport,
     useGCYieldPointTraps = config.useTrapBasedGCYieldPoints,
+    // Where the GC's trap handler can throw at the poll (Lower.StackOverflowPoll);
+    // the Experimental GC has the GC trap but no stack overflow trap
+    useStackOverflowPollTraps =
+      config.useTrapBasedGCYieldPoints && config.gc != GC.Experimental &&
+        !config.usingCppExceptions &&
+        (config.targetsLinux || config.targetsApple) &&
+        (config.targetsAarch64 || config.targetsX86_64),
     handlersCallOnCatch = config.targetsWindows || config.usingCppExceptions,
     alignmentOf64BitPrimitives = alignmentOf64BitPrimitives(
       config.compilerConfig.configuredOrDetectedTriple
