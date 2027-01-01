@@ -1,5 +1,6 @@
 package scala.scalanative.runtime
 
+import java.io.IOException
 import java.net.{InetAddress, InetSocketAddress, StandardProtocolFamily}
 import java.nio.ByteBuffer
 import java.nio.channels.DatagramChannel
@@ -22,6 +23,25 @@ object DatagramParkingTest {
   }
 
   final val Bound = 60000L // ms
+
+  /* IPv6 if possible: macOS gives wildcard sockets of other tests ports that
+   * are taken on 127.0.0.1, and these channels would get their datagrams.
+   */
+  def openOnLoopback(): DatagramChannel =
+    try openBound(StandardProtocolFamily.INET6, "::1")
+    catch {
+      case _: UnsupportedOperationException | _: IOException =>
+        openBound(StandardProtocolFamily.INET, "127.0.0.1")
+    }
+
+  private def openBound(
+      family: StandardProtocolFamily,
+      host: String
+  ): DatagramChannel = {
+    val ch = DatagramChannel.open(family)
+    try ch.bind(new InetSocketAddress(InetAddress.getByName(host), 0))
+    catch { case t: java.lang.Throwable => ch.close(); throw t }
+  }
 }
 
 class DatagramParkingTest {
@@ -34,15 +54,12 @@ class DatagramParkingTest {
     val n = Math.min(wanted, (limit - 256).toInt)
     assumeTrue(s"fd limit $limit too low", n >= 300)
 
-    val lo = InetAddress.getByName("127.0.0.1")
     val channels = new scala.Array[DatagramChannel](n)
-    val sender = DatagramChannel.open(StandardProtocolFamily.INET)
+    val sender = openOnLoopback()
     try {
       var i = 0
       while (i < n) {
-        val ch = DatagramChannel.open(StandardProtocolFamily.INET)
-        channels(i) = ch
-        ch.bind(new InetSocketAddress(lo, 0))
+        channels(i) = openOnLoopback()
         i += 1
       }
 
