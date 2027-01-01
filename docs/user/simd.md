@@ -134,6 +134,30 @@ def compute(a: Int16x8, b: Int16x8): Int32x4 =
 `LinktimeInfo` conditions are resolved when linking, so other architectures never
 see the intrinsic, which would not compile there.
 
+Instructions that only some CPUs of the architecture have need a method with
+`@targetFeatures`, called after a check of the CPU:
+
+``` scala
+import scala.scalanative.annotation.TargetFeature.AArch64
+import scala.scalanative.annotation.targetFeatures
+import scala.scalanative.meta.CpuFeatures
+
+@extern object Arm {
+  @name("llvm.aarch64.crypto.sha256su0")
+  def sha256su0(a: Int32x4, b: Int32x4): Int32x4 = extern
+}
+
+@targetFeatures(AArch64.sha2)
+def onArm(a: Int32x4, b: Int32x4): Int32x4 = Arm.sha256su0(a, b)
+
+def schedule(a: Int32x4, b: Int32x4): Int32x4 =
+  if (CpuFeatures.has(AArch64.sha2)) onArm(a, b)
+  else portable(a, b)
+```
+
+See [CPU features](cpu-features.md) for the names of features and the rules for
+such methods.
+
 ## Limitations
 
 - There are no vectors of 256 or 512 bits.
@@ -146,3 +170,8 @@ see the intrinsic, which would not compile there.
   targets may pass vectors in a different way, pass a pointer there.
 - Vectors work on targets without vector registers, but LLVM splits them to single
   values.
+- On targets other than x86-64 and AArch64 a method with `@targetFeatures` cannot
+  take or return vectors, or call methods that do, which is reported when linking.
+  Pass a pointer, or mark the called method with `@alwaysinline`. LLVM intrinsics
+  can be called. Builds with the optimizer disabled do not inline, so operations on
+  vectors are such calls too.

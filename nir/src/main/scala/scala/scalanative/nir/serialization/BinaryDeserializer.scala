@@ -214,6 +214,7 @@ final class BinaryDeserializer(buffer: ByteBuffer, nirSource: NIRSource) {
     case T.LinktimeResolvedAttr => Attr.LinktimeResolved
     case T.UsesIntrinsicAttr    => Attr.UsesIntrinsic
     case T.AlignAttr            => Attr.Alignment(getLebSignedInt(), getOpt(getString()))
+    case T.TargetFeaturesAttr   => Attr.TargetFeatures(getSeq(getString()))
   }
 
   private def getBin(): Bin = (getTag(): @switch) match {

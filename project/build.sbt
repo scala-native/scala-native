@@ -17,6 +17,10 @@ Compile / unmanagedSourceDirectories ++= {
   }
 }
 
+// Used by nir, see Build.targetFeatureNames
+Compile / unmanagedSources += baseDirectory.value.getParentFile /
+  "nativelib/src/main/scala/scala/scalanative/annotation/TargetFeature.scala"
+
 // MavenMirror.scala for the build definition itself
 fullResolvers := Def.uncached {
   val resolvers = fullResolvers.value

@@ -806,6 +806,21 @@ alwaysinline
 
 Optimiser must always inline given method.
 
+### Target features
+
+``` text
+target-features(..$names)
+```
+
+The method is compiled for CPUs that have the given features, in addition to the
+ones of the target. It is never inlined into methods that lack any of them.
+Corresponds to LLVM's `"target-features"` function attribute.
+
+Compiler plugins emit names with the architecture as a prefix, e.g.
+`"aarch64.sha2"` or `"x86.sse4.1"`. The linker replaces them with names of LLVM,
+and leaves out the features of other architectures and the ones that every CPU
+of the target has. A name without such a prefix is used on every architecture.
+
 ### Linking
 
 #### link

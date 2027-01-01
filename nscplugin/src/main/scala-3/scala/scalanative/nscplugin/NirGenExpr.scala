@@ -637,19 +637,9 @@ trait NirGenExpr(using Context) {
 
       locally {
         given nir.SourcePosition = condp.span.orElse(enclosingPos)
-        getLinktimeCondition(condp) match {
-          case Some(cond) =>
-            curMethodEnv.get.isUsingLinktimeResolvedValue = true
-            buf.branchLinktime(cond, nir.Next(thenn), nir.Next(elsen))
-          case None =>
-            if ensureLinktime then
-              report.error(
-                "Cannot resolve given condition in linktime, it might be depending on runtime value",
-                condp.srcPos
-              )
-            val cond = genExpr(condp)
-            buf.branch(cond, nir.Next(thenn), nir.Next(elsen))
-        }
+        if !ensureLinktime && checksCpuFeature(condp) then
+          genConditionCheckingCpu(condp, thenn, elsen)
+        else genBranch(condp, thenn, elsen, ensureLinktime)
       }
 
       locally {
@@ -666,6 +656,118 @@ trait NirGenExpr(using Context) {
       }
       buf.labelExcludeUnitValue(mergen, mergev)
     }
+
+    private def genBranch(
+        condp: Tree,
+        thenn: nir.Local,
+        elsen: nir.Local,
+        ensureLinktime: Boolean = false
+    )(using nir.SourcePosition): Unit =
+      getLinktimeCondition(condp) match {
+        case Some(cond) =>
+          curMethodEnv.get.isUsingLinktimeResolvedValue = true
+          buf.branchLinktime(cond, nir.Next(thenn), nir.Next(elsen))
+        case None =>
+          if ensureLinktime then
+            report.error(
+              "Cannot resolve given condition in linktime, it might be depending on runtime value",
+              condp.srcPos
+            )
+          val cond = genExpr(condp)
+          buf.branch(cond, nir.Next(thenn), nir.Next(elsen))
+      }
+
+    /** Call of `CpuFeatures.has` */
+    private object CpuFeatureCheck {
+      def unapply(tree: Tree): Option[Tree] = tree match {
+        case Apply(fun, List(feature))
+            if fun.symbol == defnNir.CpuFeatures_has =>
+          Some(feature)
+        case _ => None
+      }
+    }
+
+    /** Operator of Boolean, not a method of another class with its name */
+    private class BooleanOperator(operator: Symbol) {
+      def unapply(tree: Tree): Option[(Tree, Tree)] = tree match {
+        case Apply(fun @ Select(left, _), List(right))
+            if fun.symbol == operator =>
+          Some((left, right))
+        case _ => None
+      }
+    }
+    private lazy val And = new BooleanOperator(defn.Boolean_&&)
+    private lazy val Or = new BooleanOperator(defn.Boolean_||)
+    private object Not {
+      def unapply(tree: Tree): Option[Tree] = tree match {
+        case Apply(fun @ Select(cond, _), Nil)
+            if fun.symbol == defn.Boolean_! =>
+          Some(cond)
+        case _ => None
+      }
+    }
+
+    /** Whether a condition is a check of a CPU feature, or has one among those
+     *  joined with `&&`, `||` and `!`.
+     */
+    private def checksCpuFeature(condp: Tree): Boolean = condp match {
+      case CpuFeatureCheck(_) => true
+      case And(left, right)   =>
+        checksCpuFeature(left) || checksCpuFeature(right)
+      case Or(left, right) =>
+        checksCpuFeature(left) || checksCpuFeature(right)
+      case Not(cond) => checksCpuFeature(cond)
+      case _         => false
+    }
+
+    /** Branches after each part of a condition, so that a branch of the `if`
+     *  that is excluded at link time can't be reached.
+     */
+    private def genConditionCheckingCpu(
+        condp: Tree,
+        thenn: nir.Local,
+        elsen: nir.Local
+    )(using enclosingPos: nir.SourcePosition): Unit = {
+      given nir.SourcePosition = condp.span.orElse(enclosingPos)
+      condp match {
+        case CpuFeatureCheck(feature) =>
+          genCpuFeatureBranch(feature, thenn, elsen)
+        case And(left, right) =>
+          val rightn = fresh()
+          genConditionCheckingCpu(left, rightn, elsen)
+          buf.label(rightn)
+          genConditionCheckingCpu(right, thenn, elsen)
+        case Or(left, right) =>
+          val rightn = fresh()
+          genConditionCheckingCpu(left, thenn, rightn)
+          buf.label(rightn)
+          genConditionCheckingCpu(right, thenn, elsen)
+        case Not(cond) =>
+          genConditionCheckingCpu(cond, elsen, thenn)
+        case _ => genBranch(condp, thenn, elsen)
+      }
+    }
+
+    private def genCpuFeatureBranch(
+        featurep: Tree,
+        thenn: nir.Local,
+        elsen: nir.Local
+    )(using nir.SourcePosition): Unit =
+      TargetFeatures.checked(ConstantString.unapply(featurep)) match {
+        case Left(error) =>
+          report.error(error, featurep.srcPos)
+          buf.jump(nir.Next(elsen))
+        case Right(feature) =>
+          curMethodEnv.get.isUsingLinktimeResolvedValue = true
+          val detection =
+            TargetFeatures.genDetection(buf, feature, thenn, elsen)
+          val isDetected = genApplyModuleMethod(
+            defnNir.CpuFeaturesModule,
+            defnNir.CpuFeatures_isDetected,
+            detection.map(ValTree(featurep)(_))
+          )
+          buf.branch(isDetected, nir.Next(thenn), nir.Next(elsen))
+      }
 
     def genJavaSeqLiteral(tree: JavaSeqLiteral): nir.Val = {
       val JavaArrayType(elemTpe) = tree.tpe: @unchecked
@@ -1398,7 +1500,14 @@ trait NirGenExpr(using Context) {
         case REFLECT_SELECTABLE_APPLYDYN =>
           genReflectiveCall(app, isSelectDynamic = false)
         case USES_LINKTIME_INTRINSIC => genLinktimeIntrinsicApply(app)
-        case _                       =>
+        case CPU_FEATURE_CHECK       =>
+          genIf(
+            nir.Type.Bool,
+            app,
+            Literal(Constant(true)),
+            Literal(Constant(false))
+          )
+        case _ =>
           if (isArithmeticOp(code) || isLogicalOp(code) || isComparisonOp(code))
             genSimpleOp(app, receiver :: args, code)
           else if (isArrayOp(code) || code == ARRAY_CLONE) genArrayOp(app, code)

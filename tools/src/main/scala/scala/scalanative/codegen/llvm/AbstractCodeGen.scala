@@ -5,7 +5,9 @@ import java.nio.file.{Path, Paths}
 
 import scala.collection.mutable
 
-import scala.scalanative.build.BuildTarget
+import scala.scalanative.build.{
+  BuildException, BuildTarget, TargetFunctionAttributes
+}
 import scala.scalanative.codegen.llvm.compat.os.OsCompat
 import scala.scalanative.codegen.{
   AllocationFastPath, ClassReference, GlobalSections, Lower,
@@ -389,7 +391,7 @@ private[codegen] abstract class AbstractCodeGen(
           case _                     => ()
         }
     }
-    if (!isDecl) fn ++= definitionAttrs
+    if (!isDecl) fn ++= definitionAttrs(attrs.targetFeatures)
     if (sanitized && !noAddressSanitize)
       add(ir.AttributeKind.SanitizeAddress)
     moduleBuilder.attributes.list(
@@ -401,13 +403,30 @@ private[codegen] abstract class AbstractCodeGen(
   /** Attributes of every function definition: frame pointers (see
    *  Metadata.keepFramePointers) and target attributes.
    */
-  private lazy val definitionAttrs: Seq[ir.Attribute] = {
+  private lazy val commonDefinitionAttrs: Seq[ir.Attribute] = {
     val framePointer =
       if (meta.keepFramePointers) Seq("frame-pointer" -> "non-leaf") else Nil
     (framePointer ++ meta.targetFunctionAttributes).map {
       case (k, v) => ir.Attribute.Str(k, v)
     }
   }
+
+  /** Attributes of a definition with target features of its own, already
+   *  resolved to names of LLVM, see build.TargetFeatures.
+   */
+  private def definitionAttrs(features: Seq[String]): Seq[ir.Attribute] =
+    if (features.isEmpty) commonDefinitionAttrs
+    else {
+      // The attribute replaces the default
+      val all = meta.buildConfig.defaultTargetFeatures ++ features.map("+" + _)
+      commonDefinitionAttrs.filter {
+        case ir.Attribute.Str(TargetFunctionAttributes.Features, _) => false
+        case _                                                      => true
+      } :+ ir.Attribute.Str(
+        TargetFunctionAttributes.Features,
+        all.mkString(",")
+      )
+    }
 
   /** `nonnull` and `dereferenceable` of a reference result. */
   private def returnAttrs(retty: nir.Type): ir.AttributeSetId = retty match {
@@ -1016,13 +1035,49 @@ private[codegen] abstract class AbstractCodeGen(
       moduleBuilder.place(id)
     }
 
+  /** The first call that passes vectors in a way that depends on features of
+   *  the caller.
+   */
+  private def findCallPassingVectors(
+      insts: Seq[nir.Inst]
+  ): Option[(nir.Op.Call, nir.SourcePosition)] =
+    insts.collectFirst {
+      case inst @ nir.Inst.Let(_, call: nir.Op.Call, _)
+          if VectorPassing.dependsOnFeatures(call) =>
+        (call, inst.pos)
+    }
+
+  /** Reports a method with target features of its own that would pass vectors
+   *  differently than the methods it calls or is called by.
+   */
+  private def checkVectorsInSignatures(
+      defn: nir.Defn,
+      sig: nir.Type.Function,
+      callPassingVectors: Option[(nir.Op.Call, nir.SourcePosition)]
+  ): Unit = {
+    def reject(problem: String) = throw new BuildException(
+      s"Method ${defn.name.show} uses target features " +
+        defn.attrs.targetFeatures.mkString(", ") +
+        s", so it can't $problem: the target architecture passes them differently depending on the enabled features"
+    )
+    if (VectorPassing.dependsOnFeatures(sig)) reject("take or return vectors")
+    callPassingVectors.foreach {
+      case (call, pos) =>
+        val callee = call.ptr match {
+          case nir.Val.Global(callee, _) => callee.show
+          case _                         => "a method"
+        }
+        reject(s"call $callee that takes or returns vectors, at ${pos.show}")
+    }
+  }
+
   private[codegen] def genFunctionDefn(
       defn: nir.Defn,
       insts: Seq[nir.Inst],
       fresh: nir.Fresh,
       debugInfo: DebugInfo
   ): ir.GlobalId = {
-    import defn.{name, attrs}
+    import defn.name
 
     val sig @ nir.Type.Function(argtys, retty) = defn match {
       case defn: nir.Defn.Declare => defn.ty
@@ -1032,6 +1087,16 @@ private[codegen] abstract class AbstractCodeGen(
 
     val isDecl = insts.isEmpty
     val mn = mangled(name)
+    val callPassingVectors =
+      if (meta.usesTargetFeatures) findCallPassingVectors(insts)
+      else None
+    if (defn.attrs.targetFeatures.nonEmpty)
+      checkVectorsInSignatures(defn, sig, callPassingVectors)
+    // LLVM may inline it into a method with features, which would then make
+    // the call
+    val attrs =
+      if (callPassingVectors.isEmpty) defn.attrs
+      else defn.attrs.withInlineHint(nir.Attr.NoInline)
     val id = globalId(name.asInstanceOf[nir.Global.Member], mn)
     val dllStorage =
       // Generate export modifier only for extern (C-ABI compliant) signatures

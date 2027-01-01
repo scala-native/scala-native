@@ -12,6 +12,7 @@ User's Guide
   lang
   interop
   simd
+  cpu-features
   embedding
   native
   testing

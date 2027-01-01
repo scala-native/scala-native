@@ -36,6 +36,16 @@ final class Sig(val mangle: String) {
   final def isDuplicate: Boolean = mangle(0) == 'K'
   private[scalanative] final def isTraitInit = mangle == "D6$init$uEO"
 
+  /* An extern signature is mangled as `C`, the length of its name and the
+   * name. It is tested as it is, for every extern call in a try region:
+   * unmangling parses the signature.
+   */
+  private[scalanative] final def isLLVMIntrinsic: Boolean = isExtern && {
+    var idx = 1
+    while (idx < mangle.length && mangle.charAt(idx).isDigit) idx += 1
+    mangle.startsWith("llvm.", idx)
+  }
+
   final def isVirtual = !(isCtor || isClinit || isExtern)
   final def isPrivate: Boolean = privateIn.isDefined
   final def isStatic: Boolean = unmangled.sigScope.isStatic

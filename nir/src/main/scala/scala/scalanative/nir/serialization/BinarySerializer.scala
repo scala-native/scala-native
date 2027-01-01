@@ -227,6 +227,7 @@ final class BinarySerializer(channel: WritableByteChannel) {
         putTag(T.AlignAttr)
         putLebSignedInt(size)
         putOpt(group)(putString)
+      case Attr.TargetFeatures(features) => putTag(T.TargetFeaturesAttr); putSeq(features)(putString)
     }
 
     private def putInsts(insts: Seq[Inst]): Unit = {

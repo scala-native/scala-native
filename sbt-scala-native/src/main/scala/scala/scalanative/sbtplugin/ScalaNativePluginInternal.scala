@@ -139,7 +139,7 @@ object ScalaNativePluginInternal {
     nativeWarnOldJVM := {
       val logger = streams.value.log
       checkJVMVersion(logger)
-    }: @annotation.nowarn,
+    }: @scala.annotation.nowarn,
     onComplete := {
       val prev: () => Unit = onComplete.value
       () => {

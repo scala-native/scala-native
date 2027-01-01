@@ -105,4 +105,9 @@ class SerializationSuite {
       case _ => fail()
     }
   }
+
+  @Test def targetFeatures(): Unit = assertRoundTrip {
+    val features = Seq("aarch64.sha2", "sse4.1")
+    method(Attrs.None.withTargetFeatures(features), Nil)((_, _) => ())
+  }
 }
