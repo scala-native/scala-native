@@ -50,6 +50,8 @@ private[process] object PipeIO {
     @volatile private var rest: InputStream = null
     // Set once drain starts taking the pipe's bytes; they show in `rest` after.
     @volatile private var draining = false
+    // The child exited; a read that held the lock then drains when it ends.
+    @volatile private var exited = false
 
     /** Under `lock`: one read that waits for data; -1 at end of stream or once
      *  the pipe is closed.
@@ -87,7 +89,10 @@ private[process] object PipeIO {
             if (n < 0) release(NullInput)
             n
           }
-        } finally lock.unlock()
+        } finally {
+          lock.unlock()
+          if (exited && rest == null) keepRest()
+        }
       }
     }
 
@@ -122,10 +127,15 @@ private[process] object PipeIO {
     }
 
     /* After the child exits, keep its remaining output and release the pipe.
-     * If a read is in progress, its thread sees the end of stream and releases
-     * the pipe itself, so this never waits for it.
+     * If a read is in progress, its thread does that when the read ends, so
+     * this never waits for it.
      */
-    override def drain(): Unit =
+    override def drain(): Unit = {
+      exited = true
+      keepRest()
+    }
+
+    private def keepRest(): Unit =
       if (lock.tryLock()) {
         try
           if (!closed && rest == null) {
