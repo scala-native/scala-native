@@ -9,7 +9,7 @@ import scala.collection.mutable.ListBuffer
 
 final class JUnitFramework extends Framework {
 
-  override def name(): String = "Scala Native JUnit test framework"
+  override def name(): String = "Scala Native JUnit"
 
   private object JUnitFingerprint extends AnnotatedFingerprint {
     override def annotationName(): String = "org.junit.Test"

@@ -1,14 +1,12 @@
 package scala.scalanative.sbtplugin
 
 import java.nio.file.{Files, Path}
-import java.util.regex.Pattern
-
-import scala.collection.mutable.ArrayBuffer
 
 import xsbti.compile.AuxiliaryClassFiles
 
 /** NIR products must follow their JVM class through incremental recompilation,
- *  source deletion, and transactional rollback.
+ *  source deletion, and transactional rollback. Anonymous classes of lambdas
+ *  have no JVM class, they are stored in the file of their enclosing class.
  */
 private[sbtplugin] class NirAuxiliaryClassFiles(classesDirectory: Path)
     extends AuxiliaryClassFiles {
@@ -28,8 +26,7 @@ private[sbtplugin] class NirAuxiliaryClassFiles(classesDirectory: Path)
       val hasOwnClass =
         Files.exists(classFile.resolveSibling(companion + ".class"))
       val names = if (hasOwnClass) Seq(name) else Seq(name, companion)
-      names.map(name => nirFile(classFile.resolveSibling(name))).toArray ++
-        generatedFiles(classFile.getParent, names)
+      names.map(name => nirFile(classFile.resolveSibling(name))).toArray
     }
   }
 
@@ -46,45 +43,9 @@ private[sbtplugin] class NirAuxiliaryClassFiles(classesDirectory: Path)
       }
     nirClass.resolveSibling(nirClass.getFileName.toString + ".nir")
   }
-
-  /** Files of the classes generated for the given ones. They are named after
-   *  the JVM class, also if it is renamed.
-   */
-  private def generatedFiles(
-      directory: Path,
-      names: Seq[String]
-  ): Array[Path] = {
-    val generated = ArrayBuffer.empty[Path]
-    if (Files.isDirectory(directory)) {
-      // These classes are generated only by the Native backend, so Zinc
-      // cannot discover them through the JVM compiler's products.
-      val files = Files.list(directory)
-      try {
-        val iterator = files.iterator()
-        while (iterator.hasNext) {
-          val path = iterator.next()
-          val filename = path.getFileName.toString
-          val isGenerated = names.exists { name =>
-            filename.startsWith(name) &&
-            GeneratedSuffixPattern
-              .matcher(filename.substring(name.length))
-              .matches()
-          }
-          if (isGenerated) generated += path
-        }
-      } finally files.close()
-    }
-    generated.toArray
-  }
 }
 
 private object NirAuxiliaryClassFiles {
-  private final val LambdaSuffix = """\$\$Lambda\$[0-9]+"""
-  private final val ReflectionSuffix =
-    """(?:\$[0-9]+)?\$(?:SN|scalanative)\$ReflectivelyInstantiate\$"""
-  private val GeneratedSuffixPattern =
-    Pattern.compile(raw"""(?:$LambdaSuffix|$ReflectionSuffix)\.nir""")
-
   // Classes of nativelib and javalib whose NIR has a different name than their
   // JVM class, see MappedNames in NirGenName of nscplugin
   private val RenamedClasses = Map(

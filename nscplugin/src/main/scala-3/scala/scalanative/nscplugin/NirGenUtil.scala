@@ -127,13 +127,20 @@ trait NirGenUtil(using Context) { self: NirCodeGen =>
 }
 
 object NirGenUtil {
+
+  /** Caches symbols and types, which are the same for all contexts of a phase
+   *  of one run. Phases create a lot of these contexts, also for a single
+   *  method. The cached value must not depend on anything else in its context,
+   *  such as the owner: methods that do have to take their own context.
+   */
   // May be shared by parallel compilations
   class ContextCached[T](init: Context ?=> T) {
     @volatile private var cached: (Context, T) | Null = null
 
     def get(using ctx: Context): T = {
       val last = cached
-      if (last != null && (last._1 eq ctx)) last._2
+      if (last != null && (last._1.base eq ctx.base) &&
+          last._1.period == ctx.period) last._2
       else {
         val value = init
         cached = (ctx, value)

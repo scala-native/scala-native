@@ -261,8 +261,8 @@ final class HttpURLConnectionImpl(u: URL, requestedProxy: Proxy)
     }
     socket = s
     proxy = p
-    socketIn = new SocketInput(new BufferedInputStream(s.getInputStream))
-    socketOut = new BufferedOutputStream(s.getOutputStream)
+    socketIn = new SocketInput(new BufferedInputStream(s.getInputStream()))
+    socketOut = new BufferedOutputStream(s.getOutputStream())
   }
 
   private def closeSocket(): Unit = {

@@ -25,6 +25,11 @@ final case class PosixGroupPrincipal(gid: stat.gid_t)(name: Option[String])
 }
 
 object PosixUserPrincipalLookupService extends UserPrincipalLookupService {
+  // On x86_64 macOS the first lookup in a process sets EINVAL when it finds
+  // no entry.
+  private def isNotFound(err: CInt): Boolean =
+    err == 0 || err == posixErrno.ENOENT || err == posixErrno.EINVAL
+
   override def lookupPrincipalByGroupName(group: String): PosixGroupPrincipal =
     Zone.acquire { implicit z =>
       val gid = getGroup(toCString(group)).fold {
@@ -48,7 +53,7 @@ object PosixUserPrincipalLookupService extends UserPrincipalLookupService {
 
       if (err == 0) {
         fromCString(buf._1)
-      } else if (errno == 0 || errno == posixErrno.ENOENT) {
+      } else if (isNotFound(errno)) {
         gid.toString
       } else {
         throw UnixException("getgrgid", errno)
@@ -64,7 +69,7 @@ object PosixUserPrincipalLookupService extends UserPrincipalLookupService {
 
       if (err == 0) {
         fromCString(buf._1)
-      } else if (errno == 0 || errno == posixErrno.ENOENT) {
+      } else if (isNotFound(errno)) {
         uid.toString
       } else {
         throw UnixException("getpwuid", errno)
@@ -81,7 +86,7 @@ object PosixUserPrincipalLookupService extends UserPrincipalLookupService {
 
     if (err == 0) {
       Some(buf)
-    } else if (errno == 0 || errno == posixErrno.ENOENT) {
+    } else if (isNotFound(errno)) {
       None
     } else {
       throw UnixException("getgrnam", errno)
@@ -112,7 +117,7 @@ object PosixUserPrincipalLookupService extends UserPrincipalLookupService {
 
     if (err == 0) {
       Some(buf)
-    } else if (errno == 0 || errno == posixErrno.ENOENT) {
+    } else if (isNotFound(errno)) {
       None
     } else {
       throw UnixException("getpwnam", errno)

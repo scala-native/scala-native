@@ -222,10 +222,10 @@ private[scalanative] final class Check(notCallable: Check.NotCallable)(implicit
     case nir.Op.Call(ty, ptr, args) =>
       expect(nir.Type.Ptr, ptr)
       checkCallArgs(ty, args)
-    case nir.Op.Load(ty, ptr, _, _) =>
-      expect(nir.Type.Ptr, ptr)
-    case nir.Op.Store(ty, ptr, value, _, _) =>
-      expect(nir.Type.Ptr, ptr)
+    case nir.Op.Load(ty, ptr, memoryOrder, _, alignment) =>
+      checkAccess(ty, ptr, memoryOrder, alignment)
+    case nir.Op.Store(ty, ptr, value, memoryOrder, _, alignment) =>
+      checkAccess(ty, ptr, memoryOrder, alignment)
       expect(ty, value)
     case nir.Op.Elem(ty, ptr, indexes) =>
       expect(nir.Type.Ptr, ptr)
@@ -245,7 +245,25 @@ private[scalanative] final class Check(notCallable: Check.NotCallable)(implicit
           error(s"insert is only defined on aggregate types, not ${aggr.ty}")
       }
     case nir.Op.Stackalloc(ty, n) =>
-      ok
+      checkInMemory(ty)
+    case nir.Op.VectorExtract(vec, idx) =>
+      checkVector(vec.ty)
+      checkLaneIndex(vec.ty, idx)
+    case nir.Op.VectorInsert(vec, value, idx) =>
+      checkVector(vec.ty)
+      checkLaneIndex(vec.ty, idx)
+      expect(nir.Type.laneType(vec.ty), value)
+    case nir.Op.VectorShuffle(l, r, mask) =>
+      checkVector(l.ty)
+      expect(l.ty, r)
+      l.ty match {
+        case nir.Type.Vector(elem, lanes) =>
+          checkVector(nir.Type.Vector(elem, mask.size))
+          mask.filter(idx => idx < 0 || idx >= 2 * lanes).foreach { idx =>
+            error(s"shuffle mask index $idx is out of ${2 * lanes} lanes")
+          }
+        case _ => ok
+      }
     case nir.Op.Bin(bin, ty, l, r) =>
       checkBinOp(bin, ty, l, r)
     case nir.Op.Comp(comp, ty, l, r) =>
@@ -582,6 +600,48 @@ private[scalanative] final class Check(notCallable: Check.NotCallable)(implicit
     }
   }
 
+  def checkVector(ty: nir.Type): Unit = ty match {
+    case nir.Type.Vector(elem, lanes) =>
+      if (!nir.Type.Vector.isLaneType(elem))
+        error(s"vectors can't have lanes of type ${elem.show}")
+      if (lanes < 1 || Integer.bitCount(lanes) != 1)
+        error(s"number of lanes has to be a power of 2, not $lanes")
+    case _ =>
+      error(s"expected a vector, but got ${ty.show}")
+  }
+
+  /** Results of comparisons of vectors have no layout in memory. */
+  def checkInMemory(ty: nir.Type): Unit = ty match {
+    case nir.Type.Vector(elem, _) =>
+      checkVector(ty)
+      if (elem == nir.Type.Bool) error(s"${ty.show} can't be kept in memory")
+    case nir.Type.ArrayValue(elem, _) => checkInMemory(elem)
+    case nir.Type.StructValue(tys)    => tys.foreach(checkInMemory)
+    case _                            => ok
+  }
+
+  def checkAccess(
+      ty: nir.Type,
+      ptr: nir.Val,
+      order: Option[nir.MemoryOrder],
+      alignment: Option[Int]
+  ): Unit = {
+    checkInMemory(ty)
+    if (order.isDefined && ty.isInstanceOf[nir.Type.Vector])
+      error(s"${ty.show} can't be accessed atomically")
+    alignment.foreach { n =>
+      if (n < 1 || Integer.bitCount(n) != 1)
+        error(s"alignment has to be a power of 2, not $n")
+    }
+    expect(nir.Type.Ptr, ptr)
+  }
+
+  def checkLaneIndex(ty: nir.Type, idx: nir.Val): Unit = (ty, idx) match {
+    case (nir.Type.Vector(_, lanes), nir.Val.Int(n)) =>
+      if (n < 0 || n >= lanes) error(s"no lane $n in ${ty.show}")
+    case _ => expect(nir.Type.Int, idx)
+  }
+
   def checkBinOp(bin: nir.Bin, ty: nir.Type, l: nir.Val, r: nir.Val): Unit = {
     bin match {
       case nir.Bin.Iadd => checkIntegerOp(bin.show, ty, l, r)
@@ -590,11 +650,11 @@ private[scalanative] final class Check(notCallable: Check.NotCallable)(implicit
       case nir.Bin.Fsub => checkFloatOp(bin.show, ty, l, r)
       case nir.Bin.Imul => checkIntegerOp(bin.show, ty, l, r)
       case nir.Bin.Fmul => checkFloatOp(bin.show, ty, l, r)
-      case nir.Bin.Sdiv => checkIntegerOp(bin.show, ty, l, r)
-      case nir.Bin.Udiv => checkIntegerOp(bin.show, ty, l, r)
+      case nir.Bin.Sdiv => checkIntegerDivisionOp(bin.show, ty, l, r)
+      case nir.Bin.Udiv => checkIntegerDivisionOp(bin.show, ty, l, r)
       case nir.Bin.Fdiv => checkFloatOp(bin.show, ty, l, r)
-      case nir.Bin.Srem => checkIntegerOp(bin.show, ty, l, r)
-      case nir.Bin.Urem => checkIntegerOp(bin.show, ty, l, r)
+      case nir.Bin.Srem => checkIntegerDivisionOp(bin.show, ty, l, r)
+      case nir.Bin.Urem => checkIntegerDivisionOp(bin.show, ty, l, r)
       case nir.Bin.Frem => checkFloatOp(bin.show, ty, l, r)
       case nir.Bin.Shl  => checkIntegerOp(bin.show, ty, l, r)
       case nir.Bin.Lshr => checkIntegerOp(bin.show, ty, l, r)
@@ -626,102 +686,135 @@ private[scalanative] final class Check(notCallable: Check.NotCallable)(implicit
     }
 
   def checkConvOp(conv: nir.Conv, ty: nir.Type, value: nir.Val): Unit =
+    (value.ty, ty) match {
+      case (_: nir.Type.Vector, _) | (_, _: nir.Type.Vector) =>
+        checkVectorConvOp(conv, value.ty, ty)
+      case (from, _) =>
+        checkConvOp(conv, from, ty)
+    }
+
+  /** A bitcast reinterprets all the bits, the rest converts lane by lane. */
+  private def checkVectorConvOp(
+      conv: nir.Conv,
+      from: nir.Type,
+      to: nir.Type
+  ): Unit = {
+    def fail =
+      error(s"can't ${conv.show} from ${from.show} to ${to.show}")
+    // Boolean lanes are single bits
+    import nir.Type.{bitWidth => bits}
+    Seq(from, to).foreach {
+      case ty: nir.Type.Vector => checkVector(ty)
+      case _                   => ok
+    }
+    (conv, from, to) match {
+      case (nir.Conv.Bitcast, _, _) =>
+        if (from != to && (bits(from) == 0 || bits(from) != bits(to))) fail
+      case (_, nir.Type.Vector(l, n), nir.Type.Vector(r, m)) if n == m =>
+        checkConvOp(conv, l, r)
+      case _ => fail
+    }
+  }
+
+  private def checkConvOp(conv: nir.Conv, from: nir.Type, ty: nir.Type): Unit =
     conv match {
       case nir.Conv.ZSizeCast | nir.Conv.SSizeCast =>
-        (value.ty, ty) match {
+        (from, ty) match {
           case (lty: nir.Type.FixedSizeI, nir.Type.Size) => ok
           case (nir.Type.Size, rty: nir.Type.FixedSizeI) => ok
           case _                                         =>
             error(
-              s"can't cast size from ${value.ty.show} to ${ty.show}"
+              s"can't cast size from ${from.show} to ${ty.show}"
             )
         }
       case nir.Conv.Trunc =>
-        (value.ty, ty) match {
+        (from, ty) match {
           case (lty: nir.Type.FixedSizeI, rty: nir.Type.FixedSizeI)
               if lty.width > rty.width =>
             ok
           case _ =>
-            error(s"can't trunc from ${value.ty.show} to ${ty.show}")
+            error(s"can't trunc from ${from.show} to ${ty.show}")
         }
       case nir.Conv.Zext =>
-        (value.ty, ty) match {
+        (from, ty) match {
+          case (nir.Type.Bool, _: nir.Type.FixedSizeI) => ok
           case (lty: nir.Type.FixedSizeI, rty: nir.Type.FixedSizeI)
               if lty.width < rty.width =>
             ok
           case _ =>
-            error(s"can't zext from ${value.ty.show} to ${ty.show}")
+            error(s"can't zext from ${from.show} to ${ty.show}")
         }
       case nir.Conv.Sext =>
-        (value.ty, ty) match {
+        (from, ty) match {
+          case (nir.Type.Bool, _: nir.Type.FixedSizeI) => ok
           case (lty: nir.Type.FixedSizeI, rty: nir.Type.FixedSizeI)
               if lty.width < rty.width =>
             ok
           case _ =>
-            error(s"can't sext from ${value.ty.show} to ${ty.show}")
+            error(s"can't sext from ${from.show} to ${ty.show}")
         }
       case nir.Conv.Fptrunc =>
-        (value.ty, ty) match {
+        (from, ty) match {
           case (nir.Type.Double, nir.Type.Float) =>
             ok
           case _ =>
-            error(s"can't fptrunc from ${value.ty.show} to ${ty.show}")
+            error(s"can't fptrunc from ${from.show} to ${ty.show}")
         }
       case nir.Conv.Fpext =>
-        (value.ty, ty) match {
+        (from, ty) match {
           case (nir.Type.Float, nir.Type.Double) =>
             ok
           case _ =>
-            error(s"can't fpext from ${value.ty.show} to ${ty.show}")
+            error(s"can't fpext from ${from.show} to ${ty.show}")
         }
       case nir.Conv.Fptoui =>
-        (value.ty, ty) match {
+        (from, ty) match {
           case (nir.Type.Float | nir.Type.Double, ity: nir.Type.I) =>
             ok
           case _ =>
-            error(s"can't fptoui from ${value.ty.show} to ${ty.show}")
+            error(s"can't fptoui from ${from.show} to ${ty.show}")
         }
       case nir.Conv.Fptosi =>
-        (value.ty, ty) match {
+        (from, ty) match {
           case (nir.Type.Float | nir.Type.Double, ity: nir.Type.I)
               if ity.signed =>
             ok
           case _ =>
-            error(s"can't fptosi from ${value.ty.show} to ${ty.show}")
+            error(s"can't fptosi from ${from.show} to ${ty.show}")
         }
       case nir.Conv.Uitofp =>
-        (value.ty, ty) match {
+        (from, ty) match {
           case (ity: nir.Type.I, nir.Type.Float | nir.Type.Double) =>
             ok
           case _ =>
-            error(s"can't uitofp from ${value.ty.show} to ${ty.show}")
+            error(s"can't uitofp from ${from.show} to ${ty.show}")
         }
       case nir.Conv.Sitofp =>
-        (value.ty, ty) match {
+        (from, ty) match {
           case (ity: nir.Type.I, nir.Type.Float | nir.Type.Double)
               if ity.signed =>
             ok
           case _ =>
-            error(s"can't sitofp from ${value.ty.show} to ${ty.show}")
+            error(s"can't sitofp from ${from.show} to ${ty.show}")
         }
       case nir.Conv.Ptrtoint =>
-        (value.ty, ty) match {
+        (from, ty) match {
           case (nir.Type.Ptr | _: nir.Type.RefKind, _: nir.Type.I) =>
             ok
           case _ =>
-            error(s"can't ptrtoint from ${value.ty.show} to ${ty.show}")
+            error(s"can't ptrtoint from ${from.show} to ${ty.show}")
         }
       case nir.Conv.Inttoptr =>
-        (value.ty, ty) match {
+        (from, ty) match {
           case (_: nir.Type.I, nir.Type.Ptr | _: nir.Type.RefKind) =>
             ok
           case _ =>
-            error(s"can't inttoptr from ${value.ty.show} to ${ty.show}")
+            error(s"can't inttoptr from ${from.show} to ${ty.show}")
         }
       case nir.Conv.Bitcast =>
         def fail =
-          error(s"can't bitcast from ${value.ty.show} to ${ty.show}")
-        (value.ty, ty) match {
+          error(s"can't bitcast from ${from.show} to ${ty.show}")
+        (from, ty) match {
           case (lty, rty) if lty == rty =>
             ok
           case (_: nir.Type.I, nir.Type.Ptr) | (nir.Type.Ptr, _: nir.Type.I) =>
@@ -738,14 +831,28 @@ private[scalanative] final class Check(notCallable: Check.NotCallable)(implicit
         }
     }
 
-  def checkIntegerOp(op: String, ty: nir.Type, l: nir.Val, r: nir.Val): Unit = {
-    ty match {
-      case ty: nir.Type.I =>
-        expect(ty, l)
-        expect(ty, r)
-      case _ =>
+  private def checkOperands(ty: nir.Type, l: nir.Val, r: nir.Val): Unit = {
+    if (ty.isInstanceOf[nir.Type.Vector]) checkVector(ty)
+    expect(ty, l)
+    expect(ty, r)
+  }
+
+  def checkIntegerOp(op: String, ty: nir.Type, l: nir.Val, r: nir.Val): Unit =
+    nir.Type.laneType(ty) match {
+      case _: nir.Type.I => checkOperands(ty, l, r)
+      case _             =>
         error(s"$op is only defined on integer types, not ${ty.show}")
     }
+
+  private def checkIntegerDivisionOp(
+      op: String,
+      ty: nir.Type,
+      l: nir.Val,
+      r: nir.Val
+  ): Unit = ty match {
+    case _: nir.Type.Vector =>
+      error(s"$op is not defined on vectors of integers")
+    case _ => checkIntegerOp(op, ty, l, r)
   }
 
   def checkIntegerOrBoolOp(
@@ -753,46 +860,36 @@ private[scalanative] final class Check(notCallable: Check.NotCallable)(implicit
       ty: nir.Type,
       l: nir.Val,
       r: nir.Val
-  ): Unit = {
-    ty match {
-      case ty @ (_: nir.Type.I | nir.Type.Bool) =>
-        expect(ty, l)
-        expect(ty, r)
-      case _ =>
+  ): Unit =
+    nir.Type.laneType(ty) match {
+      case _: nir.Type.I | nir.Type.Bool => checkOperands(ty, l, r)
+      case _                             =>
         error(s"$op is only defined on integer types and bool, not ${ty.show}")
     }
-  }
 
   def checkIntegerOrBoolOrRefOp(
       op: String,
       ty: nir.Type,
       l: nir.Val,
       r: nir.Val
-  ): Unit = {
-    ty match {
-      case ty @ (_: nir.Type.I | nir.Type.Bool | nir.Type.Null |
-          nir.Type.Ptr) =>
-        expect(ty, l)
-        expect(ty, r)
-      case ty: nir.Type.RefKind =>
-        expect(nir.Rt.Object, l)
-        expect(nir.Rt.Object, r)
+  ): Unit =
+    nir.Type.laneType(ty) match {
+      case _: nir.Type.I | nir.Type.Bool | nir.Type.Null | nir.Type.Ptr =>
+        checkOperands(ty, l, r)
+      case _: nir.Type.RefKind =>
+        checkOperands(nir.Rt.Object, l, r)
       case _ =>
         error(
           s"$op is only defined on integer types, bool and reference types, not ${ty.show}"
         )
     }
-  }
 
-  def checkFloatOp(op: String, ty: nir.Type, l: nir.Val, r: nir.Val): Unit = {
-    ty match {
-      case ty: nir.Type.F =>
-        expect(ty, l)
-        expect(ty, r)
-      case _ =>
+  def checkFloatOp(op: String, ty: nir.Type, l: nir.Val, r: nir.Val): Unit =
+    nir.Type.laneType(ty) match {
+      case _: nir.Type.F => checkOperands(ty, l, r)
+      case _             =>
         error(s"$op is only defined on floating types, not ${ty.show}")
     }
-  }
 
   def checkUnwind(next: nir.Next): Unit = next match {
     case nir.Next.None =>

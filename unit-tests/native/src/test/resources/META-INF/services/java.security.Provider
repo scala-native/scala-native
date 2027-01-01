@@ -1,0 +1,2 @@
+org.scalanative.testsuite.javalib.security.ThrowingProvider
+org.scalanative.testsuite.javalib.security.ServiceLoadedProvider

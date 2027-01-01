@@ -9,7 +9,7 @@ import org.junit.Test
 
 import scala.scalanative.api.CompilationFailedException
 import scala.scalanative.buildinfo.ScalaNativeBuildInfo._
-import scala.scalanative.linker.compileAndLoad
+import scala.scalanative.linker.{assertCompileError, compileAndLoad}
 
 class NIRCompilerTest {
 
@@ -215,14 +215,6 @@ class NIRCompilerTest {
       err.getMessage(),
       err.getMessage().contains("Cannot assign to extern variable struct")
     )
-  }
-
-  private def assertCompileError(code: String, expected: String): Unit = {
-    val err = assertThrows(
-      classOf[CompilationFailedException],
-      () => NIRCompiler(_.compile(code))
-    )
-    assertTrue(err.getMessage(), err.getMessage().contains(expected))
   }
 
   @Test def byAddressAnnotatedExternVar(): Unit = {

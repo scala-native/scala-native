@@ -37,6 +37,9 @@
  * change of what the callbacks read. None of this code has a safepoint, so
  * the pauses are no-ops for the other collectors.
  *
+ * AddressSanitizer: it is told about every switch, and each stack has a fake
+ * stack of its own, see gc/shared/Asan.h.
+ *
  * Windows: stacks grow on demand below a PAGE_GUARD region, like thread
  * stacks; the TEB stack fields are switched with the stack.
  */
@@ -49,6 +52,7 @@
 #include "nativeThreadTLS.h"
 #include "stackOverflowGuards.h"
 #include "gc/shared/GCHooks.h"
+#include "gc/shared/Asan.h"
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -144,6 +148,7 @@ typedef struct StackSlot {
     atomic_uint_fast64_t capturedIn;
     atomic_uint_fast64_t capture; // 0 while no continuation holds the stack
     void *captured;
+    void *asanFakeStack; // of the stack that waits
 } StackSlot;
 
 #define STACK_SLOTS_PER_BLOCK 80
@@ -169,6 +174,7 @@ typedef struct SuspendedStack {
     void *guardPage; // inaccessible, may lie inside [top, bottom)
     struct SuspendedStack *next;
     StackSlot *slot;
+    void *asanFakeStack;
 } SuspendedStack;
 
 #ifdef _WIN32
@@ -193,6 +199,7 @@ struct Coroutine {
     void *threadBottom; // of a THREAD coroutine, as the collector knows it
     void *mapping;      // start of the stack mapping this struct lives in
     StackBounds bounds;
+    AsanFiber asan;
     // ThreadInfo.pendingStackOverflowException while this stack does not run.
     bool pendingOverflow;
     // ThreadInfo.stackGuardOpen while this stack does not run.
@@ -294,12 +301,14 @@ static Lock slotsLock = LOCK_INITIALIZER;
 // Skips the guard page: a frame larger than the room below the guard can
 // leave the stack pointer under it.
 static void scanStack(GC_ScanRangeFn *scan, void *ctx, void *top, void *bottom,
-                      void *guardPage) {
+                      void *guardPage, void *asanFakeStack) {
     ThreadInfo guard = {.stackGuardPage = guardPage};
     StackScanRange ranges[2];
     int count = threadStackScanableRanges(top, bottom, &guard, ranges);
     for (int i = 0; i < count; i++) {
         scan(ctx, ranges[i].from, ranges[i].to);
+        AsanFakeStack_scanFrames(scan, ctx, ranges[i].from, ranges[i].to,
+                                 asanFakeStack);
     }
 }
 
@@ -310,7 +319,8 @@ static void scanWaitingStacks(void *data, GC_ScanRangeFn *scan, void *ctx) {
         void *top =
             atomic_load_explicit(&slot->waitingTop, memory_order_relaxed);
         if (top != NULL)
-            scanStack(scan, ctx, top, slot->bottom, slot->guardPage);
+            scanStack(scan, ctx, top, slot->bottom, slot->guardPage,
+                      slot->asanFakeStack);
     }
 }
 
@@ -323,7 +333,8 @@ static void scanCapturedStacks(void **fields, GC_ScanRangeFn *scan, void *ctx) {
         return;
     atomic_store(&stacks->slot->markedIn, scalanative_GC_mark_cycle());
     for (SuspendedStack *it = stacks; it != NULL; it = it->next) {
-        scanStack(scan, ctx, it->top, it->bottom, it->guardPage);
+        scanStack(scan, ctx, it->top, it->bottom, it->guardPage,
+                  it->asanFakeStack);
     }
 }
 
@@ -337,7 +348,8 @@ static void scanAnchoredStacks(void **fields, GC_ScanRangeFn *scan, void *ctx) {
     atomic_store(&slot->markedIn, scalanative_GC_mark_cycle());
     // The first stack; a SuspendedStack is the start of its coroutine.
     for (SuspendedStack *it = slot->captured; it != NULL; it = it->next) {
-        scanStack(scan, ctx, it->top, it->bottom, it->guardPage);
+        scanStack(scan, ctx, it->top, it->bottom, it->guardPage,
+                  it->asanFakeStack);
     }
 }
 
@@ -425,6 +437,8 @@ static Coroutine *mapCoroutine(void) {
                       .guardLow = NULL,
                       .size = usable,
                       .maxSize = usable};
+    AsanFiber_init(&coroutine->asan, coroutine->bounds.top,
+                   coroutine->bounds.bottom);
     coroutine->slot = acquireSlot();
     return coroutine;
 }
@@ -479,6 +493,8 @@ static Coroutine *mapCoroutine(void) {
                                       .guardLow = top,
                                       .size = usable,
                                       .maxSize = usable};
+    AsanFiber_init(&coroutine->asan, coroutine->bounds.top,
+                   coroutine->bounds.bottom);
     coroutine->slot = acquireSlot();
     return coroutine;
 }
@@ -588,6 +604,7 @@ static Coroutine *acquire(ThreadState *thread) {
 }
 
 static void destroy(ThreadState *thread, Coroutine *coroutine) {
+    AsanFiber_reset(&coroutine->asan);
 #ifdef _WIN32
     if (overflowed(coroutine) && !resetStack(coroutine)) {
         unmapCoroutine(coroutine);
@@ -1133,6 +1150,7 @@ static void addRoots(Coroutine *coroutine) {
     StackSlot *slot = coroutine->slot;
     slot->bottom = coroutine->bounds.bottom;
     slot->guardPage = closedGuardPage(coroutine);
+    slot->asanFakeStack = coroutine->asan.fakeStack;
     atomic_store_explicit(&slot->waitingTop, scanTop(coroutine),
                           memory_order_relaxed);
 }
@@ -1145,6 +1163,7 @@ static void removeRoots(Coroutine *coroutine) {
 // First thing a coroutine does when it gets control. The switch stored the
 // callee-saved registers of `from` on its stack, above its saved sp.
 static ThreadState *arrive(Coroutine *self) {
+    AsanFiber_arrive(&self->asan, &self->from->asan);
     ThreadState *thread = currentThread();
     thread->current = self;
     applyBounds(thread, self);
@@ -1176,6 +1195,7 @@ switchTo(ThreadState *thread, Coroutine *self, Coroutine *target) {
     self->pendingOverflow = thread->info->pendingStackOverflowException;
     self->guardOpen = thread->info->stackGuardOpen;
     target->from = self;
+    AsanFiber_leave(&self->asan, &target->asan);
 #ifdef _WIN32
     self->lastResortGuard = thread->info->lastResortGuard;
     switchStacks(&self->sp, target->sp, &self->teb, &target->teb);
@@ -1322,6 +1342,29 @@ static void reclaimUnreachable(ThreadState *thread) {
     }
 }
 
+// One thread collects per limit: it doubles the limit first, so that others do
+// not collect too unless twice as many continuations wait. The collector may
+// refuse, e.g. when another thread collects already. Unless a mark cycle
+// completed, the limit is lowered again, for the next suspension to retry.
+static void collectUnreachable(size_t limit) {
+    size_t claimed = limit;
+    if (!atomic_compare_exchange_strong(&capturedLimit, &claimed, limit * 2))
+        return;
+    uint_fast64_t cycle = scalanative_GC_completed_mark_cycle();
+    scalanative_GC_collect();
+    size_t raised = atomic_load(&capturedLimit);
+    while (scalanative_GC_completed_mark_cycle() == cycle) {
+        // Fails when another thread claimed the raised limit meanwhile. Retried
+        // then, as that thread lowers the limit only to the one it claimed. If
+        // both collections were refused, the limit would stay doubled.
+        if (raised <= limit ||
+            atomic_compare_exchange_strong(&capturedLimit, &raised, limit))
+            return;
+    }
+    // Sets the limit, here or in the thread that reclaims already.
+    reclaimUnreachable(currentThread());
+}
+
 // Runs in the context that received control in `boundary` or `resume`, with
 // collections still paused by the side that switched here.
 static void *dispatch(ThreadState *thread, Coroutine *self) {
@@ -1449,6 +1492,7 @@ void *scalanative_continuation_oneshot_captured(Continuation *continuation,
         it->captured.guardPage = closedGuardPage(it);
         it->captured.next = it == top->label ? NULL : &it->returnTo->captured;
         it->captured.slot = top->slot;
+        it->captured.asanFakeStack = it->asan.fakeStack;
         removeRoots(it);
     }
     atomic_store(&top->slot->markedIn, 0);
@@ -1461,10 +1505,9 @@ void *scalanative_continuation_oneshot_captured(Continuation *continuation,
         anchor[1] = (void *)(uintptr_t)capture;
     }
     resumeCollections();
-    if (atomic_fetch_add(&capturedCount, 1) >= atomic_load(&capturedLimit)) {
-        scalanative_GC_collect();
-        reclaimUnreachable(currentThread());
-    }
+    size_t limit = atomic_load(&capturedLimit);
+    if (atomic_fetch_add(&capturedCount, 1) >= limit)
+        collectUnreachable(limit);
     return anchor;
 }
 

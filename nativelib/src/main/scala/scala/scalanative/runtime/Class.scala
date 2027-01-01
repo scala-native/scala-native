@@ -9,9 +9,7 @@ import java.util.concurrent.ConcurrentHashMap
 import scala.language.implicitConversions
 
 import scala.scalanative.annotation._
-import scala.scalanative.runtime.resource.{
-  EmbeddedResourceHelper, EmbeddedResourceInputStream
-}
+import scala.scalanative.runtime.resource.EmbeddedResourceHelper
 import scala.scalanative.runtime.{Array => RuntimeArray, _}
 import scala.scalanative.unsafe._
 
@@ -224,19 +222,7 @@ private[runtime] final class _Class[A] {
           }
         }
 
-      val path =
-        Paths.get(absoluteName).normalize().toString().replace("\\", "/")
-
-      val absolutePath =
-        if (!path.isEmpty() && path(0) != '/') "/" + path
-        else path
-
-      EmbeddedResourceHelper.resourceFileIdMap
-        .get(absolutePath)
-        .map { fileIndex =>
-          new EmbeddedResourceInputStream(fileIndex)
-        }
-        .orNull
+      EmbeddedResourceHelper.open(absoluteName, copy = 0)
     }
   }
 }
@@ -524,7 +510,11 @@ private[runtime] object LinkedClasses {
   }
 
   // The class list section holds a pointer to the RTTI of every class and
-  // trait, the RTTI of a type is its java.lang.Class instance
+  // trait, the RTTI of a type is its java.lang.Class instance.
+  // Not instrumented by ASan, it reads the redzones between the globals of the
+  // section (see nir.Rt.LinkedClassesFind); neither inlined into instrumented
+  // callers nor copied under another name
+  @noinline @nospecialize
   private def find(className: String): Class[_] = {
     val ptrSize = _Class.PtrSize
     val section = StaticRoots.classListSection()

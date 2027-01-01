@@ -2,6 +2,8 @@ package scala.scalanative.cli.options
 
 import java.nio.file.Paths
 
+import scala.util.Try
+
 import scala.scalanative.build._
 import scala.scalanative.cli.settings.{Options, Read}
 import scala.scalanative.cli.utils.LinktimePropertyParser
@@ -88,6 +90,27 @@ object NativeConfigOptions extends Options[NativeConfig]("Native Config options:
     "Add glob pattern for resource files that should not be embeded in the binary",
     repeatable = true
   )((c, x) => c.withResourceExcludePatterns(x +: c.resourceExcludePatterns))
+
+  val embedResourcesMerge = validated[String]("--embed-resources-merge")(
+    "<pattern=strategy>",
+    "Strategy (keep-all, first, last, concat or deduplicate) for resources matching the glob pattern found in multiple classpath entries. The first matching one is used. [**=keep-all]",
+    repeatable = true
+  )((c, x) =>
+    x.lastIndexOf('=') match {
+      case idx if idx > 0 =>
+        Try(ResourceMergeStrategy(x.substring(idx + 1))).toEither.left
+          .map(_.getMessage())
+          .map(strategy =>
+            c.withResourceMergeStrategies(
+              c.resourceMergeStrategies :+ (x.substring(0, idx) -> strategy)
+            )
+          )
+      case _ =>
+        Left(
+          "Invalid format for 'embed-resources-merge', expected <pattern=strategy>"
+        )
+    }
+  )
 
   val embedResources = flag("--embed-resources")(
     "Shall resources file be embeded into executable? [false]"

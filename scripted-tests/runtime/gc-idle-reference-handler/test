@@ -1,0 +1,6 @@
+> set nativeConfig ~= (_.withGC(scala.scalanative.build.GC.immix))
+> run
+> set nativeConfig ~= (_.withGC(scala.scalanative.build.GC.commix))
+> run
+> set nativeConfig ~= (_.withGC(scala.scalanative.build.GC.boehm))
+> run

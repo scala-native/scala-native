@@ -34,6 +34,22 @@ package object io {
     else if (nanos == 0) 0
     else Math.min(1L + (nanos - 1L) / 1000000L, Int.MaxValue.toLong).toInt
 
+  /** Starts a runtime daemon thread in the root thread group. The thread that
+   *  needs it first is arbitrary, so the new thread takes neither its group nor
+   *  its inheritable thread locals.
+   */
+  private[io] def startDaemon(name: String)(body: Runnable): Thread = {
+    var group = Thread.currentThread().getThreadGroup()
+    while (group.getParent() != null) group = group.getParent()
+    Thread
+      .ofPlatform()
+      .group(group)
+      .name(name)
+      .daemon()
+      .inheritInheritableThreadLocals(false)
+      .start(body)
+  }
+
   /** Clears a pending interrupt of the current thread, for a wait that goes on
    *  regardless; returns whether there was one.
    *

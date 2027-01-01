@@ -1,0 +1,123 @@
+package scala.scalanative
+package simd
+
+import scala.scalanative.runtime._
+import scala.scalanative.unsigned.{UByte, UInt, ULong, UShort}
+
+/** A vector of `N` values of type `T`, its lanes, processed at once by
+ *  instructions of the CPU.
+ *
+ *  It is a value: kept in a register if possible, copied when assigned, and
+ *  boxed only when used as `Any`, as a type argument or an element of an array.
+ *  Vectors are equal (`==`) when all their bits are, use `===` or `sameLanes`
+ *  to compare values of lanes.
+ *
+ *  `N` and `T` have to be known when compiling. Methods that are generic in any
+ *  of them have to be `inline`.
+ */
+opaque type Simd[N <: Simd.Lanes, T <: Simd.Lane] = Simd.Repr[N, T]
+
+object Simd extends SimdOps {
+
+  /** Numbers of lanes. */
+  type Lanes = 2 | 4 | 8 | 16
+
+  /** Types of lanes. */
+  type Lane = SignedLane | UnsignedLane
+  type IntegerLane = Byte | Short | Int | Long | UnsignedLane
+  type SignedLane = Byte | Short | Int | Long | FloatingLane
+  type UnsignedLane = UByte | UShort | UInt | ULong
+  type FloatingLane = Float | Double
+
+  /** Type with the same bits as a lane, of elements of arrays that lanes can be
+   *  read from: arrays of unsigned numbers hold objects.
+   */
+  type Bits[T <: Lane] = T match {
+    case Byte   => Byte
+    case Short  => Short
+    case Int    => Int
+    case Long   => Long
+    case UByte  => Byte
+    case UShort => Short
+    case UInt   => Int
+    case ULong  => Long
+    case Float  => Float
+    case Double => Double
+  }
+
+  /** Type of lanes of a mask, the signed integer as wide as `T`. */
+  type MaskLane[T <: Lane] <: Lane = T match {
+    case Byte   => Byte
+    case Short  => Short
+    case Int    => Int
+    case Long   => Long
+    case UByte  => Byte
+    case UShort => Short
+    case UInt   => Int
+    case ULong  => Long
+    case Float  => Int
+    case Double => Long
+  }
+
+  type Half[N <: Lanes] <: Lanes = N match {
+    case 4  => 2
+    case 8  => 4
+    case 16 => 8
+  }
+  type Twice[N <: Lanes] <: Lanes = N match {
+    case 2 => 4
+    case 4 => 8
+    case 8 => 16
+  }
+
+  /** Supported vectors and their representation. The first case never applies,
+   *  it makes the type erase to `Object` when `N` or `T` is not known. The
+   *  erasure of value classes alone depends on what the compiler has already
+   *  loaded, and signatures of methods stored in TASTy would not match the ones
+   *  it finds.
+   */
+  private[scalanative] type Repr[N <: Lanes, T <: Lane] = (N, T) match {
+    case (0, Byte) => AnyRef
+    // 64 bits
+    case (8, Byte)   => BoxedInt8x8
+    case (8, UByte)  => BoxedUInt8x8
+    case (4, Short)  => BoxedInt16x4
+    case (4, UShort) => BoxedUInt16x4
+    case (2, Int)    => BoxedInt32x2
+    case (2, UInt)   => BoxedUInt32x2
+    case (2, Float)  => BoxedFloat32x2
+    // 128 bits
+    case (16, Byte)  => BoxedInt8x16
+    case (16, UByte) => BoxedUInt8x16
+    case (8, Short)  => BoxedInt16x8
+    case (8, UShort) => BoxedUInt16x8
+    case (4, Int)    => BoxedInt32x4
+    case (4, UInt)   => BoxedUInt32x4
+    case (4, Float)  => BoxedFloat32x4
+    case (2, Long)   => BoxedInt64x2
+    case (2, ULong)  => BoxedUInt64x2
+    case (2, Double) => BoxedFloat64x2
+  }
+}
+
+/** Which of `N` lanes of vectors satisfy a condition, a result of comparing
+ *  them. `T` is the signed integer as wide as the lanes: comparisons of
+ *  `Simd[4, Float]` return `Mask[4, Int]`.
+ */
+opaque type Mask[N <: Simd.Lanes, T <: Simd.Lane] = Mask.Repr[N, T]
+
+object Mask extends MaskOps {
+  private[scalanative] type Repr[N <: Simd.Lanes, T <: Simd.Lane] =
+    (N, T) match {
+      case (0, Byte) => AnyRef // see Simd.Repr
+      // 64 bits
+      case (8, Byte)  => BoxedMask8x8
+      case (4, Short) => BoxedMask16x4
+      case (2, Int)   => BoxedMask32x2
+      // 128 bits
+      case (16, Byte) => BoxedMask8x16
+      case (8, Short) => BoxedMask16x8
+      case (4, Int)   => BoxedMask32x4
+      case (2, Long)  => BoxedMask64x2
+    }
+}

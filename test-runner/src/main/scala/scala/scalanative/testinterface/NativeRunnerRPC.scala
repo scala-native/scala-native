@@ -3,7 +3,6 @@ package scala.scalanative.testinterface
 // Ported from Scala.js
 
 import java.io.File
-import java.net.ServerSocket
 
 import scala.concurrent.duration.FiniteDuration
 import scala.concurrent.{Await, ExecutionContext, TimeoutException}
@@ -21,19 +20,16 @@ private[testinterface] final class NativeRunnerRPC(
 )(implicit ec: ExecutionContext)
     extends RPCCore() {
 
-  private val serverSocket: ServerSocket = new ServerSocket(
-    /* port = */ 0,
-    /* backlog = */ 1
-  )
+  private val server: LoopbackServer = LoopbackServer.open()
   val processRunner = new ProcessRunner(
     executableFile,
     envVars,
     workingDirectory,
     args,
     logger,
-    serverSocket.getLocalPort
+    server.port
   )
-  val runner = new ComRunner(processRunner, serverSocket, logger, handleMessage)
+  val runner = new ComRunner(processRunner, server, logger, handleMessage)
 
   /* Once the com closes, ensure all still pending calls are failing.
    * Note: We do not need to give a grace time here, since the reply

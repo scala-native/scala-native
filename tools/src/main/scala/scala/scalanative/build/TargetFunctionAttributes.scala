@@ -7,29 +7,38 @@ import scala.sys.process._
 import scala.util.{Failure, Success, Try}
 
 import scala.scalanative.build.IO.RichPath
-import scala.scalanative.linker.ReachabilityAnalysis
 
-/** Target attributes of generated functions under LTO. LTO inlines only between
- *  functions whose target attributes agree, and clang gives C functions
- *  `target-cpu`, `target-features` and `tune-cpu`: generated functions get the
- *  same ones, so that runtime C code can be inlined into Scala code.
+/** Target attributes that clang gives to functions: `target-cpu`,
+ *  `target-features` and `tune-cpu`. They depend on the target and on options
+ *  such as `-march`.
+ *
+ *  Under LTO generated functions get the same ones as C functions. LTO inlines
+ *  only between functions whose target attributes agree, so that runtime C code
+ *  can be inlined into Scala code.
+ *
+ *  Without LTO generated functions have no such attributes, and clang compiles
+ *  them with the ones that follow from the options for LLVM IR. These are read
+ *  only to know the features that generated code can use.
  */
 private[scalanative] object TargetFunctionAttributes {
 
-  /** Empty without LTO or when clang fails. */
-  def apply(
-      config: Config,
-      analysis: ReachabilityAnalysis.Result
-  ): Seq[(String, String)] =
-    if (config.compilerConfig.lto == LTO.none) Nil
-    else probe(config, analysis)
+  final val Features = "target-features"
 
-  /** Compiles a C function with the options of runtime sources. */
-  private def probe(implicit
-      config: Config,
-      analysis: ReachabilityAnalysis.Result
-  ): Seq[(String, String)] = {
-    val command = (config.clang.abs +: LLVM.compileFlags("probe.c", Nil)) ++
+  /** The attributes written to generated functions, empty without LTO or when
+   *  clang fails.
+   */
+  def apply(config: Config): Seq[(String, String)] =
+    if (config.compilerConfig.lto == LTO.none) Nil
+    else config.targetFunctionAttributes
+
+  /** Compiles a C function with the options of runtime sources under LTO, or
+   *  with the ones of generated code. Use `config.targetFunctionAttributes`,
+   *  which keeps the result.
+   */
+  private[build] def probe(implicit config: Config): Seq[(String, String)] = {
+    val flags =
+      LLVM.targetProbeFlags(asIR = config.compilerConfig.lto == LTO.none)
+    val command = (config.clang.abs +: flags) ++
       Seq("-x", "c", "-S", "-emit-llvm", "-o", "-", "-")
     val input =
       new java.io.ByteArrayInputStream(s"void $ProbeName(void) {}".getBytes)

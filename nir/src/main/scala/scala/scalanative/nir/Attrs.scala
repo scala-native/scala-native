@@ -37,6 +37,13 @@ object Attr {
   case object SafePublish extends Attr
   case object LinktimeResolved extends Attr
   case object UsesIntrinsic extends Attr
+
+  /** Features of the target CPU that the code of a method can use, on top of
+   *  the ones every CPU of the target has. Names have a prefix with the
+   *  architecture, e.g. `aarch64.sha2`, see TargetFeature. After linking, only
+   *  the ones to pass to LLVM are left, without it.
+   */
+  final case class TargetFeatures(features: Seq[String]) extends Attr
   case class Alignment(size: Int, group: Option[String]) extends Attr
   object Alignment {
     // Alignment by defintion must be positive integer, magic value treated specially by compiler
@@ -62,7 +69,8 @@ final class Attrs private (
     val links: Seq[Attr.Link],
     val preprocessorDefinitions: Seq[Attr.Define],
     val linkCppRuntime: Boolean,
-    val isSealed: Boolean
+    val isSealed: Boolean,
+    val targetFeatures: Seq[String]
     // update equals, hashCode, toString, productArity and producteElement when adding new fields
 ) extends scala.Product
     with scala.Serializable {
@@ -87,6 +95,7 @@ final class Attrs private (
     if (isUsingIntrinsics) out += UsesIntrinsic
     out ++= links
     out ++= preprocessorDefinitions
+    if (targetFeatures.nonEmpty) out += TargetFeatures(targetFeatures)
 
     out.result()
   }
@@ -110,7 +119,8 @@ final class Attrs private (
       links: Seq[Attr.Link] = links,
       preprocessorDefinitions: Seq[Attr.Define] = preprocessorDefinitions,
       linkCppRuntime: Boolean = linkCppRuntime,
-      isSealed: Boolean = isSealed
+      isSealed: Boolean = isSealed,
+      targetFeatures: Seq[String] = targetFeatures
   ): Attrs =
     new Attrs(
       inlineHint = inlineHint,
@@ -130,7 +140,8 @@ final class Attrs private (
       links = links,
       preprocessorDefinitions = preprocessorDefinitions,
       linkCppRuntime = linkCppRuntime,
-      isSealed = isSealed
+      isSealed = isSealed,
+      targetFeatures = targetFeatures
     )
 
   def withInlineHint(value: Inline): Attrs =
@@ -169,6 +180,8 @@ final class Attrs private (
     myCopy(linkCppRuntime = value)
   def withIsSealed(value: Boolean): Attrs =
     myCopy(isSealed = value)
+  def withTargetFeatures(value: Seq[String]): Attrs =
+    myCopy(targetFeatures = value)
 
   override def equals(that: Any): Boolean = that match {
     case that: Attrs =>
@@ -189,7 +202,8 @@ final class Attrs private (
         this.links == that.links &&
         this.preprocessorDefinitions == that.preprocessorDefinitions &&
         this.linkCppRuntime == that.linkCppRuntime &&
-        this.isSealed == that.isSealed
+        this.isSealed == that.isSealed &&
+        this.targetFeatures == that.targetFeatures
     case _ => false
   }
 
@@ -212,7 +226,8 @@ final class Attrs private (
         |  links = $links,
         |  preprocessorDefinitions = $preprocessorDefinitions,
         |  linkCppRuntime = $linkCppRuntime,
-        |  isSealed = $isSealed
+        |  isSealed = $isSealed,
+        |  targetFeatures = $targetFeatures
         |)""".stripMargin
 
   override def hashCode(): Int = {
@@ -235,8 +250,9 @@ final class Attrs private (
     acc = mix(acc, links.##)
     acc = mix(acc, preprocessorDefinitions.##)
     acc = mix(acc, linkCppRuntime.##)
-    acc = mixLast(acc, isSealed.##)
-    finalizeHash(acc, 18)
+    acc = mix(acc, isSealed.##)
+    acc = mixLast(acc, targetFeatures.##)
+    finalizeHash(acc, 19)
   }
 
   @deprecated("Use nir.Attrs.None.withXYZ() instead", since = "0.5.7")
@@ -275,7 +291,8 @@ final class Attrs private (
     links = links,
     preprocessorDefinitions = preprocessorDefinitions,
     linkCppRuntime = false,
-    isSealed = false
+    isSealed = false,
+    targetFeatures = Seq.empty
   )
 
   @deprecated("Use .withXYZ methods instead", since = "0.5.7")
@@ -315,14 +332,15 @@ final class Attrs private (
       links = links,
       preprocessorDefinitions = preprocessorDefinitions,
       linkCppRuntime = linkCppRuntime,
-      isSealed = isSealed
+      isSealed = isSealed,
+      targetFeatures = targetFeatures
     )
 
   @deprecated("To be removed", since = "0.5.7")
   def canEqual(that: Any): Boolean = equals(that)
 
   @deprecated("To be removed", since = "0.5.7")
-  def productArity: Int = 18
+  def productArity: Int = 19
 
   @deprecated("To be removed", since = "0.5.7")
   def productElement(n: Int): Any = n match {
@@ -344,6 +362,7 @@ final class Attrs private (
     case 15 => preprocessorDefinitions
     case 16 => linkCppRuntime
     case 17 => isSealed
+    case 18 => targetFeatures
     case i  => throw new java.lang.IndexOutOfBoundsException(i.toString())
   }
 
@@ -370,7 +389,8 @@ object Attrs {
     links = Seq.empty,
     preprocessorDefinitions = Seq.empty,
     linkCppRuntime = false,
-    isSealed = false
+    isSealed = false,
+    targetFeatures = Seq.empty
   )
 
   def fromSeq(attrs: Seq[Attr]): Attrs = {
@@ -390,6 +410,7 @@ object Attrs {
     var isSafePublish = false
     var isLinktimeResolved = false
     var isUsingIntrinsics = false
+    var targetFeatures = None.targetFeatures
     val links = Seq.newBuilder[Attr.Link]
     val preprocessorDefinitions = Seq.newBuilder[Attr.Define]
 
@@ -417,8 +438,10 @@ object Attrs {
         case Sealed              => isSealed = true
         case SafePublish         => isSafePublish = true
 
-        case LinktimeResolved => isLinktimeResolved = true
-        case UsesIntrinsic    => isUsingIntrinsics = true
+        case LinktimeResolved         => isLinktimeResolved = true
+        case UsesIntrinsic            => isUsingIntrinsics = true
+        case TargetFeatures(features) =>
+          targetFeatures = (targetFeatures ++ features).distinct
       }
     }
 
@@ -440,7 +463,8 @@ object Attrs {
       links = links.result(),
       preprocessorDefinitions = preprocessorDefinitions.result(),
       linkCppRuntime = linkCppRuntime,
-      isSealed = isSealed
+      isSealed = isSealed,
+      targetFeatures = targetFeatures
     )
   }
 
@@ -483,6 +507,7 @@ object Attrs {
     links = links,
     preprocessorDefinitions = preprocessorDefinitions,
     linkCppRuntime = false,
-    isSealed = false
+    isSealed = false,
+    targetFeatures = Seq.empty
   )
 }

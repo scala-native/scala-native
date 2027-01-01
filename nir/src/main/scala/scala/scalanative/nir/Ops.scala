@@ -13,22 +13,30 @@ sealed abstract class Op {
 
   final def resty: Type = this match {
     case Op.Call(Type.Function(_, ret), _, _) => ret
-    case Op.Load(ty, _, _, _)                 => ty
-    case Op.Store(_, _, _, _, _)              => Type.Unit
+    case Op.Load(ty, _, _, _, _)              => ty
+    case Op.Store(_, _, _, _, _, _)           => Type.Unit
     case Op.Elem(_, _, _)                     => Type.Ptr
-    case Op.Extract(aggr, indexes)  => aggr.ty.elemty(indexes.map(Val.Int(_)))
-    case Op.Insert(aggr, _, _)      => aggr.ty
-    case Op.Stackalloc(ty, _)       => Type.Ptr
-    case Op.Bin(_, ty, _, _)        => ty
-    case Op.Comp(_, _, _, _)        => Type.Bool
-    case Op.Conv(_, ty, _)          => ty
-    case Op.Fence(_)                => Type.Unit
-    case Op.AtomicLoad(ty, _, _)    => ty
-    case Op.AtomicStore(_, _, _, _) => Type.Unit
+    case Op.Extract(aggr, indexes) => aggr.ty.elemty(indexes.map(Val.Int(_)))
+    case Op.Insert(aggr, _, _)     => aggr.ty
+    case Op.Stackalloc(ty, _)      => Type.Ptr
+    case Op.Bin(_, ty, _, _)       => ty
+    case Op.Comp(_, ty, _, _)      =>
+      ty match {
+        case Type.Vector(_, lanes) => Type.Vector(Type.Bool, lanes)
+        case _                     => Type.Bool
+      }
+    case Op.Conv(_, ty, _)                => ty
+    case Op.Fence(_)                      => Type.Unit
+    case Op.AtomicLoad(ty, _, _)          => ty
+    case Op.AtomicStore(_, _, _, _)       => Type.Unit
     case Op.AtomicUpdate(_, ty, _, _, _)  => ty
     case Op.CmpXchg(ty, _, _, _, _, _, _) =>
       Type.StructValue(Seq(ty, Type.Bool))
-    case Op.AtomicFence(_, _) => Type.Unit
+    case Op.AtomicFence(_, _)         => Type.Unit
+    case Op.VectorExtract(vec, _)     => Type.laneType(vec.ty)
+    case Op.VectorInsert(vec, _, _)   => vec.ty
+    case Op.VectorShuffle(l, _, mask) =>
+      Type.Vector(Type.laneType(l.ty), mask.length)
 
     case Op.Classalloc(n, _)    => Type.Ref(n, exact = true, nullable = false)
     case Op.Lambda(desc, _, _)  => desc.resultType
@@ -68,7 +76,7 @@ sealed abstract class Op {
    */
   final def isPure: Boolean = this match {
     case _: Op.Elem | _: Op.Extract | _: Op.Insert | _: Op.Comp | _: Op.Conv |
-        _: Op.Is | _: Op.Copy | _: Op.SizeOf =>
+        _: Op.Is | _: Op.Copy | _: Op.SizeOf | _: Op.Vector =>
       true
     // Division and modulo on integers is only pure if
     // divisor is a canonical non-zero value.
@@ -124,61 +132,75 @@ sealed abstract class Op {
 object Op {
   // low-level
   final case class Call(ty: Type.Function, ptr: Val, args: Seq[Val]) extends Op
-  // `access` was added within the 0.5.x series. The overloads of `this`,
-  // `apply` and `copy` without it, and the function types of the companions,
-  // keep code compiled against older versions linking. An explicit `copy`
-  // disables the synthetic one, so both have to be defined.
+
+  // `access` and `alignment` were added within the 0.5.x series. The overloads
+  // of `this`, `apply` and `copy` without them, and the function types of the
+  // companions, keep code compiled against older versions linking. An explicit
+  // `copy` disables the synthetic one, so both have to be defined.
+
+  /** @param alignment
+   *    Alignment of `ptr` in bytes, None for the one of `ty`, at most a word.
+   */
   final case class Load(
       ty: Type,
       ptr: Val,
       memoryOrder: Option[MemoryOrder] = None,
-      access: MemoryAccess = MemoryAccess.Raw
+      access: MemoryAccess = MemoryAccess.Raw,
+      alignment: Option[Int] = None
   ) extends Op {
     def this(ty: Type, ptr: Val, memoryOrder: Option[MemoryOrder]) =
-      this(ty, ptr, memoryOrder, MemoryAccess.Raw)
+      this(ty, ptr, memoryOrder, MemoryAccess.Raw, None)
 
     def copy(
         ty: Type = this.ty,
         ptr: Val = this.ptr,
         memoryOrder: Option[MemoryOrder] = this.memoryOrder,
-        access: MemoryAccess = this.access
-    ): Load = new Load(ty, ptr, memoryOrder, access)
+        access: MemoryAccess = this.access,
+        alignment: Option[Int] = this.alignment
+    ): Load = new Load(ty, ptr, memoryOrder, access, alignment)
 
     def copy(ty: Type, ptr: Val, memoryOrder: Option[MemoryOrder]): Load =
-      new Load(ty, ptr, memoryOrder, this.access)
+      new Load(ty, ptr, memoryOrder, this.access, this.alignment)
   }
   object Load extends AbstractFunction3[Type, Val, Option[MemoryOrder], Load] {
     def apply(ty: Type, ptr: Val, memoryOrder: Option[MemoryOrder]): Load =
-      new Load(ty, ptr, memoryOrder, MemoryAccess.Raw)
+      new Load(ty, ptr, memoryOrder, MemoryAccess.Raw, None)
   }
+
+  /** @param alignment
+   *    Alignment of `ptr` in bytes, None for the one of `ty`, at most a word.
+   */
   final case class Store(
       ty: Type,
       ptr: Val,
       value: Val,
       memoryOrder: Option[MemoryOrder] = None,
-      access: MemoryAccess = MemoryAccess.Raw
+      access: MemoryAccess = MemoryAccess.Raw,
+      alignment: Option[Int] = None
   ) extends Op {
     def this(
         ty: Type,
         ptr: Val,
         value: Val,
         memoryOrder: Option[MemoryOrder]
-    ) = this(ty, ptr, value, memoryOrder, MemoryAccess.Raw)
+    ) = this(ty, ptr, value, memoryOrder, MemoryAccess.Raw, None)
 
     def copy(
         ty: Type = this.ty,
         ptr: Val = this.ptr,
         value: Val = this.value,
         memoryOrder: Option[MemoryOrder] = this.memoryOrder,
-        access: MemoryAccess = this.access
-    ): Store = new Store(ty, ptr, value, memoryOrder, access)
+        access: MemoryAccess = this.access,
+        alignment: Option[Int] = this.alignment
+    ): Store = new Store(ty, ptr, value, memoryOrder, access, alignment)
 
     def copy(
         ty: Type,
         ptr: Val,
         value: Val,
         memoryOrder: Option[MemoryOrder]
-    ): Store = new Store(ty, ptr, value, memoryOrder, this.access)
+    ): Store =
+      new Store(ty, ptr, value, memoryOrder, this.access, this.alignment)
   }
   object Store
       extends AbstractFunction4[Type, Val, Val, Option[MemoryOrder], Store] {
@@ -187,7 +209,7 @@ object Op {
         ptr: Val,
         value: Val,
         memoryOrder: Option[MemoryOrder]
-    ): Store = new Store(ty, ptr, value, memoryOrder, MemoryAccess.Raw)
+    ): Store = new Store(ty, ptr, value, memoryOrder, MemoryAccess.Raw, None)
   }
   final case class Elem(ty: Type, ptr: Val, indexes: Seq[Val]) extends Op
   final case class Extract(aggr: Val, indexes: Seq[Int]) extends Op
@@ -257,6 +279,40 @@ object Op {
     def ty: Type = Type.Unit
     def vals: Seq[Val] = Seq(order)
     def mapVals(f: Val => Val): Atomic = copy(order = f(order))
+  }
+
+  /** Operations on lanes of vectors. */
+  sealed abstract class Vector extends Op {
+    self: Product =>
+    def vals: Seq[Val]
+    def mapVals(f: Val => Val): Vector
+  }
+
+  /** Reads a lane of a vector. The result is undefined if `idx`, an `Int`, is
+   *  not an index of a lane. Unlike the path of `Extract`, it can be computed
+   *  at run time.
+   */
+  final case class VectorExtract(vec: Val, idx: Val) extends Vector {
+    def vals: Seq[Val] = Seq(vec, idx)
+    def mapVals(f: Val => Val): Vector = copy(vec = f(vec), idx = f(idx))
+  }
+
+  /** Copy of a vector with a lane replaced. The result is undefined if `idx`,
+   *  an `Int`, is not an index of a lane.
+   */
+  final case class VectorInsert(vec: Val, value: Val, idx: Val) extends Vector {
+    def vals: Seq[Val] = Seq(vec, value, idx)
+    def mapVals(f: Val => Val): Vector =
+      copy(vec = f(vec), value = f(value), idx = f(idx))
+  }
+
+  /** Vector of the lanes of `l` and `r` selected by `mask`, which indexes the
+   *  lanes of `l` followed by the lanes of `r`.
+   */
+  final case class VectorShuffle(l: Val, r: Val, mask: Seq[Int])
+      extends Vector {
+    def vals: Seq[Val] = Seq(l, r)
+    def mapVals(f: Val => Val): Vector = copy(l = f(l), r = f(r))
   }
 
   // high-level

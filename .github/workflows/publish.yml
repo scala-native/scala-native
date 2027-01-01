@@ -23,7 +23,6 @@ jobs:
       - uses: ./.github/actions/linux-setup-env
         with:
           scala-version: "3"
-          java-version: 17
           native-toolchain: false
       - name: Compile everything
         run: sbt "-J-Xmx7G" "compile-publish-version 3"

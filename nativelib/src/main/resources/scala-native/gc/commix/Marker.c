@@ -1,6 +1,7 @@
 #if defined(SCALANATIVE_GC_COMMIX)
 #include "immix_commix/ObjectTracer.h"
 #include "shared/GCTypes.h"
+#include "shared/Asan.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -552,6 +553,8 @@ NO_SANITIZE void Marker_markProgramStack(MutatorThread *thread, Heap *heap,
                                          GreyPacket **outWeakRefHolder) {
     if (atomic_load_explicit(&thread->inHost, memory_order_acquire))
         return;
+    // Frames that ASan moved to the thread's fake stack are roots too
+    ScanContext ctx = {heap, stats, outHolder, outWeakRefHolder, 0};
     word_t **stackBottom = thread->stackBottom;
     word_t **stackTop = NULL;
     do {
@@ -579,6 +582,11 @@ NO_SANITIZE void Marker_markProgramStack(MutatorThread *thread, Heap *heap,
                              thread->threadInfo->signalHandlerStackSize /
                                  sizeof(word_t),
                              sizeof(word_t));
+            AsanFakeStack_scanFrames(
+                Marker_scanRange, &ctx, thread->threadInfo->signalHandlerStack,
+                (char *)thread->threadInfo->signalHandlerStack +
+                    thread->threadInfo->signalHandlerStackSize,
+                thread->asanFakeStack);
         }
     }
 #endif
@@ -592,6 +600,8 @@ NO_SANITIZE void Marker_markProgramStack(MutatorThread *thread, Heap *heap,
         word_t **to = (word_t **)ranges[i].to;
         Marker_markRange(heap, stats, outHolder, outWeakRefHolder, from,
                          (size_t)(to - from), sizeof(word_t));
+        AsanFakeStack_scanFrames(Marker_scanRange, &ctx, from, to,
+                                 thread->asanFakeStack);
     }
 
     // Mark registers buffer
@@ -607,6 +617,9 @@ NO_SANITIZE void Marker_markProgramStack(MutatorThread *thread, Heap *heap,
                      (word_t **)&thread->registersBuffer,
                      registersBufferBytes / sizeof(word_t),
                      registerBufferStride);
+    AsanFakeStack_scanFrames(Marker_scanRange, &ctx, &thread->registersBuffer,
+                             &thread->registersBuffer + 1,
+                             thread->asanFakeStack);
 }
 
 void Marker_markCustomRoots(Heap *heap, Stats *stats, GreyPacket **outHolder,

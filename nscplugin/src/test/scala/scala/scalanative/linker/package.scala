@@ -2,8 +2,9 @@ package scala.scalanative
 
 import java.nio.file.{Files, Path, Paths}
 
-import org.junit.Assert.assertEquals
+import org.junit.Assert.{assertEquals, assertThrows, assertTrue}
 
+import scala.scalanative.api.CompilationFailedException
 import scala.scalanative.io._
 import scala.scalanative.util.Scope
 
@@ -27,6 +28,14 @@ package object linker {
         }
       fn(defns)
     }
+  }
+
+  def assertCompileError(code: String, expected: String): Unit = {
+    val err = assertThrows(
+      classOf[CompilationFailedException],
+      () => NIRCompiler(_.compile(code))
+    )
+    assertTrue(err.getMessage(), err.getMessage().contains(expected))
   }
 
   def methodName(sig: nir.Sig): Option[String] = sig.unmangled match {
@@ -53,6 +62,10 @@ package object linker {
 
   def allInsts(defns: Seq[nir.Defn]): Seq[nir.Inst] =
     defns.collect { case defn: nir.Defn.Define => defn.insts }.flatten
+
+  /** All operations whose results are named, in the order of evaluation */
+  def allOps(defns: Seq[nir.Defn]): Seq[nir.Op] =
+    allInsts(defns).collect { case nir.Inst.Let(_, op, _) => op }
 
   /** All lambdas created by given definitions */
   def lambdaOps(defns: Seq[nir.Defn]): Seq[nir.Op.Lambda] =

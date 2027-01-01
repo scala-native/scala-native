@@ -1,0 +1,121 @@
+// format: off
+
+// BEWARE: This file is generated - direct edits will be lost.
+// Do not edit this it directly other than to remove
+// personally identifiable information in sourceLocation lines.
+// All direct edits to this file will be lost the next time it
+// is generated.
+//
+// See nativelib runtime/Arrays.scala.gyb for details.
+
+package scala.scalanative
+package runtime
+
+%{ from gyb_simd import * }%
+// The compiler plugin maps these types to vector types of NIR, as it maps
+// RawPtr to pointers. They are not objects. Vectors with signed and unsigned
+// lanes and masks are mapped to the same type, only operations on them differ.
+% for V in names + mask_names:
+private[scalanative] final abstract class Raw${V}
+% end
+
+/** Operations on vectors understood by the compiler plugin, which finds them by
+ *  name, see `SimdOps` there. Names of the ones that cannot be told apart by
+ *  types of parameters end with the name of the resulting vector.
+ */
+private[scalanative] object SimdIntrinsics {
+% for (V, kind, T, bits, n) in vectors:
+%{
+   R = 'Raw' + V
+   M = 'RawMask%dx%d' % (bits, n)
+}%
+
+  // ${V}
+
+  def zero${V}(): ${R} = intrinsic
+  def splat${V}(value: ${T}): ${R} = intrinsic
+  def make${V}(${', '.join('v%d: %s' % (i, T) for i in range(n))}): ${R} = intrinsic
+
+  /** Load from an address aligned as a lane, or as the whole vector. */
+  def load${V}(ptr: RawPtr): ${R} = intrinsic
+  def loadAligned${V}(ptr: RawPtr): ${R} = intrinsic
+  def store(ptr: RawPtr, v: ${R}): Unit = intrinsic
+  def storeAligned(ptr: RawPtr, v: ${R}): Unit = intrinsic
+
+  /** The value of a lane, undefined when there is no such lane. */
+  def extract(v: ${R}, lane: Int): ${T} = intrinsic
+  def insert(v: ${R}, value: ${T}, lane: Int): ${R} = intrinsic
+
+  /** Lanes of `a` followed by lanes of `b` selected by literals. */
+  def shuffle(a: ${R}, b: ${R}, ${', '.join('i%d: Int' % i for i in range(n))}): ${R} = intrinsic
+%   if named(kind, bits, n // 2):
+
+  /** Halves of a vector. */
+  def low(v: ${R}): Raw${named(kind, bits, n // 2)} = intrinsic
+  def high(v: ${R}): Raw${named(kind, bits, n // 2)} = intrinsic
+%   end
+%   if named(kind, bits, n * 2):
+
+  /** A vector of both halves. */
+  def concat(low: ${R}, high: ${R}): Raw${named(kind, bits, n * 2)} = intrinsic
+%   end
+
+%   for op in ['add', 'sub', 'mul'] + (['div'] if kind == 'Float' else ['and', 'or', 'xor', 'shl', 'shr', 'ushr']):
+  def ${op}(a: ${R}, b: ${R}): ${R} = intrinsic
+%   end
+
+  /** Lesser and greater of values of lanes, as defined by `Math.min` and `max`. */
+%   for op in ['min', 'max']:
+  def ${op}(a: ${R}, b: ${R}): ${R} = intrinsic
+%   end
+%   if kind != 'UInt':
+  def abs(v: ${R}): ${R} = intrinsic
+%   end
+%   if kind == 'Float':
+
+  // All lanes joined to a single value
+%     for op in ['sum', 'reduceMin', 'reduceMax']:
+  def ${op}(v: ${R}): ${T} = intrinsic
+%     end
+%   end
+
+%   for op in ['cmpEq', 'cmpNe', 'cmpLt', 'cmpLe', 'cmpGt', 'cmpGe']:
+  def ${op}(a: ${R}, b: ${R}): ${M} = intrinsic
+%   end
+
+  /** Lanes of `a` where the mask is set, of `b` where it is not. */
+  def select(mask: ${M}, a: ${R}, b: ${R}): ${R} = intrinsic
+
+  // The same bits as another vector
+%   for (W, _, _, otherBits, m) in vectors:
+%     if V != W and otherBits * m == bits * n:
+  def reinterpret${W}(v: ${R}): Raw${W} = intrinsic
+%     end
+%   end
+
+  // Conversions of values. Integers are truncated or extended, floating point
+  // values out of range of an integer become the closest one.
+%   for W in conversions(kind, bits, n):
+  def convert${W}(v: ${R}): Raw${W} = intrinsic
+%   end
+% end
+% for (V, _, bits, n) in masks:
+
+  // ${V}, all bits of a lane are the same
+
+  def make${V}(${', '.join('v%d: Boolean' % i for i in range(n))}): Raw${V} = intrinsic
+  def extract(v: Raw${V}, lane: Int): Boolean = intrinsic
+%   for op in ['and', 'or', 'xor']:
+  def ${op}(a: Raw${V}, b: Raw${V}): Raw${V} = intrinsic
+%   end
+  def not(v: Raw${V}): Raw${V} = intrinsic
+
+  /** Whether any lane, or all lanes are set. */
+  def any(v: Raw${V}): Boolean = intrinsic
+  def all(v: Raw${V}): Boolean = intrinsic
+
+  /** A bit for each lane, the lowest one for the first lane. */
+  def toBitMask(v: Raw${V}): Int = intrinsic
+  def reinterpretInt${bits}x${n}(v: Raw${V}): RawInt${bits}x${n} = intrinsic
+% end
+}

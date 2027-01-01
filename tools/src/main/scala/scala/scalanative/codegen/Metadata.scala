@@ -21,9 +21,24 @@ private[scalanative] class Metadata(
   final val keepFramePointers: Boolean =
     buildConfig.keepsFramePointers
 
+  /** Definitions carry `sanitize_address`, or ASan skips them */
+  final val sanitizesAddress: Boolean =
+    config.sanitizer.contains(build.Sanitizer.AddressSanitizer)
+
+  /** ASan addresses the stack memory of a method through a pointer kept in its
+   *  frame, which is stale once a multi-shot continuation relocates the frame:
+   *  methods whose stack memory escapes are not instrumented.
+   */
+  final lazy val sanitizesRelocatedFrames: Boolean =
+    sanitizesAddress && analysis.usesMultiShotContinuations
+
   /** See `build.TargetFunctionAttributes` */
   final val targetFunctionAttributes: Seq[(String, String)] =
-    build.TargetFunctionAttributes(buildConfig, analysis)
+    build.TargetFunctionAttributes(buildConfig)
+
+  /** Some method is compiled for CPU features that others can't use */
+  final val usesTargetFeatures: Boolean =
+    analysis.defns.exists(_.attrs.targetFeatures.nonEmpty)
 
   /** Whole-program facts that code generation reads besides the definitions
    *  emitted to a file. Files generated with other facts are not reused, see
@@ -32,7 +47,11 @@ private[scalanative] class Metadata(
   def emissionFacts: Seq[Any] =
     Seq(
       keepFramePointers,
+      sanitizesAddress,
+      sanitizesRelocatedFrames,
       targetFunctionAttributes,
+      // Read by an additional run of clang without LTO
+      if (usesTargetFeatures) Some(buildConfig.defaultTargetFeatures) else None,
       usesCompactClassRefs,
       usesCompactHeaders,
       listsStringLiterals,

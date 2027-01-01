@@ -214,6 +214,7 @@ final class BinaryDeserializer(buffer: ByteBuffer, nirSource: NIRSource) {
     case T.LinktimeResolvedAttr => Attr.LinktimeResolved
     case T.UsesIntrinsicAttr    => Attr.UsesIntrinsic
     case T.AlignAttr            => Attr.Alignment(getLebSignedInt(), getOpt(getString()))
+    case T.TargetFeaturesAttr   => Attr.TargetFeatures(getSeq(getString()))
   }
 
   private def getBin(): Bin = (getTag(): @switch) match {
@@ -385,6 +386,14 @@ final class BinaryDeserializer(buffer: ByteBuffer, nirSource: NIRSource) {
       case T.CmpXchgOp     => Op.CmpXchg(getType(), getVal(), getVal(), getVal(), getBool(), getVal(), getVal())
       case T.AtomicFenceOp => Op.AtomicFence(getVal(), getBool())
 
+      case T.LoadAlignedOp =>
+        Op.Load(getType(), getVal(), getOpt(getMemoryOrder()), alignment = Some(getLebUnsignedInt()))
+      case T.StoreAlignedOp =>
+        Op.Store(getType(), getVal(), getVal(), getOpt(getMemoryOrder()), alignment = Some(getLebUnsignedInt()))
+      case T.VectorExtractOp => Op.VectorExtract(getVal(), getVal())
+      case T.VectorInsertOp  => Op.VectorInsert(getVal(), getVal(), getVal())
+      case T.VectorShuffleOp => Op.VectorShuffle(getVal(), getVal(), getSeq(getLebUnsignedInt()))
+
       case T.ClassallocOp     => Op.Classalloc(getGlobal().narrow[nir.Global.Top], None)
       case T.ClassallocZoneOp => Op.Classalloc(getGlobal().narrow[nir.Global.Top], Some(getVal()))
       case T.FieldloadOp      => Op.Fieldload(getType(), getVal(), getGlobal().narrow[nir.Global.Member])
@@ -449,6 +458,7 @@ final class BinaryDeserializer(buffer: ByteBuffer, nirSource: NIRSource) {
       case T.RefType     => Type.Ref(getGlobal().narrow[nir.Global.Top], getBool(), getBool())
       case T.SizeType    => Type.Size
       case T.Int128Type  => Type.Int128
+      case T.VectorType  => Type.Vector(getType(), getLebUnsignedInt())
     }
   }
 
@@ -479,8 +489,9 @@ final class BinaryDeserializer(buffer: ByteBuffer, nirSource: NIRSource) {
       case T.ClassOfVal =>
         if (prelude.revision >= Versions.arrayTypesRevision) Val.ClassOf(getType())
         else Val.ClassOf(getGlobal().narrow[Global.Top])
-      case T.SizeVal   => Val.Size(getLebUnsignedLong())
-      case T.Int128Val => Val.Int128(getLebSignedLong(), getLebUnsignedLong())
+      case T.SizeVal        => Val.Size(getLebUnsignedLong())
+      case T.Int128Val      => Val.Int128(getLebSignedLong(), getLebUnsignedLong())
+      case T.VectorValueVal => Val.VectorValue(getType(), getVals())
     }
   }
 

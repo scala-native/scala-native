@@ -40,6 +40,45 @@ trait NirDefinitions {
     lazy val PtrClass = getRequiredClass("scala.scalanative.unsafe.Ptr")
     lazy val RawPtrClass = getRequiredClass("scala.scalanative.runtime.RawPtr")
 
+    // Vectors
+    lazy val SimdIntrinsicsClass =
+      getRequiredModule(
+        "scala.scalanative.runtime.SimdIntrinsics"
+      ).moduleClass
+
+    /** Classes of vectors, used by programs and to box their underlying types.
+     */
+    lazy val SimdClasses: Map[Symbol, nir.Type.Vector] =
+      SimdOps.Types.map {
+        case (name, ty) =>
+          val cls = getRequiredClass(s"scala.scalanative.simd.$name")
+          (cls: Symbol) -> ty
+      }.toMap
+
+    /** Class of a vector for its underlying type. Types of NIR cannot tell it:
+     *  they are the same for signed and unsigned lanes.
+     */
+    lazy val SimdClassOf: Map[Symbol, Symbol] =
+      SimdOps.Types.map {
+        case (name, _) =>
+          val raw = getRequiredClass(s"scala.scalanative.runtime.Raw$name")
+          val cls = getRequiredClass(s"scala.scalanative.simd.$name")
+          (raw: Symbol) -> (cls: Symbol)
+      }.toMap
+
+    /** Types underlying the classes of vectors. Every compilation uses it, so
+     *  it must not load the classes themselves.
+     */
+    lazy val RawSimdTypes: Map[Symbol, nir.Type.Vector] =
+      SimdOps.Types.map {
+        case (name, ty) =>
+          val raw = getRequiredClass(s"scala.scalanative.runtime.Raw$name")
+          (raw: Symbol) -> ty
+      }.toMap
+
+    // The only method of the classes that has to see its arguments
+    lazy val SimdShuffleName = TermName(SimdOps.ShuffleName + "$extension")
+
     lazy val AtomicIntegerFieldUpdaterModule =
       getRequiredModule("java.util.concurrent.atomic.AtomicIntegerFieldUpdater")
     lazy val AtomicLongFieldUpdaterModule =
@@ -80,6 +119,9 @@ trait NirDefinitions {
     )
     lazy val StubClass = getRequiredClass("scala.scalanative.annotation.stub")
 
+    lazy val TargetFeaturesClass = getRequiredClass(
+      "scala.scalanative.annotation.targetFeatures"
+    )
     lazy val AlwaysInlineClass = getRequiredClass(
       "scala.scalanative.annotation.alwaysinline"
     )
@@ -384,6 +426,13 @@ trait NirDefinitions {
 
     lazy val JavaUtilServiceLoaderLoadInstalled =
       getDecl(JavaUtilServiceLoader, TermName("loadInstalled"))
+
+    lazy val CpuFeaturesModule = getRequiredModule(
+      "scala.scalanative.meta.CpuFeatures"
+    )
+    lazy val CpuFeatures_has = getDecl(CpuFeaturesModule, TermName("has"))
+    lazy val CpuFeatures_isDetected =
+      getDecl(CpuFeaturesModule, TermName("isDetected"))
 
     lazy val LinktimeIntrinsics: Seq[Symbol] = JavaUtilServiceLoaderLoad ++
       Seq(JavaUtilServiceLoaderLoadInstalled)

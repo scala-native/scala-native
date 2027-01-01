@@ -261,10 +261,7 @@ private[scalanative] final class FunctionBuilder private[ir] (
     use(lhs); use(rhs)
     val t = typeOf(lhs)
     expect(rhs, t, op.name)
-    val elem = types(t) match {
-      case Type.VectorOf(_, e, _) => e
-      case _                      => t
-    }
+    val elem = laneType(t)
     if (op.isFloat) {
       if (!types.isFloatingPoint(elem))
         fail(s"${op.name} of ${types.show(t)}")
@@ -278,29 +275,51 @@ private[scalanative] final class FunctionBuilder private[ir] (
     add(Inst.FNeg(v, flags), result, typeOf(v))
   }
 
+  /** The type of a lane of a vector, any other type as is. */
+  private def laneType(t: TypeId): TypeId =
+    if (types.isVector(t)) types.elementType(t, 0)
+    else t
+
+  private def haveSameLanes(a: TypeId, b: TypeId): Boolean =
+    (types(a), types(b)) match {
+      case (Type.VectorOf(n, _, s), Type.VectorOf(m, _, t)) => n == m && s == t
+      case (_: Type.VectorOf, _) | (_, _: Type.VectorOf)    => false
+      case _                                                => true
+    }
+
+  /** The type of a comparison of values of type `t`, `i1` for each lane. */
+  private def comparisonType(t: TypeId): TypeId = types(t) match {
+    case Type.VectorOf(n, _, scalable) => types.vector(n, types.i1, scalable)
+    case _                             => types.i1
+  }
+
   def cast(op: CastOp, v: Value, to: TypeId, result: LocalId, flags: InstFlags = InstFlags.None): Value = {
     use(v)
-    val from = typeOf(v)
+    val fromType = typeOf(v)
+    // Vectors are cast lane by lane, only a bitcast can change their number
+    val from = laneType(fromType)
+    val toLane = laneType(to)
     def bits(t: TypeId) = types.integerWidth(t)
     val ok = op match {
       case CastOp.Trunc =>
-        types.isInteger(from) && types.isInteger(to) && bits(from) > bits(to)
+        types.isInteger(from) && types.isInteger(toLane) && bits(from) > bits(toLane)
       case CastOp.ZExt | CastOp.SExt =>
-        types.isInteger(from) && types.isInteger(to) && bits(from) < bits(to)
+        types.isInteger(from) && types.isInteger(toLane) && bits(from) < bits(toLane)
       case CastOp.FPTrunc | CastOp.FPExt =>
-        types.isFloatingPoint(from) && types.isFloatingPoint(to) && from != to
+        types.isFloatingPoint(from) && types.isFloatingPoint(toLane) && from != toLane
       case CastOp.FPToUI | CastOp.FPToSI =>
-        types.isFloatingPoint(from) && types.isInteger(to)
+        types.isFloatingPoint(from) && types.isInteger(toLane)
       case CastOp.UIToFP | CastOp.SIToFP =>
-        types.isInteger(from) && types.isFloatingPoint(to)
-      case CastOp.PtrToInt => types.isPointer(from) && types.isInteger(to)
-      case CastOp.IntToPtr => types.isInteger(from) && types.isPointer(to)
+        types.isInteger(from) && types.isFloatingPoint(toLane)
+      case CastOp.PtrToInt => types.isPointer(from) && types.isInteger(toLane)
+      case CastOp.IntToPtr => types.isInteger(from) && types.isPointer(toLane)
       case CastOp.BitCast  =>
-        types.isFirstClass(from) && types.isFirstClass(to) &&
-          !types.isAggregate(from) && !types.isAggregate(to)
-      case CastOp.AddrSpaceCast => types.isPointer(from) && types.isPointer(to)
+        types.isFirstClass(fromType) && types.isFirstClass(to) &&
+          !types.isAggregate(fromType) && !types.isAggregate(to)
+      case CastOp.AddrSpaceCast => types.isPointer(from) && types.isPointer(toLane)
     }
-    if (!ok) fail(s"${op.name} from ${types.show(from)} to ${types.show(to)}")
+    if (!ok || (op != CastOp.BitCast && !haveSameLanes(fromType, to)))
+      fail(s"${op.name} from ${types.show(fromType)} to ${types.show(to)}")
     add(Inst.Cast(op, v, to, flags), result, to)
   }
 
@@ -308,17 +327,18 @@ private[scalanative] final class FunctionBuilder private[ir] (
     use(lhs); use(rhs)
     val t = typeOf(lhs)
     expect(rhs, t, "icmp")
-    if (!(types.isInteger(t) || types.isPointer(t)))
+    val lane = laneType(t)
+    if (!(types.isInteger(lane) || types.isPointer(lane)))
       fail(s"icmp of ${types.show(t)}")
-    add(Inst.ICmp(pred, lhs, rhs, flags), result, types.i1)
+    add(Inst.ICmp(pred, lhs, rhs, flags), result, comparisonType(t))
   }
 
   def fcmp(pred: FloatPredicate, lhs: Value, rhs: Value, result: LocalId, flags: InstFlags = InstFlags.None): Value = {
     use(lhs); use(rhs)
     val t = typeOf(lhs)
     expect(rhs, t, "fcmp")
-    if (!types.isFloatingPoint(t)) fail(s"fcmp of ${types.show(t)}")
-    add(Inst.FCmp(pred, lhs, rhs, flags), result, types.i1)
+    if (!types.isFloatingPoint(laneType(t))) fail(s"fcmp of ${types.show(t)}")
+    add(Inst.FCmp(pred, lhs, rhs, flags), result, comparisonType(t))
   }
 
   def select(cond: Value, ifTrue: Value, ifFalse: Value, result: LocalId, flags: InstFlags = InstFlags.None): Value = {

@@ -387,13 +387,7 @@ private[scalanative] class QueuePoller(openQueue: () => EventQueue)
       try {
         // Allocated here: a failure closes `q` and a later park retries.
         val batch = new Batch(256)
-        // No inherited thread locals: the first parking thread is arbitrary.
-        Thread
-          .ofPlatform()
-          .name("IOPoller-0")
-          .daemon()
-          .inheritInheritableThreadLocals(false)
-          .start(() => pollLoop(q, batch))
+        startDaemon("IOPoller-0")(() => pollLoop(q, batch))
         queue = q
         q
       } catch {

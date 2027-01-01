@@ -1,5 +1,5 @@
 // Based on Ammonite script created by Tomasz Godzik in scalameta/metals https://github.com/scalameta/metals/commits/main/bin/merged_prs.sc
-//> using dep org.kohsuke:github-api:1.330
+//> using dep org.kohsuke:github-api:1.332
 //> using toolkit default
 
 import java.text.SimpleDateFormat

@@ -1,3 +1,5 @@
+import scala.scalanative.build.ResourceMergeStrategy
+
 val commonScalaVersion = {
   val scalaVersion = System.getProperty("scala.version")
   if (scalaVersion == null)
@@ -93,3 +95,28 @@ lazy val projectH = (project in file("H"))
     },
     scalaVersion := commonScalaVersion
   )
+
+// Resources with the same path in multiple classpath entries
+def duplicatesProject(id: String)(
+    rules: (String, ResourceMergeStrategy)*
+): Project =
+  Project(id, file(id.stripPrefix("project")))
+    .enablePlugins(ScalaNativePlugin)
+    .settings(
+      nativeConfig ~= {
+        _.withEmbedResources(true).withResourceMergeStrategies(rules)
+      },
+      scalaVersion := commonScalaVersion
+    )
+    .dependsOn(projectA, projectB)
+
+lazy val projectI = duplicatesProject("projectI")()
+
+lazy val projectJ = duplicatesProject("projectJ")(
+  "*.txt" -> ResourceMergeStrategy.concat,
+  "**" -> ResourceMergeStrategy.deduplicate
+)
+
+lazy val projectK = duplicatesProject("projectK")(
+  "**" -> ResourceMergeStrategy.deduplicate
+)

@@ -16,6 +16,13 @@ class TypeManglingSuite {
     Type.Float,
     Type.Double,
     Type.ArrayValue(Type.Byte, 256),
+    Type.Vector(Type.Byte, 16),
+    Type.Vector(Type.Double, 2),
+    Type.Vector(Type.Bool, 4),
+    Type.Function(
+      Seq(Type.Vector(Type.Int, 4), Type.Int),
+      Type.Vector(Type.Int, 4)
+    ),
     Type.StructValue(Seq(Type.Byte)),
     Type.StructValue(Seq(Type.Byte, Type.Int)),
     Type.StructValue(Seq(Type.Byte, Type.Int, Type.Float)),

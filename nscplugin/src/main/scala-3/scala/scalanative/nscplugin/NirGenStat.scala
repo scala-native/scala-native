@@ -22,6 +22,7 @@ import core.Flags._
 import core.Phases._
 import core.StdNames._
 import core.Symbols._
+import core.Types._
 
 trait NirGenStat(using Context) {
   self: NirCodeGen =>
@@ -224,6 +225,11 @@ trait NirGenStat(using Context) {
         })
         .withAlign(getAlignmentAttr(f).orElse(classAlignment))
       val ty = genType(f.info.resultType)
+      if f.isVolatile && ty.isInstanceOf[nir.Type.Vector] then
+        report.error(
+          SimdOps.Messages.VolatileField,
+          f.srcPos
+        )
       val fieldName @ nir.Global.Member(owner, sig) = genFieldName(
         f
       ): @unchecked
@@ -305,6 +311,10 @@ trait NirGenStat(using Context) {
       val attrs = genMethodAttrs(sym, isExtern, isIntrinsic)
       val name = genMethodName(sym)
       val sig = genMethodSig(sym)
+      if sym.isClassConstructor && sig.args.exists(
+            _.isInstanceOf[nir.Type.Vector]
+          )
+      then checkVectorConstructor(sym, name)
 
       dd.rhs match {
         case EmptyTree => Some(nir.Defn.Declare(attrs, name, sig))
@@ -389,6 +399,15 @@ trait NirGenStat(using Context) {
         case defnNir.DefineClass         =>
           requireLiteralStringAnnotation(ann)
             .foreach(attrs += nir.Attr.Define(_))
+        // Bridges are always inlined and do not use the features
+        case defnNir.TargetFeaturesClass if !sym.is(Bridge) =>
+          TargetFeatures
+            .attribute(
+              targetFeaturesOf(ann),
+              hasBody = !isExtern && !sym.isOneOf(Deferred | Accessor),
+              isAlwaysInline = sym.hasAnnotation(defnNir.AlwaysInlineClass)
+            )
+            .fold(report.error(_, ann.tree.srcPos), attrs += _)
         case _ => ()
       }
     }
@@ -398,6 +417,32 @@ trait NirGenStat(using Context) {
       attrs += nir.Attr.NoInline
     }
     nir.Attrs.fromSeq(attrs.result())
+  }
+
+  /** Arguments of `@targetFeatures`, None for the ones that are not constant.
+   */
+  private def targetFeaturesOf(ann: Annotation) = {
+    def features(arg: Tree): Seq[Option[String]] = arg match {
+      case Typed(arg: SeqLiteral, _) => features(arg)
+      case SeqLiteral(elems, _)      => elems.map(ConstantString.unapply)
+      case _                         => Seq(None)
+    }
+    ann.arguments.flatMap(features)
+  }
+
+  /** Expression with a constant value, also in annotations, where the compiler
+   *  does not replace it with the value.
+   */
+  protected object ConstantString {
+    def unapply(tree: Tree): Option[String] = tree match {
+      case Literal(Constant(value: String)) => Some(value)
+      case _                                =>
+        // Erasure replaces constant types
+        atPhase(typerPhase)(tree.tpe.widenTermRefExpr.normalized) match {
+          case ConstantType(Constant(value: String)) => Some(value)
+          case _                                     => None
+        }
+    }
   }
 
   protected val curExprBuffer = ScopedVar[ExprBuffer]("curExprBuffer")
@@ -459,11 +504,13 @@ trait NirGenStat(using Context) {
         }
       else
         scoped(curMethodThis := thisParam, curMethodIsExtern := isExtern) {
-          buf.genReturn(genSynchronizedMethod(dd, buf)(_.genExpr(bodyp)) match {
-            case nir.Val.Zero(_) =>
-              nir.Val.Zero(genType(curMethodSym.get.info.resultType))
-            case v => v
-          })
+          buf.genReturn(
+            genSynchronizedMethod(dd, buf)(_.genResult(bodyp)) match {
+              case nir.Val.Zero(_) =>
+                nir.Val.Zero(genType(curMethodSym.get.info.resultType))
+              case v => v
+            }
+          )
         }
     }
 
@@ -473,6 +520,18 @@ trait NirGenStat(using Context) {
       genBody()
       nir.ControlFlow.removeDeadBlocks(buf.toSeq)
     }
+  }
+
+  /** Constructors have no name that could tell signed vectors from unsigned. */
+  private def checkVectorConstructor(
+      sym: Symbol,
+      name: nir.Global.Member
+  ): Unit = {
+    val hasTheSame = sym.owner.info.decls.exists { other =>
+      other != sym && other.isClassConstructor && genMethodName(other) == name
+    }
+    if hasTheSame then
+      report.error(SimdOps.Messages.AmbiguousConstructor, sym.srcPos)
   }
 
   /** Re-introduce a synchronized scope around a method whose `Synchronized`
@@ -534,10 +593,8 @@ trait NirGenStat(using Context) {
         if (dd.rhs.symbol == defnNir.UnsafePackage_resolved) Some {
           checkExplicitReturnTypeAnnotation(dd, "value resolved at link-time")
           genLinktimeResolvedMethod(dd, retty, name) {
-            _.call(
-              nir.Linktime.PropertyResolveFunctionTy(retty),
-              nir.Linktime.PropertyResolveFunction(retty),
-              nir.Val.String(propertyName) :: Nil,
+            _.let(
+              nir.Linktime.resolveProperty(propertyName, retty),
               nir.Next.None
             )
           }
