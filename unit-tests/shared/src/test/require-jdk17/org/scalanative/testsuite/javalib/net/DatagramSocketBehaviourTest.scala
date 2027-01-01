@@ -5,9 +5,13 @@ import java.net._
 import java.util.concurrent.{CountDownLatch, TimeUnit}
 
 import org.junit.Assert._
+import org.junit.Assume._
 import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
+import org.scalanative.testsuite.utils.Platform
+
+import scala.scalanative.junit.utils.AssumesHelper.assumeMultithreadingIsEnabled
 
 /* DatagramSocket as the Java SE javadoc specifies it: timeouts, close from
  * another thread, connect/disconnect, packet addressing, the state kept after
@@ -149,6 +153,7 @@ class DatagramSocketBehaviourTest {
   }
 
   @Test def closeReleasesBlockedReceiver(): Unit = withSockets(1) { ss =>
+    assumeMultithreadingIsEnabled()
     val ds = ss(0)
     ds.setSoTimeout(0)
     val r = new Outcome(ds.receive(new DatagramPacket(new Array[Byte](8), 8)))
@@ -160,6 +165,7 @@ class DatagramSocketBehaviourTest {
 
   @Test def platformInterruptDoesNotDisturbReceive(): Unit =
     withSockets(2) { ss =>
+      assumeMultithreadingIsEnabled()
       val Array(a, b) = ss
       val r = new Outcome(receiveString(a))
       r.started.await()
@@ -310,8 +316,10 @@ class DatagramSocketBehaviourTest {
     assertEquals(b.getLocalPort(), a.getPort())
 
     // A packet without an address goes to the peer.
-    a.send(packet("to-peer", null))
+    val addressless = packet("to-peer", null)
+    a.send(addressless)
     assertEquals("to-peer", receiveString(b))
+    assertEquals(b.getLocalSocketAddress(), addressless.getSocketAddress())
     // The peer's own address is accepted.
     a.send(packet("again", b.getLocalSocketAddress()))
     assertEquals("again", receiveString(b))
@@ -345,7 +353,7 @@ class DatagramSocketBehaviourTest {
     val Array(a, b) = ss
     // The same peer under a host name: equality must not depend on it.
     val named = new InetSocketAddress(
-      InetAddress.getByAddress("peer", Array[Byte](127, 0, 0, 1)),
+      InetAddress.getByAddress("peer", b.getLocalAddress().getAddress()),
       b.getLocalPort()
     )
     a.connect(named)
@@ -404,6 +412,9 @@ class DatagramSocketBehaviourTest {
     ds.disconnect() // not connected: no-op
     ds.close()
     ds.disconnect() // closed: no-op
+    ds.connect(new InetSocketAddress(loopback, 9)) // closed: no-op
+    ds.connect(loopback, 9)
+    assertFalse(ds.isConnected())
   }
 
   // ---------------------------------------------------------------------------
@@ -479,15 +490,62 @@ class DatagramSocketBehaviourTest {
   }
 
   @Test def userImplWithoutConnect(): Unit = {
+    assumeFalse(
+      "DatagramSocketImpl.connect does nothing by default on JDK 17",
+      Platform.executingInJVMOnLowerThanJDK(21)
+    )
     val impl = new RecordingImpl
     val ds = new ImplSocket(impl)
     try {
       ds.bind(new InetSocketAddress(loopback, 0))
-      // DatagramSocketImpl.connect's default throws SocketException.
       assertThrows(
         classOf[SocketException],
         ds.connect(new InetSocketAddress(loopback, 9))
       )
     } finally ds.close()
+  }
+
+  @Test def userImplConnectFailure(): Unit = {
+    val ds = new ImplSocket(new RecordingImpl {
+      override protected def connect(address: InetAddress, port: Int): Unit =
+        throw new SocketException("refused")
+    })
+    try {
+      ds.bind(new InetSocketAddress(loopback, 0))
+      assertThrows(
+        classOf[SocketException],
+        ds.connect(new InetSocketAddress(loopback, 9))
+      )
+      assertFalse(ds.isConnected())
+    } finally ds.close()
+  }
+
+  @Test def userImplGenericOptions(): Unit = {
+    val plain = new ImplSocket(new RecordingImpl)
+    val generic = new ImplSocket(new RecordingImpl {
+      override protected def supportedOptions()
+          : java.util.Set[SocketOption[_]] =
+        java.util.Collections.singleton(StandardSocketOptions.SO_RCVBUF)
+      override protected def getOption[T](name: SocketOption[T]): T =
+        Integer.valueOf(99).asInstanceOf[T]
+    })
+    try {
+      // Without generic options the int-keyed ones are not a substitute.
+      assertTrue(plain.supportedOptions().isEmpty())
+      assertThrows(
+        classOf[UnsupportedOperationException],
+        plain.getOption(StandardSocketOptions.SO_RCVBUF)
+      )
+      assertThrows(
+        classOf[UnsupportedOperationException],
+        plain.setOption(StandardSocketOptions.SO_RCVBUF, Integer.valueOf(1))
+      )
+      assertEquals(1, generic.supportedOptions().size())
+      assertEquals(
+        Integer.valueOf(99),
+        generic.getOption(StandardSocketOptions.SO_RCVBUF)
+      )
+      assertEquals(1234, generic.getReceiveBufferSize())
+    } finally { plain.close(); generic.close() }
   }
 }

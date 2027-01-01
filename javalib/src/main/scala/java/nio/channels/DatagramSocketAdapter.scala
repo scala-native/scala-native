@@ -120,14 +120,14 @@ private[channels] final class DatagramSocketAdapter(
     case _ => throw new IllegalArgumentException("Unsupported address type")
   }
 
-  /* Connecting a connected socket connects it to the new peer. */
-  private def connectTo(isa: InetSocketAddress): Unit = {
-    ensureOpen()
-    mapped {
+  /* Connecting a connected socket connects it to the new peer; connecting a
+   * closed one does nothing, as on the JVM.
+   */
+  private def connectTo(isa: InetSocketAddress): Unit =
+    if (ch.isOpen()) mapped {
       if (ch.isConnected()) ch.disconnect()
       ch.socketConnect(isa, channelRules)
     }
-  }
 
   override def disconnect(): Unit =
     if (ch.isOpen()) {
@@ -178,31 +178,7 @@ private[channels] final class DatagramSocketAdapter(
   override def send(p: DatagramPacket): Unit = {
     ensureOpen()
     p.synchronized {
-      val peer = ch.peerAddress
-      val target: InetSocketAddress =
-        if (p.getAddress() == null) {
-          if (peer == null)
-            throw new IllegalArgumentException("Address not set")
-          null
-        } else {
-          val to = new InetSocketAddress(p.getAddress(), p.getPort())
-          if (peer != null) {
-            if (!InetSocketAddress.sameEndpoint(Net.connectTarget(to), peer))
-              throw new IllegalArgumentException(
-                "Connected address and packet address differ"
-              )
-            null
-          } else to
-        }
-      io(
-        ch.socketSend(
-          p.getData(),
-          p.getOffset(),
-          p.getLength(),
-          target,
-          channelRules
-        )
-      )
+      io(ch.socketSend(p, channelRules))
     }
   }
 

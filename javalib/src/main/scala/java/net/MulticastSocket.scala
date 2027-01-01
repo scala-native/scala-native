@@ -19,14 +19,24 @@ class MulticastSocket private (d: DatagramSocket) extends DatagramSocket(d) {
 
   def this(port: Int) = this(DatagramSocket.wildcard(port))
 
+  private def set[T](name: SocketOption[T], value: T): Unit = delegate match {
+    case i: ImplDatagramSocket => i.setMulticastOption(name, value)
+    case _                     => setOption(name, value)
+  }
+
+  private def get[T](name: SocketOption[T]): T = delegate match {
+    case i: ImplDatagramSocket => i.getMulticastOption(name)
+    case _                     => getOption(name)
+  }
+
   def setTimeToLive(ttl: Int): Unit = {
     if (ttl < 0 || ttl > 255)
       throw new IllegalArgumentException(s"Invalid TTL/hop value: $ttl")
-    setOption(StandardSocketOptions.IP_MULTICAST_TTL, Integer.valueOf(ttl))
+    set(StandardSocketOptions.IP_MULTICAST_TTL, Integer.valueOf(ttl))
   }
 
   def getTimeToLive(): Int =
-    getOption(StandardSocketOptions.IP_MULTICAST_TTL).intValue()
+    get(StandardSocketOptions.IP_MULTICAST_TTL).intValue()
 
   @deprecated("Use joinGroup(SocketAddress, NetworkInterface)", "14")
   def joinGroup(mcastaddr: InetAddress): Unit = {
@@ -49,13 +59,13 @@ class MulticastSocket private (d: DatagramSocket) extends DatagramSocket(d) {
       throw new SocketException(
         s"No network interface found with address ${inf.getHostAddress()}"
       )
-    setOption(StandardSocketOptions.IP_MULTICAST_IF, netIf)
+    set(StandardSocketOptions.IP_MULTICAST_IF, netIf)
     interfaceAddress = inf
   }
 
   @deprecated("Use getNetworkInterface()", "14")
   def getInterface(): InetAddress = {
-    val netIf = getOption(StandardSocketOptions.IP_MULTICAST_IF)
+    val netIf = get(StandardSocketOptions.IP_MULTICAST_IF)
     if (netIf == null) MulticastSocket.anyLocalAddress
     else {
       val known = interfaceAddress
@@ -72,26 +82,26 @@ class MulticastSocket private (d: DatagramSocket) extends DatagramSocket(d) {
   def setNetworkInterface(netIf: NetworkInterface): Unit = {
     if (netIf == null)
       throw new IllegalArgumentException("Invalid value 'null'")
-    setOption(StandardSocketOptions.IP_MULTICAST_IF, netIf)
+    set(StandardSocketOptions.IP_MULTICAST_IF, netIf)
     interfaceAddress = null
   }
 
   def getNetworkInterface(): NetworkInterface = {
-    val netIf = getOption(StandardSocketOptions.IP_MULTICAST_IF)
+    val netIf = get(StandardSocketOptions.IP_MULTICAST_IF)
     if (netIf != null) netIf
     else MulticastSocket.placeholderInterface()
   }
 
   @deprecated("Use setOption(IP_MULTICAST_LOOP, Boolean)", "14")
   def setLoopbackMode(disable: Boolean): Unit =
-    setOption(
+    set(
       StandardSocketOptions.IP_MULTICAST_LOOP,
       java.lang.Boolean.valueOf(!disable)
     )
 
   @deprecated("Use getOption(IP_MULTICAST_LOOP)", "14")
   def getLoopbackMode(): Boolean =
-    !getOption(StandardSocketOptions.IP_MULTICAST_LOOP).booleanValue()
+    !get(StandardSocketOptions.IP_MULTICAST_LOOP).booleanValue()
 }
 
 private object MulticastSocket {

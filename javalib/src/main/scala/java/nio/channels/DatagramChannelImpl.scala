@@ -183,28 +183,41 @@ private[channels] final class DatagramChannelImpl private (
           r.source.asInstanceOf[InetSocketAddress],
           peer
         )
+      if (!done) Net.checkDeadline(deadline, "Receive timed out")
     }
     p.setReceived(r.count, r.source.asInstanceOf[InetSocketAddress])
   }
 
-  /** Sends `b(off until off + len)` as one datagram to `target`, or to the
-   *  connected peer when `target` is null.
+  /** Sends `p`, whose monitor the caller holds. Connected, it goes to the peer:
+   *  a packet without an address gets the peer's, one with another address is
+   *  rejected.
    */
   private[channels] def socketSend(
-      b: Array[Byte],
-      off: Int,
-      len: Int,
-      target: InetSocketAddress,
+      p: DatagramPacket,
       channelRules: Boolean
-  ): Unit = {
-    val to =
-      if (target == null) null else NetDatagram.checkTarget(target, family)
-    socketOp(writeLock, channelRules) {
-      ensureBound()
-      val ptr = arrayPtr(b, off, len)
-      val dest = if (to == null) null else withMulticastScope(to)
-      NetDatagram.send(nfd, ptr, len, dest, family, blocking = true)
-    }
+  ): Unit = socketOp(writeLock, channelRules) {
+    val peer = remoteAddr
+    val dest =
+      if (p.getAddress() == null) {
+        if (peer == null) throw new IllegalArgumentException("Address not set")
+        p.setAddress(peer.getAddress)
+        p.setPort(peer.getPort)
+        null
+      } else {
+        val to = new InetSocketAddress(p.getAddress(), p.getPort())
+        if (peer == null)
+          withMulticastScope(NetDatagram.checkTarget(to, family))
+        else if (InetSocketAddress.sameEndpoint(Net.connectTarget(to), peer))
+          null
+        else
+          throw new IllegalArgumentException(
+            "Connected address and packet address differ"
+          )
+      }
+    ensureBound()
+    val len = p.getLength()
+    val ptr = arrayPtr(p.getData(), p.getOffset(), len)
+    NetDatagram.send(nfd, ptr, len, dest, family, blocking = true)
   }
 
   /** connect(); without channel rules a pending interrupt does not close the

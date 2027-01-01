@@ -99,8 +99,29 @@ class MulticastSocketDeliveryTest {
     } catch { case _: SocketTimeoutException => null }
   }
 
+  /** Skips unless a channel that joined a group on `ni` gets its datagrams: the
+   *  host loops multicast back, whatever the sockets under test do.
+   */
+  private def assumeDelivery(ni: NetworkInterface): Unit = {
+    val g = group()
+    val rx = DatagramChannel.open(StandardProtocolFamily.INET)
+    val tx = sender(ni)
+    try {
+      rx.bind(new InetSocketAddress(0))
+      try rx.join(g, ni)
+      catch { case e: IOException => assumeTrue(s"cannot join: $e", false) }
+      val port = rx.socket().getLocalPort()
+      sendOrSkip(tx, "probe", new InetSocketAddress(g, port))
+      assumeTrue(
+        "host does not loop multicast back",
+        poll(rx.socket(), 5000) != null
+      )
+    } finally { rx.close(); tx.close() }
+  }
+
   @Test def joinGroupOnInterfaceDelivers(): Unit = {
     val ni = assumeIface()
+    assumeDelivery(ni)
     val g = group()
     val rx = new MulticastSocket(0)
     val tx = sender(ni)
@@ -108,9 +129,7 @@ class MulticastSocketDeliveryTest {
       val target = new InetSocketAddress(g, rx.getLocalPort())
       rx.joinGroup(new InetSocketAddress(g, 0), ni)
       sendOrSkip(tx, "member", target)
-      val got = poll(rx, 5000)
-      assumeTrue("host does not loop multicast back", got != null)
-      assertEquals("member", got)
+      assertEquals("member", poll(rx, 5000))
 
       rx.leaveGroup(new InetSocketAddress(g, 0), ni)
       assertThrows(
@@ -124,6 +143,7 @@ class MulticastSocketDeliveryTest {
 
   @Test def deprecatedJoinUsesConfiguredInterface(): Unit = {
     val ni = assumeIface()
+    assumeDelivery(ni)
     val g = group()
     val rx = new MulticastSocket(0)
     val tx = sender(ni)
@@ -131,15 +151,14 @@ class MulticastSocketDeliveryTest {
       rx.setNetworkInterface(ni)
       rx.joinGroup(g): @annotation.nowarn
       sendOrSkip(tx, "legacy", new InetSocketAddress(g, rx.getLocalPort()))
-      val got = poll(rx, 5000)
-      assumeTrue("host does not loop multicast back", got != null)
-      assertEquals("legacy", got)
+      assertEquals("legacy", poll(rx, 5000))
       rx.leaveGroup(g): @annotation.nowarn
     } finally { rx.close(); tx.close() }
   }
 
   @Test def datagramSocketJoinGroup(): Unit = {
     val ni = assumeIface()
+    assumeDelivery(ni)
     val g = group()
     val rx = new DatagramSocket(null: SocketAddress)
     val tx = sender(ni)
@@ -148,9 +167,7 @@ class MulticastSocketDeliveryTest {
       rx.bind(new InetSocketAddress(0))
       rx.joinGroup(new InetSocketAddress(g, 0), ni)
       sendOrSkip(tx, "plain", new InetSocketAddress(g, rx.getLocalPort()))
-      val got = poll(rx, 5000)
-      assumeTrue("host does not loop multicast back", got != null)
-      assertEquals("plain", got)
+      assertEquals("plain", poll(rx, 5000))
       rx.leaveGroup(new InetSocketAddress(g, 0), ni)
     } finally { rx.close(); tx.close() }
   }
