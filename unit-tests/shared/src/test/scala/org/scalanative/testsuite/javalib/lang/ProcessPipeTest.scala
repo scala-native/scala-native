@@ -257,6 +257,8 @@ class ProcessPipeTest {
   }
 
   @Test def readInProgressAtExitReleasesThePipeWhenItEnds(): Unit = {
+    // On the JVM the next read may start before the pipe is released.
+    assumeFalse("Scala Native behaviour", executingInJVM)
     // The grandchild writes once the child is gone, then keeps the pipe open.
     val grandchild =
       s"while kill -0 $$$$; do sleep 0.1; done 2>/dev/null; sleep 0.5; " +
