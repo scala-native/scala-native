@@ -446,7 +446,9 @@ object NetDatagram {
     else Net.ssize(Calls.sendmsg(fd, msg, 0))
   }
 
-  /** Connects to `target` (a UDP connect never waits). */
+  /** Connects to `target` (a UDP connect never waits) and discards the
+   *  datagrams queued before: they may come from other senders.
+   */
   def connect(nfd: NetFd, target: InetSocketAddress, family: Net.Family): Unit =
     nfd.use { fd =>
       val sa = stackalloc[sockaddr_storage]()
@@ -456,8 +458,26 @@ object NetDatagram {
       while (rc != 0 && Net.lastError() == EINTR)
         rc = Calls.connect(fd, to, salen)
       if (rc != 0) throw Net.connectException(Net.lastError())
+      discardQueued(nfd, fd)
       reportPortUnreachable(fd, true)
     }
+
+  /* Never waits and throws nothing: an error pending from earlier sends is
+   * taken and dropped too.
+   */
+  private def discardQueued(nfd: NetFd, fd: Int): Unit = {
+    val flags = Net.dontWait
+    if (flags == 0 && nfd.inBlockingMode) nfd.leaveBlockingMode()
+    val buf = stackalloc[Byte]()
+    var more = true
+    while (more) {
+      val rc = Net.ssize(Calls.recv(fd, buf, 1.toUSize, flags))
+      more = rc >= 0 || truncated(rc) || {
+        val err = Net.lastError()
+        err == EINTR || err == ECONNREFUSED
+      }
+    }
+  }
 
   /** Dissolves the association: a connect to an `AF_UNSPEC` address. The BSDs
    *  disconnect and then report `EAFNOSUPPORT`, which is success here; macOS
