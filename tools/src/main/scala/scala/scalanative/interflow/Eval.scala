@@ -1025,6 +1025,8 @@ private[interflow] trait Eval { self: Interflow =>
           case (nir.Val.Long(v), nir.Type.Short) => nir.Val.Short(v.toShort)
           case (nir.Val.Long(v), nir.Type.Int)   => nir.Val.Int(v.toInt)
           case (nir.Val.Long(v), nir.Type.Char)  => nir.Val.Char(v.toChar)
+          case (nir.Val.Long(v), nir.Type.Size) if platform.is32Bit =>
+            nir.Val.Size(v.toInt.toLong)
           case (nir.Val.Size(v), nir.Type.Byte)  => nir.Val.Byte(v.toByte)
           case (nir.Val.Size(v), nir.Type.Short) => nir.Val.Short(v.toShort)
           case (nir.Val.Size(v), nir.Type.Int) if !platform.is32Bit =>

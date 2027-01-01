@@ -451,6 +451,31 @@ class SimdTest extends CodeGenSpec {
       }
     }
 
+  @Test def wideVectorsInMethodsWithFeaturesOn32BitX86(): Unit =
+    for (optimize <- Seq(true, false)) {
+      val ir = llvmIR("i686-unknown-linux-gnu", optimize = optimize) {
+        """|@extern object Intrinsics {
+           |  @name("llvm.x86.avx2.psad.bw")
+           |  def sumOfDifferences(a: UInt8x32, b: UInt8x32): Int64x4 = extern
+           |}
+           |object Test {
+           |  @noinline @targetFeatures(X86.avx2)
+           |  def sum(bytes: Array[Byte]): Long = {
+           |    var acc = Int64x4.zero
+           |    var i = 0
+           |    while (i < bytes.length) {
+           |      acc = acc + Intrinsics.sumOfDifferences(
+           |        UInt8x32.load(bytes, i), UInt8x32.zero)
+           |      i += 32
+           |    }
+           |    acc.sum
+           |  }
+           |  def main(args: Array[String]): Unit = println(sum(new Array(64)))
+           |}"""
+      }
+      assertContains(functionLines(ir, "5Test$D3sum"), "add <4 x i64>")
+    }
+
   @Test def wideVectors(): Unit =
     Seq(Linux, X86_64, RiscV).foreach { triple =>
       val ir = llvmIR(triple) {
