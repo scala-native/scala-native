@@ -618,7 +618,9 @@ object Build {
     name := "javalib-intf",
     crossPaths := false,
     autoScalaLibrary := false,
-    scalaVersion := scala3
+    scalaVersion := scala3,
+    // Java only, used from every Scala version
+    Compile / javacOptions := Seq("--release", "8")
   )
 
   lazy val javalibExtDummies =

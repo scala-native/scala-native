@@ -179,6 +179,11 @@ object Settings {
         val jdkVersion = targetJDKVersion(scalaVersion.value)
         s"-release:$jdkVersion"
       },
+      // Otherwise javac targets the JDK running the build
+      Compile / javacOptions ++= Seq(
+        "--release",
+        targetJDKVersion(scalaVersion.value).toString
+      ),
       noJavaReleaseSettings(Test)
     )
   }
