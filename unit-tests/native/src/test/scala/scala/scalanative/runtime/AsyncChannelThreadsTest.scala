@@ -119,12 +119,15 @@ class AsyncChannelThreadsTest {
         }
       }
       val one = scala.Array[Byte](1)
-      clients.foreach(
-        _.write(ByteBuffer.wrap(one)).get(Bound, TimeUnit.MILLISECONDS)
-      )
-      assertTrue(done.await(Bound, TimeUnit.MILLISECONDS))
-      sampling.set(false)
-      sampler.join()
+      try {
+        clients.foreach(
+          _.write(ByteBuffer.wrap(one)).get(Bound, TimeUnit.MILLISECONDS)
+        )
+        assertTrue(done.await(Bound, TimeUnit.MILLISECONDS))
+      } finally {
+        sampling.set(false)
+        sampler.join()
+      }
       if (failure.get() != null) throw failure.get()
       assertEquals(n, got.get())
       assertTrue(
@@ -137,6 +140,42 @@ class AsyncChannelThreadsTest {
       clients.foreach(c => if (c != null) c.close())
       group.shutdownNow()
       assertTrue(group.awaitTermination(Bound, TimeUnit.MILLISECONDS))
+    }
+  }
+
+  @Test def operationsRacingShutdownNowKeepTheirCallback(): Unit = {
+    var i = 0
+    while (i < 500) {
+      val pool = Executors.newFixedThreadPool(1, daemons("async-race"))
+      val group = AsynchronousChannelGroup.withThreadPool(pool)
+      val server = AsynchronousServerSocketChannel
+        .open(group)
+        .bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0))
+      val go = new CountDownLatch(1)
+      val closer = daemon("async-race-closer") {
+        go.await()
+        group.shutdownNow()
+      }
+      val called = new CountDownLatch(1)
+      go.countDown()
+      try
+        server.accept(
+          null,
+          new CompletionHandler[AsynchronousSocketChannel, Null] {
+            def completed(c: AsynchronousSocketChannel, a: Null): Unit =
+              called.countDown()
+            def failed(t: java.lang.Throwable, a: Null): Unit =
+              called.countDown()
+          }
+        )
+      catch { case _: ShutdownChannelGroupException => called.countDown() }
+      assertTrue(
+        s"no callback in round $i",
+        called.await(Bound, TimeUnit.MILLISECONDS)
+      )
+      closer.join()
+      assertTrue(group.awaitTermination(Bound, TimeUnit.MILLISECONDS))
+      i += 1
     }
   }
 }

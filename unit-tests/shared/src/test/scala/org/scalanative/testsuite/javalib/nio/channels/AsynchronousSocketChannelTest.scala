@@ -168,6 +168,23 @@ class AsynchronousSocketChannelTest {
       }
     }
 
+  @Test def nullSourceIsRefusedAtTheCall(): Unit =
+    withGroup(1, "null-src") { group =>
+      val (a, b) = pair(group)
+      try {
+        assertThrows(classOf[NullPointerException], a.write(null))
+        assertThrows(
+          classOf[NullPointerException],
+          a.write(null, null, new Recorder[Integer])
+        )
+        // Nothing stays pending.
+        assertEquals(
+          1,
+          a.write(bytes("x")).get(Bound, TimeUnit.MILLISECONDS).intValue()
+        )
+      } finally { a.close(); b.close() }
+    }
+
   @Test def futuresReadAndWrite(): Unit = withGroup(1, "futures") { group =>
     val (a, b) = pair(group)
     try {

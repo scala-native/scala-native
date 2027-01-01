@@ -4,6 +4,7 @@ import java.io.IOException
 import java.net.{SocketAddress, SocketOption}
 import java.nio.ByteBuffer
 import java.nio.channels.spi.AsynchronousChannelProvider
+import java.util.Objects
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.{Future, TimeUnit}
 
@@ -47,14 +48,17 @@ private[channels] final class AsynchronousSocketChannelImpl private (
 
     def claim(): Unit = {
       if (isOpen()) ensureConnected()
-      if (broken)
+      if (!pending.compareAndSet(false, true))
+        throw (if (isRead) new ReadPendingException()
+               else new WritePendingException())
+      // After the claim: a cancelled operation sets it before its release.
+      if (broken) {
+        release()
         throw new IllegalStateException(
           (if (isRead) "Reading" else "Writing") +
             " not allowed due to cancellation"
         )
-      if (!pending.compareAndSet(false, true))
-        throw (if (isRead) new ReadPendingException()
-               else new WritePendingException())
+      }
     }
 
     def release(): Unit = pending.set(false)
@@ -77,7 +81,7 @@ private[channels] final class AsynchronousSocketChannelImpl private (
 
   def getRemoteAddress(): SocketAddress = {
     ensureOpen()
-    remoteAddr
+    if (state == State.Connected) remoteAddr else null
   }
 
   def setOption[T](
@@ -273,9 +277,12 @@ private[channels] final class AsynchronousSocketChannelImpl private (
       unit: TimeUnit,
       attachment: A,
       handler: CompletionHandler[Integer, _ >: A]
-  ): Unit = new WriteOp(src).start(attachment, handler, timeout, unit)
+  ): Unit = writeOp(src).start(attachment, handler, timeout, unit)
 
-  def write(src: ByteBuffer): Future[Integer] = new WriteOp(src).startFuture()
+  def write(src: ByteBuffer): Future[Integer] = writeOp(src).startFuture()
+
+  private def writeOp(src: ByteBuffer): AsyncOp[Integer] =
+    new WriteOp(Objects.requireNonNull(src, "src"))
 
   private final class WriteOp(src: ByteBuffer) extends SingleOp(src, writes) {
     protected def transfer(): Long =

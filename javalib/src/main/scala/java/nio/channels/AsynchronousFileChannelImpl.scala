@@ -1,8 +1,10 @@
 package java.nio.channels
 
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.file.attribute.FileAttribute
-import java.nio.file.{OpenOption, Path, StandardOpenOption}
+import java.nio.file.{LinkOption, OpenOption, Path, StandardOpenOption}
+import java.util.Objects
 import java.util.concurrent.{
   CompletableFuture, ExecutorService, Future, RejectedExecutionException
 }
@@ -58,6 +60,7 @@ private[channels] final class AsynchronousFileChannelImpl private (
     readOp(dst, position).startFuture()
 
   private def writeOp(src: ByteBuffer, position: Long): FileOp[Integer] = {
+    Objects.requireNonNull(src, "src")
     checkPosition(position)
     if (!fc.openForWriting) throw new NonWritableChannelException()
     new FileOp[Integer] {
@@ -91,6 +94,10 @@ private[channels] final class AsynchronousFileChannelImpl private (
       new FileOp[FileLock] {
         def body(): FileLock = { fc.acquireLock(lock); lock }
         override def abandon(): Unit = FileLockTable.cancel(lock)
+        // The caller has no handle to release it; close() releases it too.
+        override def onLostResult(lock: FileLock): Unit =
+          try lock.release()
+          catch { case _: IOException => () }
       }
     }
 
@@ -100,7 +107,10 @@ private[channels] final class AsynchronousFileChannelImpl private (
       shared: Boolean,
       attachment: A,
       handler: CompletionHandler[FileLock, _ >: A]
-  ): Unit = lockOp(position, size, shared).start(attachment, handler)
+  ): Unit = {
+    Objects.requireNonNull(handler, "handler") // before the range is reserved
+    lockOp(position, size, shared).start(attachment, handler)
+  }
 
   def lock(position: Long, size: Long, shared: Boolean): Future[FileLock] =
     lockOp(position, size, shared).startFuture()
@@ -123,6 +133,9 @@ private[channels] final class AsynchronousFileChannelImpl private (
 
     /** Undoes what initiation did, for a task that never runs. */
     def abandon(): Unit = ()
+
+    /** For a result whose future was cancelled while the task ran. */
+    def onLostResult(result: V): Unit = ()
 
     def start[A](attachment: A, handler: CompletionHandler[V, _ >: A]): Unit = {
       if (handler == null) throw new NullPointerException("handler")
@@ -164,7 +177,8 @@ private[channels] final class AsynchronousFileChannelImpl private (
             case t: Throwable => exc = t
           }
         if (f != null) {
-          if (exc == null) f.complete(result) else f.completeExceptionally(exc)
+          if (exc != null) f.completeExceptionally(exc)
+          else if (!f.complete(result)) onLostResult(result)
         } else
           try
             if (exc == null) handler.completed(result, attachment)
@@ -189,6 +203,11 @@ object AsynchronousFileChannelImpl {
     import StandardOpenOption._
     if (options.contains(APPEND))
       throw new UnsupportedOperationException("APPEND not allowed")
+    options.forEach {
+      case _: StandardOpenOption | LinkOption.NOFOLLOW_LINKS => ()
+      case null => throw new NullPointerException("option")
+      case o    => throw new UnsupportedOperationException(s"$o not supported")
+    }
     val fc =
       FileChannel.open(path, options, attrs).asInstanceOf[FileChannelImpl]
     val pool =

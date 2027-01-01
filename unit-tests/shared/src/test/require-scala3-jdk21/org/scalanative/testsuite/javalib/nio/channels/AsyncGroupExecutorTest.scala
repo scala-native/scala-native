@@ -32,7 +32,7 @@ class AsyncGroupExecutorTest {
     assumeSupportsVirtualThreads()
     val group = AsynchronousChannelGroup.withThreadPool(new CallerRuns)
     val release = new CountDownLatch(1)
-    val entered = new CountDownLatch(1)
+    val entered = new CompletableFuture[Integer]()
     try {
       val listener = AsynchronousServerSocketChannel
         .open(group)
@@ -48,16 +48,17 @@ class AsyncGroupExecutorTest {
           null,
           new CompletionHandler[Integer, Any] {
             def completed(n: Integer, a: Any): Unit = {
-              entered.countDown()
+              entered.complete(n)
               release.await()
             }
-            def failed(t: Throwable, a: Any): Unit = entered.countDown()
+            def failed(t: Throwable, a: Any): Unit =
+              entered.completeExceptionally(t)
           }
         )
         client
           .write(ByteBuffer.wrap("ping".getBytes()))
           .get(5, TimeUnit.SECONDS)
-        assertTrue(entered.await(5, TimeUnit.SECONDS))
+        assertEquals(4, entered.get(5, TimeUnit.SECONDS).intValue())
 
         // A virtual thread parked in a socket read, unrelated to the group:
         // only the poller can wake it.

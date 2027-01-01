@@ -121,6 +121,31 @@ class AsynchronousFileChannelTest {
     } finally { ach.close(); fc.close() }
   }
 
+  @Test def argumentsAreCheckedAtTheCall(): Unit = withFile { f =>
+    val ch = open(f, CREATE, READ, WRITE)
+    try {
+      assertThrows(classOf[NullPointerException], ch.write(null, 0))
+      assertThrows(
+        classOf[NullPointerException],
+        ch.write(null, 0, null, new Recorder[Integer])
+      )
+      assertThrows(
+        classOf[NullPointerException],
+        ch.lock(0, 10, false, null, null)
+      )
+      // The refused lock left its range free.
+      ch.lock(0, 10, false).get(Bound, TimeUnit.MILLISECONDS).release()
+    } finally ch.close()
+  }
+
+  @Test def unsupportedOpenOption(): Unit = withFile { f =>
+    assertThrows(
+      classOf[UnsupportedOperationException],
+      open(f, CREATE, WRITE, new OpenOption {})
+    )
+    assertFalse(Files.exists(f))
+  }
+
   @Test def operationsAfterCloseFail(): Unit = withFile { f =>
     val ch = open(f, CREATE, READ, WRITE)
     ch.close()

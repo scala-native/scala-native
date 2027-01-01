@@ -1,6 +1,6 @@
 package java.nio.channels
 
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger}
 import java.util.concurrent.{
   CompletableFuture, Future, ScheduledFuture, TimeUnit
 }
@@ -35,6 +35,10 @@ private[channels] abstract class AsyncOp[V <: AnyRef](
   // Set while the initiating thread makes the first attempt, when the handler
   // must not run there; only that thread compares with it.
   private var initiator: Thread = null
+  // Registrations so far; only the thread running the operation touches it.
+  private var registrations = 0
+  // Whether the group counts this operation (not once it has terminated).
+  private var counted = false
 
   /** Claims the channel for this operation (say, its pending-read flag); throws
    *  when another operation holds it. Runs after the arguments are checked, so
@@ -62,7 +66,8 @@ private[channels] abstract class AsyncOp[V <: AnyRef](
   protected def directFromInitiator: Boolean = true
 
   /** For a result that was taken although the future was cancelled: nobody
-   *  receives it.
+   *  receives it. Runs before [[release]], so the next operation sees its
+   *  effect.
    */
   protected def onLostResult(result: V): Unit = ()
 
@@ -77,7 +82,6 @@ private[channels] abstract class AsyncOp[V <: AnyRef](
   ): Unit = {
     if (handler == null) throw new NullPointerException("handler")
     if (timeout > 0 && unit == null) throw new NullPointerException("unit")
-    group.checkNotTerminated()
     this.handler = handler.asInstanceOf[CompletionHandler[V, Any]]
     this.attachment = attachment
     this.timeout = timeout
@@ -93,8 +97,11 @@ private[channels] abstract class AsyncOp[V <: AnyRef](
   }
 
   private def begin(): Unit = {
-    claim()
-    group.opStarted()
+    // Counted before anything else, so the group stays up until the handler ran.
+    counted = group.opStarted()
+    if (!counted && handler != null) throw new ShutdownChannelGroupException()
+    try claim()
+    catch { case t: Throwable => opFinished(); throw t }
     if (!channel.isOpen()) {
       state.set(State.Done)
       fail(new ClosedChannelException())
@@ -105,6 +112,8 @@ private[channels] abstract class AsyncOp[V <: AnyRef](
       finally initiator = null
     }
   }
+
+  private def opFinished(): Unit = if (counted) group.opFinished()
 
   // Running
 
@@ -144,30 +153,36 @@ private[channels] abstract class AsyncOp[V <: AnyRef](
         timeout,
         unit
       )
-    state.set(State.Registering)
+    // Once registered, ready() may start the next attempt on another thread
+    // before this one goes on, so the CASes below name their registration.
+    registrations += 1
+    val registering = State.registering(registrations)
+    state.set(registering)
     val registered =
       try channel.nfd.awaitAsync(events, this)
       catch {
         case t: Throwable =>
-          if (state.compareAndSet(State.Registering, State.Running))
+          if (state.compareAndSet(registering, State.Running))
             finish(null.asInstanceOf[V], failure(t))
           false
       }
     if (!registered) {
       // Retry from the queue, not in a loop here.
-      if (state.compareAndSet(State.Registering, State.Queued))
+      if (state.compareAndSet(registering, State.Queued))
         group.execute(this)
-    } else if (state.compareAndSet(State.Registering, State.Waiting)) {
+    } else if (state.compareAndSet(registering, State.Waiting)) {
       if (expired) onTimeout()
       if (cancelled) cancelWaiting()
     }
   }
 
   /** The poller's callback: never blocks, never throws. */
-  final def ready(): Unit =
-    if (state.compareAndSet(State.Waiting, State.Queued) ||
-        state.compareAndSet(State.Registering, State.Queued))
-      group.execute(this)
+  final def ready(): Unit = {
+    var s = state.get()
+    while (State.isRegistered(s) && !state.compareAndSet(s, State.Queued))
+      s = state.get()
+    if (State.isRegistered(s)) group.execute(this)
+  }
 
   // Timeouts and cancellation
 
@@ -196,7 +211,7 @@ private[channels] abstract class AsyncOp[V <: AnyRef](
   private def dropCancelled(): Unit = {
     cancelTimer()
     release()
-    group.opFinished()
+    opFinished()
   }
 
   private def cancelTimer(): Unit = {
@@ -208,16 +223,28 @@ private[channels] abstract class AsyncOp[V <: AnyRef](
 
   private def deliver(result: V, exc: Throwable): Unit = {
     cancelTimer()
-    release()
     val f = future
     if (f != null) {
-      if (exc != null) f.completeExceptionally(exc)
-      else if (!f.complete(result)) onLostResult(result) // cancelled
-    } else if (!(initiator eq Thread.currentThread()) && group.enterDirect()) {
-      try callHandler(result, exc)
-      finally group.exitDirect()
-    } else group.execute(() => callHandler(result, exc))
-    group.opFinished()
+      val settled = f.settle()
+      if (!settled && exc == null) onLostResult(result) // cancelled
+      release()
+      if (settled) {
+        if (exc != null) f.completeExceptionally(exc)
+        else f.complete(result)
+      }
+      opFinished()
+    } else {
+      release()
+      if (!(initiator eq Thread.currentThread()) && group.enterDirect()) {
+        try callHandler(result, exc)
+        finally group.exitDirect()
+        opFinished()
+      } else
+        group.execute { () =>
+          callHandler(result, exc)
+          opFinished()
+        }
+    }
   }
 
   private def callHandler(result: V, exc: Throwable): Unit =
@@ -233,10 +260,16 @@ private[channels] object AsyncOp {
   type State = Int
   object State {
     final val Running = 0
-    final val Registering = 1
-    final val Waiting = 2
-    final val Queued = 3
-    final val Done = 4
+    final val Waiting = 1
+    final val Queued = 2
+    final val Done = 3
+    // Registering is this bit plus the registration's number.
+    private final val Registering = 1 << 30
+
+    def registering(n: Int): State = Registering | (n & (Registering - 1))
+
+    /** Waiting, or any registration still being made. */
+    def isRegistered(s: State): Boolean = s == Waiting || s >= Registering
   }
 
   /** [[AsyncOp.attempt]]'s result when the call would block. */
@@ -244,14 +277,21 @@ private[channels] object AsyncOp {
 
   /* The Future form. cancel(true) closes the channel, as the javadoc allows;
    * cancel(false) withdraws a waiting operation, or makes the running one drop
-   * its result.
+   * its result. `settle` decides between cancellation and the result before
+   * the operation releases its claim.
    */
   final class OpFuture[V <: AnyRef](op: AsyncOp[V])
       extends CompletableFuture[V] {
-    override def cancel(mayInterruptIfRunning: Boolean): Boolean = {
-      val done = super.cancel(mayInterruptIfRunning)
-      if (done) op.cancelRequested(mayInterruptIfRunning)
-      done
-    }
+    private val settled = new AtomicBoolean(false)
+
+    /** True for the one caller that may complete this future. */
+    def settle(): Boolean = settled.compareAndSet(false, true)
+
+    override def cancel(mayInterruptIfRunning: Boolean): Boolean =
+      if (settle()) {
+        val done = super.cancel(mayInterruptIfRunning)
+        op.cancelRequested(mayInterruptIfRunning)
+        done
+      } else isCancelled()
   }
 }

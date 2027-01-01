@@ -22,8 +22,8 @@ private[channels] final class AsynchronousChannelGroupImpl(
 
   private val queue = new ConcurrentLinkedQueue[Runnable]()
   private val drainers = new AtomicInteger(0)
-  // Operations started and not yet delivered; a delivered handler is queued
-  // or running on a drainer, which also keeps the group from terminating.
+  // Operations started whose future is not completed or whose handler has not
+  // returned; Terminated once the group terminates, which refuses new ones.
   private val outstanding = new AtomicInteger(0)
   private val channels = ConcurrentHashMap.newKeySet[Closeable]
 
@@ -41,7 +41,7 @@ private[channels] final class AsynchronousChannelGroupImpl(
     // After the add, so a concurrent shutdownNow either sees the channel or
     // this sees the flag.
     if (shut) {
-      channels.remove(ch)
+      unregister(ch) // a concurrent shutdown may have waited for it
       throw new ShutdownChannelGroupException()
     }
   }
@@ -53,14 +53,18 @@ private[channels] final class AsynchronousChannelGroupImpl(
 
   // Operations
 
-  def opStarted(): Unit = if (!isDefault) outstanding.incrementAndGet()
+  /** Counts an operation, which keeps the group from terminating until
+   *  [[opFinished]]; false if it has terminated.
+   */
+  def opStarted(): Boolean = isDefault || {
+    var n = outstanding.get()
+    while (n != Terminated && !outstanding.compareAndSet(n, n + 1))
+      n = outstanding.get()
+    n != Terminated
+  }
 
   def opFinished(): Unit =
     if (!isDefault && outstanding.decrementAndGet() == 0) tryTerminate()
-
-  /** For handler forms: they throw once the group has terminated. */
-  def checkNotTerminated(): Unit =
-    if (isTerminating) throw new ShutdownChannelGroupException()
 
   /** Queues `task` for a pooled thread. Never throws and never blocks, so the
    *  poller thread may call it.
@@ -154,7 +158,6 @@ private[channels] final class AsynchronousChannelGroupImpl(
       drainers.decrementAndGet()
       // A task added after our last poll may have seen the cap reached.
       if (!queue.isEmpty()) signal()
-      tryTerminate()
     }
   }
 
@@ -198,14 +201,14 @@ private[channels] final class AsynchronousChannelGroupImpl(
       ))
   }
 
-  /* Terminates once shut down with no channel, operation or queued task
-   * left: the executor gets an orderly shutdown (both steps are idempotent,
-   * so a racing second call is harmless).
+  /* Terminates once shut down with no channel or operation left (every queued
+   * task belongs to an operation): the executor gets an orderly shutdown. The
+   * CAS admits one caller, and no operation after it.
    */
   private def tryTerminate(): Unit =
-    if (shut && channels.isEmpty() && outstanding.get() == 0 &&
-        queue.isEmpty() && drainers.get() == 0 && !isTerminating) {
-      if (!isDefault) executor.shutdown()
+    if (shut && !isDefault && channels.isEmpty() &&
+        outstanding.compareAndSet(0, Terminated)) {
+      executor.shutdown()
       terminationStarted.countDown()
       val t = handOffThread
       if (t != null) LockSupport.unpark(t)
@@ -216,6 +219,8 @@ private[channels] object AsynchronousChannelGroupImpl {
 
   /** Nested handlers run directly on one thread, at most. */
   final val MaxDirectDepth = 16
+
+  private final val Terminated = -1
 
   private final class Context {
     var group: AsynchronousChannelGroupImpl = null

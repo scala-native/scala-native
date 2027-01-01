@@ -67,9 +67,11 @@ object Channels {
     try f.get()
     catch {
       case _: InterruptedException =>
-        ch.close()
-        Thread.currentThread().interrupt()
-        throw new ClosedByInterruptException()
+        val e = new ClosedByInterruptException()
+        try ch.close()
+        catch { case io: java.io.IOException => e.addSuppressed(io) }
+        finally Thread.currentThread().interrupt()
+        throw e
       case e: ExecutionException =>
         e.getCause() match {
           case io: java.io.IOException => throw io
