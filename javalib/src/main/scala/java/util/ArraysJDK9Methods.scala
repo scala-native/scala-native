@@ -10,10 +10,12 @@ package java.util
 import scala.scalanative.annotation.alwaysinline
 
 import scala.scalanative.libc
+import scala.scalanative.runtime.{Array => RuntimeArray}
 
 import scala.scalanative.unsafe.UnsafeRichArray
 import scala.scalanative.unsafe.Size.intToSize
 
+import java.lang.VectorMemory
 import java.{lang => jl}
 import java.{util => ju}
 
@@ -272,8 +274,15 @@ private[util] trait ArraysJDK9Methods { self: Arrays.type =>
     val bRangeLen = bToIndex - bFromIndex
     val matchLen = Math.min(aRangeLen, bRangeLen)
     var i = 0
-    while (i < matchLen && a(aFromIndex + i) == b(bFromIndex + i))
-      i += 1
+    // Callers validated the ranges, so memory can be compared
+    if (matchLen >= 16)
+      i = (VectorMemory.mismatch(
+        RuntimeArray.unsafeElemRawPtr(a, aFromIndex, 0),
+        RuntimeArray.unsafeElemRawPtr(b, bFromIndex, 0),
+        matchLen.toLong << 0
+      ) >> 0).toInt
+    else
+      while (i < matchLen && a(aFromIndex + i) == b(bFromIndex + i)) i += 1
     if (i < matchLen) i
     else if (aRangeLen == bRangeLen) -1
     else matchLen
@@ -399,8 +408,15 @@ private[util] trait ArraysJDK9Methods { self: Arrays.type =>
     val bRangeLen = bToIndex - bFromIndex
     val matchLen = Math.min(aRangeLen, bRangeLen)
     var i = 0
-    while (i < matchLen && a(aFromIndex + i) == b(bFromIndex + i))
-      i += 1
+    // Callers validated the ranges, so memory can be compared
+    if (matchLen >= 16)
+      i = (VectorMemory.mismatch(
+        RuntimeArray.unsafeElemRawPtr(a, aFromIndex, 0),
+        RuntimeArray.unsafeElemRawPtr(b, bFromIndex, 0),
+        matchLen.toLong << 0
+      ) >> 0).toInt
+    else
+      while (i < matchLen && a(aFromIndex + i) == b(bFromIndex + i)) i += 1
     if (i < matchLen) i
     else if (aRangeLen == bRangeLen) -1
     else matchLen
@@ -542,8 +558,15 @@ private[util] trait ArraysJDK9Methods { self: Arrays.type =>
     val bRangeLen = bToIndex - bFromIndex
     val matchLen = Math.min(aRangeLen, bRangeLen)
     var i = 0
-    while (i < matchLen && a(aFromIndex + i) == b(bFromIndex + i))
-      i += 1
+    // Callers validated the ranges, so memory can be compared
+    if (matchLen >= 8)
+      i = (VectorMemory.mismatch(
+        RuntimeArray.unsafeElemRawPtr(a, aFromIndex, 1),
+        RuntimeArray.unsafeElemRawPtr(b, bFromIndex, 1),
+        matchLen.toLong << 1
+      ) >> 1).toInt
+    else
+      while (i < matchLen && a(aFromIndex + i) == b(bFromIndex + i)) i += 1
     if (i < matchLen) i
     else if (aRangeLen == bRangeLen) -1
     else matchLen
@@ -904,8 +927,15 @@ private[util] trait ArraysJDK9Methods { self: Arrays.type =>
     val bRangeLen = bToIndex - bFromIndex
     val matchLen = Math.min(aRangeLen, bRangeLen)
     var i = 0
-    while (i < matchLen && a(aFromIndex + i) == b(bFromIndex + i))
-      i += 1
+    // Callers validated the ranges, so memory can be compared
+    if (matchLen >= 4)
+      i = (VectorMemory.mismatch(
+        RuntimeArray.unsafeElemRawPtr(a, aFromIndex, 2),
+        RuntimeArray.unsafeElemRawPtr(b, bFromIndex, 2),
+        matchLen.toLong << 2
+      ) >> 2).toInt
+    else
+      while (i < matchLen && a(aFromIndex + i) == b(bFromIndex + i)) i += 1
     if (i < matchLen) i
     else if (aRangeLen == bRangeLen) -1
     else matchLen
@@ -1047,8 +1077,15 @@ private[util] trait ArraysJDK9Methods { self: Arrays.type =>
     val bRangeLen = bToIndex - bFromIndex
     val matchLen = Math.min(aRangeLen, bRangeLen)
     var i = 0
-    while (i < matchLen && a(aFromIndex + i) == b(bFromIndex + i))
-      i += 1
+    // Callers validated the ranges, so memory can be compared
+    if (matchLen >= 2)
+      i = (VectorMemory.mismatch(
+        RuntimeArray.unsafeElemRawPtr(a, aFromIndex, 3),
+        RuntimeArray.unsafeElemRawPtr(b, bFromIndex, 3),
+        matchLen.toLong << 3
+      ) >> 3).toInt
+    else
+      while (i < matchLen && a(aFromIndex + i) == b(bFromIndex + i)) i += 1
     if (i < matchLen) i
     else if (aRangeLen == bRangeLen) -1
     else matchLen
@@ -1190,8 +1227,15 @@ private[util] trait ArraysJDK9Methods { self: Arrays.type =>
     val bRangeLen = bToIndex - bFromIndex
     val matchLen = Math.min(aRangeLen, bRangeLen)
     var i = 0
-    while (i < matchLen && a(aFromIndex + i) == b(bFromIndex + i))
-      i += 1
+    // Callers validated the ranges, so memory can be compared
+    if (matchLen >= 8)
+      i = (VectorMemory.mismatch(
+        RuntimeArray.unsafeElemRawPtr(a, aFromIndex, 1),
+        RuntimeArray.unsafeElemRawPtr(b, bFromIndex, 1),
+        matchLen.toLong << 1
+      ) >> 1).toInt
+    else
+      while (i < matchLen && a(aFromIndex + i) == b(bFromIndex + i)) i += 1
     if (i < matchLen) i
     else if (aRangeLen == bRangeLen) -1
     else matchLen

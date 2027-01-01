@@ -36,10 +36,12 @@ package java.util
 import scala.scalanative.annotation.alwaysinline
 
 import scala.scalanative.libc
+import scala.scalanative.runtime.{Array => RuntimeArray}
 
 import scala.scalanative.unsafe.UnsafeRichArray
 import scala.scalanative.unsafe.Size.intToSize
 
+import java.lang.VectorMemory
 import java.{lang => jl}
 import java.{util => ju}
 
@@ -281,6 +283,8 @@ private[util] trait ArraysJDK9Methods { self: Arrays.type =>
   }
 
 % for (T, javaType, hasUnsignedName) in variants:
+%   log2 = {'Boolean': 0, 'Byte': 0, 'Char': 1, 'Short': 1, 'Int': 2, 'Long': 3}.get(T)
+%   size = 1 << log2 if log2 is not None else None
 %   compares = [('compare', 'compare')]
 %   if hasUnsignedName:
 %     compares.append(('compareUnsigned', 'compareUnsigned'))
@@ -306,10 +310,18 @@ private[util] trait ArraysJDK9Methods { self: Arrays.type =>
 %   if T in ('Double', 'Float'):
     while (i < matchLen &&
         ${javaType}.compare(a(aFromIndex + i), b(bFromIndex + i)) == 0)
-%   else:
-    while (i < matchLen && a(aFromIndex + i) == b(bFromIndex + i))
-%   end
       i += 1
+%   else:
+    // Callers validated the ranges, so memory can be compared
+    if (matchLen >= ${16 // size})
+      i = (VectorMemory.mismatch(
+        RuntimeArray.unsafeElemRawPtr(a, aFromIndex, ${log2}),
+        RuntimeArray.unsafeElemRawPtr(b, bFromIndex, ${log2}),
+        matchLen.toLong << ${log2}
+      ) >> ${log2}).toInt
+    else
+      while (i < matchLen && a(aFromIndex + i) == b(bFromIndex + i)) i += 1
+%   end
     if (i < matchLen) i
     else if (aRangeLen == bRangeLen) -1
     else matchLen

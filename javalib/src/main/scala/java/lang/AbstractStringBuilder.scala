@@ -846,21 +846,13 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
 
   // See Design Note at top of this file.
   private def indexOf(c: Int, _start: Int): Int = {
-    var offset = 0 // different than SN String.scala
     var start = _start
     if (start < count) {
       if (start < 0) {
         start = 0
       }
       if (c >= 0 && c <= Character.MAX_VALUE) {
-        val v = value
-        var i = offset + start
-        while (i < offset + count) {
-          if (at(v, i) == c) {
-            return i - offset
-          }
-          i += 1
-        }
+        return _String.indexOfChar(value, start, count, c)
       } else if (c > Character.MAX_VALUE && c <= Character.MAX_CODE_POINT) {
         var i = start
         while (i < count) {
@@ -916,22 +908,13 @@ protected abstract class AbstractStringBuilder private (unit: Unit) {
 
   // See Design Note at top of this file.
   private def lastIndexOf(c: Int, _start: Int): Int = {
-    var offset = 0 // different than SN String.scala
     var start = _start
     if (start >= 0) {
       if (start >= count) {
         start = count - 1
       }
       if (c >= 0 && c <= Character.MAX_VALUE) {
-        val v = value
-        var i = offset + start
-        while (i >= offset) {
-          if (at(v, i) == c) {
-            return i - offset
-          } else {
-            i -= 1
-          }
-        }
+        return _String.lastIndexOfChar(value, start + 1, c)
       } else if (c > Character.MAX_VALUE && c <= Character.MAX_CODE_POINT) {
         var i = start
         while (i >= 0) {
