@@ -46,6 +46,8 @@ private[scalanative] object TargetFeatures {
    *  one register, and use with every operation.
    */
   def vectorSize(implicit config: Config): Int = {
+    // Integers and floats differ only in AVX without AVX2. NEON has 128 bits, and
+    // the size of SVE is not known here
     def has(feature: String) = targets(X86) && guaranteed(feature)
     // The first versions of AVX and AVX-512 do not have all types of lanes
     if (has("avx512bw")) 64

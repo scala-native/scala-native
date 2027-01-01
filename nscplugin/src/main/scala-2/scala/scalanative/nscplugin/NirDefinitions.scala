@@ -431,6 +431,8 @@ trait NirDefinitions {
       "scala.scalanative.meta.CpuFeatures"
     )
     lazy val CpuFeatures_has = getDecl(CpuFeaturesModule, TermName("has"))
+    lazy val CpuFeatures_hasAllOf =
+      getDecl(CpuFeaturesModule, TermName("hasAllOf"))
     lazy val CpuFeatures_isDetected =
       getDecl(CpuFeaturesModule, TermName("isDetected"))
 

@@ -11,6 +11,8 @@
 package scala.scalanative
 package simd
 
+import scala.annotation.targetName
+
 import scala.scalanative.unsafe.Ptr
 import scala.scalanative.unsigned.{UByte, UInt, ULong, UShort}
 
@@ -34,6 +36,9 @@ private[scalanative] sealed abstract class SimdCompanion[N <: Lanes, T <: Lane] 
 
   /** Reads the lanes from elements of an array starting at `offset`. */
   inline def load(array: Array[Bits[T]], offset: Int): Simd[N, T] = Simd.load[N, T](array, offset)
+
+  @targetName("loadImmutable")
+  inline def load(array: IArray[Bits[T]], offset: Int): Simd[N, T] = Simd.load[N, T](array, offset)
 }
 
 type Int8x8 = Simd[8, Byte]

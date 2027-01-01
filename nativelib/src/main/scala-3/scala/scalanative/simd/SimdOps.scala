@@ -11,7 +11,8 @@
 package scala.scalanative
 package simd
 
-import scala.compiletime.{constValue, erasedValue}
+import scala.annotation.targetName
+import scala.compiletime.{constValue, erasedValue, error}
 
 import scala.scalanative.annotation.TargetFeature.X86
 import scala.scalanative.annotation.targetFeatures
@@ -106,17 +107,68 @@ private[scalanative] trait SimdOps {
    *  and call it from a method if it is used many times.
    */
   inline def best[T <: Lane, A, R](inline kernel: Kernel[T, A, R])(input: A): R = {
+    rejectVectors[A]
+    rejectVectors[R]
+    // `f` is the foundation: lanes of 32 and 64 bits. `bw` adds 8 and 16 bits, `dq`
+    // more operations on 64 bits, `vl` smaller vectors. Code can mix all of them.
     @targetFeatures(X86.avx512f, X86.avx512bw, X86.avx512dq, X86.avx512vl, X86.fma)
     def in512(input: A): R = kernel.apply[LanesIn512[T]](input)
     @targetFeatures(X86.avx2, X86.fma)
     def in256(input: A): R = kernel.apply[LanesIn256[T]](input)
 
-    if (CpuFeatures.has(X86.avx512f) && CpuFeatures.has(X86.avx512bw) &&
-        CpuFeatures.has(X86.avx512dq) && CpuFeatures.has(X86.avx512vl) &&
-        CpuFeatures.has(X86.fma)) in512(input)
-    else if (CpuFeatures.has(X86.avx2) && CpuFeatures.has(X86.fma)) in256(input)
+    // NEON has only 128 bits. The size of SVE is not known when compiling, and it is
+    // 128 bits in many CPUs too.
+    if (CpuFeatures.hasAllOf(X86.avx512f, X86.avx512bw, X86.avx512dq, X86.avx512vl, X86.fma))
+      in512(input)
+    else if (CpuFeatures.hasAllOf(X86.avx2, X86.fma)) in256(input)
     else kernel.apply[LanesIn128[T]](input)
   }
+
+  /** Runs code for an array with the largest vectors that fit in registers of
+   *  the CPU, without a separate [[Simd.Kernel]]:
+   *
+   *  {{{
+   *  Simd.best(xs) { [N <: Simd.Lanes] => (xs: Array[Int]) => ... }
+   *  }}}
+   *
+   *  The code has to be a literal function. It can use values defined outside of
+   *  it, except for vectors. In an `inline` method use a kernel instead.
+   */
+  transparent inline def best[T <: Lane, R](array: Array[T])(
+      inline code: [N <: Lanes] => Array[T] => R): R =
+    bestFor[T, Array[T], R](array)(code)
+
+  @targetName("bestImmutable")
+  transparent inline def best[T <: Lane, R](array: IArray[T])(
+      inline code: [N <: Lanes] => IArray[T] => R): R =
+    bestFor[T, IArray[T], R](array)(code)
+
+  transparent inline def best[T <: Lane, R](ptr: Ptr[T])(
+      inline code: [N <: Lanes] => Ptr[T] => R): R =
+    bestFor[T, Ptr[T], R](ptr)(code)
+
+  // Transparent, so that `N` is replaced in the lambda before the operations in it
+  // are expanded, they have to know it
+  private[scalanative] transparent inline def bestFor[T <: Lane, A, R](input: A)(
+      inline code: [N <: Lanes] => A => R): R = {
+    rejectVectors[R]
+    @targetFeatures(X86.avx512f, X86.avx512bw, X86.avx512dq, X86.avx512vl, X86.fma)
+    def in512(input: A): R = code[LanesIn512[T]](input)
+    @targetFeatures(X86.avx2, X86.fma)
+    def in256(input: A): R = code[LanesIn256[T]](input)
+    if (CpuFeatures.hasAllOf(X86.avx512f, X86.avx512bw, X86.avx512dq, X86.avx512vl, X86.fma))
+      in512(input)
+    else if (CpuFeatures.hasAllOf(X86.avx2, X86.fma)) in256(input)
+    else code[LanesIn128[T]](input)
+  }
+
+  /** Vectors are passed in a different way by methods with other features. */
+  private[scalanative] inline def rejectVectors[A]: Unit =
+    inline erasedValue[A] match {
+      case _: (Simd[n, t] | Mask[n, t]) =>
+        error("Simd.best cannot take or return vectors, use arrays, pointers and numbers")
+      case _ => ()
+    }
 
   /** Reads the lanes from memory. */
   inline def load[N <: Lanes, T <: Lane](ptr: Ptr[T]): Simd[N, T] =
@@ -129,6 +181,10 @@ private[scalanative] trait SimdOps {
   /** Reads the lanes from elements of an array starting at `offset`. */
   inline def load[N <: Lanes, T <: Lane](array: Array[Bits[T]], offset: Int): Simd[N, T] =
     Intrinsics.load[Simd[N, T]](SimdLanes.elements[T](array, offset, constValue[N]))
+
+  @targetName("loadImmutable")
+  inline def load[N <: Lanes, T <: Lane](array: IArray[Bits[T]], offset: Int): Simd[N, T] =
+    load[N, T](array.asInstanceOf[Array[Bits[T]]], offset)
 
   extension [N <: Lanes, T <: Lane](vector: Simd[N, T]) {
 

@@ -172,6 +172,17 @@ class TargetFeaturesTest {
     assertRejected("Target features have to be string constants") {
       "object Test { def test = Seq(X86.aes).map(CpuFeatures.has) }"
     }
+    Seq("", "name", "X86.aes, name", "Seq(X86.aes): _*").foreach { args =>
+      assertRejected("Target features have to be string constants") {
+        s"""|object Test {
+            |  val name: String = "x86.aes"
+            |  def test(): Any = CpuFeatures.hasAllOf($args)
+            |}"""
+      }
+    }
+    assertRejected("Cannot check if the CPU has 'aes'") {
+      """object Test { def test = CpuFeatures.hasAllOf(X86.sse, "aes") }"""
+    }
   }
 
   @Test def operatorsOfOtherClassesInConditions(): Unit = compileAndLoad(

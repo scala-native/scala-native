@@ -173,12 +173,11 @@ table above exist, others are compile errors. The type of `toBitMask` depends on
 ### The best size for the CPU
 
 `Simd.best` runs code written this way with the largest vectors that fit in
-registers of the CPU. The code is an object that extends `Simd.Kernel`, with the
-type of lanes, of the argument and of the result:
+registers of the CPU:
 
 ``` scala
-object Sum extends Simd.Kernel[Int, Array[Int], Int] {
-  inline def apply[N <: Simd.Lanes](xs: Array[Int]): Int = {
+def sum(xs: Array[Int]): Int =
+  Simd.best(xs) { [N <: Simd.Lanes] => (xs: Array[Int]) =>
     var acc = Simd.zero[N, Int]
     var i = 0
     while (i <= xs.length - Simd.lanes[N]) {
@@ -189,24 +188,38 @@ object Sum extends Simd.Kernel[Int, Array[Int], Int] {
     while (i < xs.length) { result += xs(i); i += 1 }
     result
   }
+```
+
+It takes an `Array`, an `IArray` or a `Ptr`, whose elements are the lanes. The code
+can use other values from outside of it, such as a second array.
+
+`Simd.Kernel` is the general form, for any argument and for code that is used in
+many places. It is an object with the type of lanes, of the argument and of the
+result:
+
+``` scala
+object Sum extends Simd.Kernel[Int, Array[Int], Int] {
+  inline def apply[N <: Simd.Lanes](xs: Array[Int]): Int = ??? // as above
 }
 
 def sum(xs: Array[Int]): Int = Simd.best(Sum)(xs)
 ```
 
 On x86-64 the loop is compiled three times, for 4, 8 and 16 lanes. The wider ones
-are methods with target features, and `CpuFeatures.has` selects one of them when
-the program runs. 256 bits need AVX2 and FMA, 512 bits need the features of
+are methods with target features, and `CpuFeatures.hasAllOf` selects one of them
+when the program runs. 256 bits need AVX2 and FMA, 512 bits need the features of
 AVX-512 in `x86-64-v4`. Versions that can't be used, or are always replaced by a
 wider one with options such as `-march=x86-64-v3`, are not linked. On other targets
-only the version of 128 bits is.
+only the version of 128 bits is: NEON has no larger registers, and the size of SVE
+registers is not known when compiling.
 
-- A kernel has to be an object. It can't be a lambda, because `N` has to be known to
-  compile its body.
-- It can't take or return vectors. Use arrays, pointers and numbers, or a class that
-  contains them for more than one argument.
-- Every use of `Simd.best` contains all versions of the code. Put whole loops in a
-  kernel, and use it in a method that other code calls.
+- The code can't take or return vectors, or use ones from outside of it. Use arrays,
+  pointers and numbers, or a class that contains them for more than one argument of
+  a kernel.
+- A lambda can't be used in an `inline` method, where `N` is not known in time. Use a
+  kernel there. A lambda can call `inline` methods that take `N`.
+- Every use of `Simd.best` contains all versions of the code. Put whole loops in it,
+  and use it in a method that other code calls.
 - On some CPUs 512 bits are not faster than 256, because they lower the clock speed.
 
 ## Instructions of a specific CPU

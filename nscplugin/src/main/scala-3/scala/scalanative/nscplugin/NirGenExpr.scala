@@ -677,12 +677,22 @@ trait NirGenExpr(using Context) {
           buf.branch(cond, nir.Next(thenn), nir.Next(elsen))
       }
 
-    /** Call of `CpuFeatures.has` */
+    /** Call of `CpuFeatures.has` or `CpuFeatures.hasAllOf`, at least one
+     *  feature. Arguments that are not listed in the call are not constants,
+     *  which is reported when generating the check.
+     */
     private object CpuFeatureCheck {
-      def unapply(tree: Tree): Option[Tree] = tree match {
+      def unapply(tree: Tree): Option[List[Tree]] = tree match {
         case Apply(fun, List(feature))
             if fun.symbol == defnNir.CpuFeatures_has =>
-          Some(feature)
+          Some(List(feature))
+        case Apply(fun, List(features))
+            if fun.symbol == defnNir.CpuFeatures_hasAllOf =>
+          features match {
+            case WrapArray(SeqLiteral(elems, _)) if elems.nonEmpty =>
+              Some(elems)
+            case _ => Some(List(features))
+          }
         case _ => None
       }
     }
@@ -730,8 +740,13 @@ trait NirGenExpr(using Context) {
     )(using enclosingPos: nir.SourcePosition): Unit = {
       given nir.SourcePosition = condp.span.orElse(enclosingPos)
       condp match {
-        case CpuFeatureCheck(feature) =>
-          genCpuFeatureBranch(feature, thenn, elsen)
+        case CpuFeatureCheck(features) =>
+          features.init.foreach { feature =>
+            val nextn = fresh()
+            genCpuFeatureBranch(feature, nextn, elsen)
+            buf.label(nextn)
+          }
+          genCpuFeatureBranch(features.last, thenn, elsen)
         case And(left, right) =>
           val rightn = fresh()
           genConditionCheckingCpu(left, rightn, elsen)

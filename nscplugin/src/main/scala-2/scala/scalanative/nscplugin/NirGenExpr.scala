@@ -294,11 +294,20 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
         )
       }
 
-    /** Call of `CpuFeatures.has` */
+    /** Call of `CpuFeatures.has` or `CpuFeatures.hasAllOf`, at least one
+     *  feature. Arguments that are not listed in the call are not constants,
+     *  which is reported when generating the check.
+     */
     private object CpuFeatureCheck {
-      def unapply(tree: Tree): Option[Tree] = tree match {
+      def unapply(tree: Tree): Option[List[Tree]] = tree match {
         case Apply(fun, List(feature)) if fun.symbol == CpuFeatures_has =>
-          Some(feature)
+          Some(List(feature))
+        case Apply(fun, List(features)) if fun.symbol == CpuFeatures_hasAllOf =>
+          features match {
+            case WrapArray(StripCast(ArrayValue(_, elems))) if elems.nonEmpty =>
+              Some(elems)
+            case _ => Some(List(features))
+          }
         case _ => None
       }
     }
@@ -345,8 +354,13 @@ trait NirGenExpr[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
     )(implicit enclosingPos: nir.SourcePosition): Unit = {
       val pos: nir.SourcePosition = condp.pos.orElse(enclosingPos)
       condp match {
-        case CpuFeatureCheck(feature) =>
-          genCpuFeatureBranch(feature, thenn, elsen)(pos)
+        case CpuFeatureCheck(features) =>
+          features.init.foreach { feature =>
+            val nextn = fresh()
+            genCpuFeatureBranch(feature, nextn, elsen)(pos)
+            buf.label(nextn)(pos)
+          }
+          genCpuFeatureBranch(features.last, thenn, elsen)(pos)
         case And(left, right) =>
           val rightn = fresh()
           genConditionCheckingCpu(left, rightn, elsen)

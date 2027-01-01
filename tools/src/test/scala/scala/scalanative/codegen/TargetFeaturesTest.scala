@@ -272,7 +272,13 @@ class TargetFeaturesTest extends CodeGenSpec {
       s"!flag && $present" -> Both,
       s"$isArm && $present" -> Fast,
       s"$isArm && flag && $absent" -> Portable,
-      s"!LinktimeInfo.isWindows && $present && !$absent" -> Fast
+      s"!LinktimeInfo.isWindows && $present && !$absent" -> Fast,
+      "CpuFeatures.hasAllOf(AArch64.sha2)" -> Fast,
+      "CpuFeatures.hasAllOf(AArch64.sha2, X86.sha)" -> Portable,
+      "CpuFeatures.hasAllOf(X86.sha, AArch64.sha3)" -> Portable,
+      "CpuFeatures.hasAllOf(AArch64.sha2, AArch64.sha3)" -> Both,
+      "!CpuFeatures.hasAllOf(X86.sha, AArch64.sha3)" -> Fast,
+      "flag && CpuFeatures.hasAllOf(AArch64.sha2, X86.sha)" -> Portable
     )
   }
 

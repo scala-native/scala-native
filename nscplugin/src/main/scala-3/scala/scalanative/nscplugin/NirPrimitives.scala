@@ -280,6 +280,7 @@ class NirPrimitives(using ctx: Context)
     for ((name, code) <- AtomicIntrinsics)
       addPrimitives(defnNir.Intrinsics_alternatives(name), code)
     addPrimitive(defnNir.CpuFeatures_has, CPU_FEATURE_CHECK)
+    addPrimitive(defnNir.CpuFeatures_hasAllOf, CPU_FEATURE_CHECK)
     primitives
   }
 }

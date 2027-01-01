@@ -10,7 +10,7 @@ class BestVectorSizeTest extends CodeGenSpec {
   private val X86_64 = "x86_64-unknown-linux-gnu"
   private val RiscV = "riscv64-unknown-linux-gnu"
 
-  private val code =
+  private val kernel =
     """|import scala.scalanative.simd._
        |object Sum extends Simd.Kernel[Int, Array[Int], Int] {
        |  inline def apply[N <: Simd.Lanes](xs: Array[Int]): Int = {
@@ -28,26 +28,45 @@ class BestVectorSizeTest extends CodeGenSpec {
        |    println(Simd.best(Sum)(Array.fill(64)(args.length)))
        |}""".stripMargin
 
+  private val lambda =
+    """|import scala.scalanative.simd._
+       |object Test {
+       |  def main(args: Array[String]): Unit = println(
+       |    Simd.best(Array.fill(64)(args.length)) {
+       |      [N <: Simd.Lanes] => (xs: Array[Int]) =>
+       |        var acc = Simd.zero[N, Int]
+       |        var i = 0
+       |        while (i <= xs.length - Simd.lanes[N]) {
+       |          acc = acc + Simd.load[N, Int](xs, i)
+       |          i += Simd.lanes[N]
+       |        }
+       |        acc.sum
+       |    }
+       |  )
+       |}""".stripMargin
+
   private def assertLanes(
       triple: String,
       options: String*
   )(expected: Int*): Unit =
-    for (optimize <- Seq(true, false))
-      codegen(
-        entry = "Test",
-        sources = Map("Test.scala" -> code),
-        setupConfig = _.withTargetTriple(triple)
-          .withCompileOptions(options)
-          .withOptimize(optimize)
-      ) {
-        case (_, _, outfiles) =>
-          val ir = emittedIr(outfiles)
-          assertEquals(
-            s"$triple, $options, optimize = $optimize",
-            expected,
-            Seq(4, 8, 16).filter(n => ir.contains(s"add <$n x i32>"))
-          )
-      }
+    for {
+      (name, code) <- Seq("kernel" -> kernel, "lambda" -> lambda)
+      optimize <- Seq(true, false)
+    } codegen(
+      entry = "Test",
+      sources = Map("Test.scala" -> code),
+      setupConfig = _.withTargetTriple(triple)
+        .withCompileOptions(options)
+        .withOptimize(optimize)
+    ) {
+      case (_, _, outfiles) =>
+        val ir = emittedIr(outfiles)
+        assertEquals(
+          s"$name, $triple, $options, optimize = $optimize",
+          expected,
+          Seq(4, 8, 16).filter(n => ir.contains(s"add <$n x i32>"))
+        )
+    }
 
   @Test def linksAllSizesForUnknownCpu(): Unit =
     assertLanes(X86_64)(4, 8, 16)

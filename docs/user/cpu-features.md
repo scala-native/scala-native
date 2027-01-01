@@ -66,7 +66,8 @@ may be killed by an illegal instruction. The method:
 ## Checking the CPU
 
 `CpuFeatures.has` takes one of the constants listed below. Anything else is a
-compile error.
+compile error. `CpuFeatures.hasAllOf` takes more of them, for methods that need all
+of these features.
 
 The answer is known when linking if:
 

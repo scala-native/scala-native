@@ -27,7 +27,7 @@ private[security] object DigestInstructions {
       OnArm.sha1(state, data, offset, count)
       true
     } else if (!LinktimeInfo.is32BitPlatform &&
-        CpuFeatures.has(X86.sha) && CpuFeatures.has(X86.sse41)) {
+        CpuFeatures.hasAllOf(X86.sha, X86.sse41)) {
       OnX86.sha1(state, data, offset, count)
       true
     } else false
@@ -42,7 +42,7 @@ private[security] object DigestInstructions {
       OnArm.sha256(state, data, offset, count)
       true
     } else if (!LinktimeInfo.is32BitPlatform &&
-        CpuFeatures.has(X86.sha) && CpuFeatures.has(X86.sse41)) {
+        CpuFeatures.hasAllOf(X86.sha, X86.sse41)) {
       OnX86.sha256(state, data, offset, count)
       true
     } else false

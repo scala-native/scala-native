@@ -160,12 +160,7 @@ class GenericSimdTest {
   }
 
   @Test def bestSize(): Unit = {
-    val bytes =
-      if (CpuFeatures.has(X86.avx512f) && CpuFeatures.has(X86.avx512bw) &&
-          CpuFeatures.has(X86.avx512dq) && CpuFeatures.has(X86.avx512vl) &&
-          CpuFeatures.has(X86.fma)) 64
-      else if (CpuFeatures.has(X86.avx2) && CpuFeatures.has(X86.fma)) 32
-      else 16
+    val bytes = bytesOfBestVector
     val ints = Array.tabulate(100)(i => i * i)
     val expected = (ints.sum, bytes / 4)
     assertEquals(expected, Simd.best(Total)(ints))
@@ -188,9 +183,89 @@ class GenericSimdTest {
       assertEquals(i, Simd.best(IndexOfZero)(text))
     }
   }
+
+  @Test def bestSizeForLambda(): Unit = {
+    val ints = Array.tabulate(100)(i => i * i)
+    val expected = (ints.sum, bytesOfBestVector / 4)
+    assertEquals(
+      expected,
+      Simd.best(ints) { [N <: Simd.Lanes] => (xs: Array[Int]) =>
+        (total[N](xs), Simd.lanes[N])
+      }
+    )
+    assertEquals(
+      expected,
+      Simd.best(
+        IArray.unsafeFromArray(ints)
+      ) { [N <: Simd.Lanes] => (xs: IArray[Int]) =>
+        var acc = Simd.zero[N, Int]
+        var i = 0
+        while (i <= xs.length - Simd.lanes[N]) {
+          acc = acc + Simd.load[N, Int](xs, i)
+          i += Simd.lanes[N]
+        }
+        var sum = acc.sum
+        while (i < xs.length) { sum += xs(i); i += 1 }
+        (sum, Simd.lanes[N])
+      }
+    )
+    assertEquals(Int32x4(0, 1, 4, 9), Int32x4.load(IArray(0, 1, 4, 9), 0))
+
+    // Other arguments are values from outside, also ones that it changes
+    def dot(
+        xs: Array[Double],
+        ys: Array[Double],
+        plus: Double
+    ): (Double, Int) = {
+      var vectors = 0
+      val sum = Simd.best(xs) { [N <: Simd.Lanes] => (xs: Array[Double]) =>
+        var acc = Simd.zero[N, Double]
+        var i = 0
+        while (i <= xs.length - Simd.lanes[N]) {
+          acc =
+            Simd.load[N, Double](xs, i).fma(Simd.load[N, Double](ys, i), acc)
+          i += Simd.lanes[N]
+          vectors += 1
+        }
+        var result = acc.sum + plus
+        while (i < xs.length) { result += xs(i) * ys(i); i += 1 }
+        result
+      }
+      (sum, vectors)
+    }
+    val doubles = Array.tabulate(19)(_.toDouble)
+    assertEquals(
+      (2109.5, 19 / (bytesOfBestVector / 8)),
+      dot(doubles, doubles, plus = 0.5)
+    )
+
+    // Lanes of memory can be unsigned, and nothing has to be returned
+    val bytes = stackalloc[UByte](64)
+    for (i <- 0 until 64) bytes(i) = (i + 200).toUByte
+    Simd.best(bytes) { [N <: Simd.Lanes] => (ptr: Ptr[UByte]) =>
+      var i = 0
+      while (i < 64) {
+        (Simd.load[N, UByte](ptr + i) >> 1).store(ptr + i)
+        i += Simd.lanes[N]
+      }
+    }
+    for (i <- 0 until 64)
+      assertEquals(((i + 200) & 0xff) >> 1, bytes(i).toInt)
+  }
 }
 
 object GenericSimdTest {
+
+  def bytesOfBestVector: Int =
+    if (CpuFeatures.hasAllOf(
+          X86.avx512f,
+          X86.avx512bw,
+          X86.avx512dq,
+          X86.avx512vl,
+          X86.fma
+        )) 64
+    else if (CpuFeatures.hasAllOf(X86.avx2, X86.fma)) 32
+    else 16
 
   /** The sum and the number of lanes. */
   object Total extends Simd.Kernel[Int, Array[Int], (Int, Int)] {

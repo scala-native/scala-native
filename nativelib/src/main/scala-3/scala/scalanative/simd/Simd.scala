@@ -85,7 +85,11 @@ object Simd extends SimdOps {
   private[scalanative] type LanesIn512[T <: Lane] = Twice[LanesIn256[T]]
 
   /** Code that works with vectors of any size with lanes of type `T`, run by
-   *  `Simd.best`. It has to be an object, because `apply` is inlined.
+   *  `Simd.best`. It is a compute kernel: a loop written once and compiled for
+   *  specific hardware. It has to be an object, because `apply` is inlined.
+   *
+   *  Code for a single array or pointer can be a lambda, see `Simd.best`. It
+   *  can't implement this trait, because `apply` has a type parameter.
    *
    *  `A` and `R` cannot be vectors, or contain them: these are passed in a
    *  different way depending on the CPU. Use arrays, pointers and numbers.
