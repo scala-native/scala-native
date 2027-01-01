@@ -23,6 +23,8 @@ private[channels] object DefaultSelectorProvider extends SelectorProvider {
       )
   }
 
+  def openPipe(): Pipe = PipeImpl.open(this)
+
   def openSelector(): AbstractSelector = new SelectorImpl(this)
 
   def openSocketChannel(): SocketChannel =
