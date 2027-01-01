@@ -218,8 +218,7 @@ class SimdShape[M <: Lanes, T <: Lane] {
   inline def forall(array: Array[Bits[T]] | IArray[Bits[T]])(
       inline p: Simd[M, T] => Mask[M, MaskLane[T]]
   ): Boolean = indexWhere(array) { v =>
-    val mask: Mask[M, MaskLane[T]] = p(v)
-    !mask
+    Intrinsics.not[Mask[M, MaskLane[T]]](p(v)) // see `mapTo`
   } < 0
 
   /** Writes results of the function for all elements of an array to another one
@@ -232,9 +231,12 @@ class SimdShape[M <: Lanes, T <: Lane] {
     val length = from.length
     var i = 0
     while (i <= length - lanes) {
-      // Extension methods are found only for values of a declared type
-      val result: Simd[M, T] = f(load(from, i))
-      result.store(to, i)
+      // Extension methods are not always found for results of `f` after inlining, even
+      // if they are assigned to a value of a declared type
+      Intrinsics.store[Simd[M, T]](
+        SimdLanes.elements[T](to, i, lanes),
+        f(load(from, i))
+      )
       i += lanes
     }
     if (i < length) {
