@@ -373,6 +373,17 @@ private[scalanative] object LLVM {
 
     val output = Seq("-o", config.buildPath.abs)
 
+    val compiler =
+      if (isCppRuntimeRequired(config, analysis)) config.clangPP.abs
+      else config.clang.abs
+
+    // The options written below, to run the same linker
+    val ltoCacheFlags = ThinLTOCache.driverOptions(
+      compiler,
+      buildTargetLinkOpts ++ debugFlags ++ platformFlags ++ linkNameFlags ++
+        sanitizer ++ target ++ linkopts
+    )
+
     // it's a fix for passing too many file paths to the clang compiler,
     // If too many packages are compiled and the platform is windows, windows
     // terminal doesn't support too many characters, which will cause an error.
@@ -407,14 +418,12 @@ private[scalanative] object LLVM {
         objectsPaths.foreach(p => add(p.abs))
         if (useLdd) add("-Wl,--end-lib")
 
+        // Before the options of users, so that their cache limits win
+        ltoCacheFlags.foreach(add)
         linkopts.foreach(add)
 
       } finally pw.close()
     }
-
-    val compiler =
-      if (isCppRuntimeRequired(config, analysis)) config.clangPP.abs
-      else config.clang.abs
 
     val command = Seq(compiler, s"@${configFile.getAbsolutePath()}")
     config.logger.running(command)

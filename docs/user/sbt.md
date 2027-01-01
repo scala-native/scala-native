@@ -294,6 +294,14 @@ currently supported:
     compilation speed and better runtime performance of the generated
     code than the legacy FullLTO mode.
 
+    The linker keeps the code it generated in the `thinlto-cache`
+    directory next to the other build files, so that later links generate
+    only what changed. This works with the linkers of Apple and LLVM, and
+    with GNU ld, gold and mold. Entries unused for 3 days are removed. To use
+    another cache, pass the option of your linker, e.g.
+    `-Wl,--thinlto-cache-dir=<dir>`, with `withLinkingOptions`. There is no
+    cache with `withIncrementalCompilation(false)`.
+
 ## Packed relocations
 
 On Linux, position independent executables carry a dynamic relocation
