@@ -141,7 +141,9 @@ class ProcessVirtualThreadTest {
     val exited = ps.map { p =>
       new VBlocked(p.onExit().get(Bound, TimeUnit.MILLISECONDS), parks = true)
     }
-    (waited ++ exited).foreach(_.awaitBlocked())
+    // The JDK's waitFor on Windows holds the carrier, so some may not start yet.
+    if (executingInJVM && isWindows) Thread.sleep(SettleMillis)
+    else (waited ++ exited).foreach(_.awaitBlocked())
     ps.foreach(_.getOutputStream().close()) // cat exits at end of input
     waited.foreach(w => assertEquals(Right(0), w.await()))
     exited.zip(ps).foreach { case (e, p) => assertEquals(Right(p), e.await()) }
