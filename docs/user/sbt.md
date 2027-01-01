@@ -261,8 +261,8 @@ Between builds, sbt keeps in memory what was read from the jars of the
 libraries. This can take several hundred megabytes, depending on the size of the
 program. The JVM frees this memory when it runs short of it. To free it at the
 next garbage collection that processes soft references instead, at the cost of
-slower builds, add this line to the `.jvmopts` file of the project. It applies
-to all soft references in the JVM of sbt:
+slower builds, add this line to the `.jvmopts` file of the project and restart
+sbt. It applies to all soft references in the JVM of sbt:
 
 ```
 -XX:SoftRefLRUPolicyMSPerMB=0
