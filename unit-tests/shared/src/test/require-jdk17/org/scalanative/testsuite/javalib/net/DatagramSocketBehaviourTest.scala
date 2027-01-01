@@ -349,6 +349,16 @@ class DatagramSocketBehaviourTest {
     assertEquals("open", if (first == "stranger") receiveString(a) else first)
   }
 
+  @Test def connectDiscardsQueuedDatagrams(): Unit = withSockets(3) { ss =>
+    val Array(a, b, c) = ss
+    c.send(packet("stranger", a.getLocalSocketAddress()))
+    b.send(packet("stale", a.getLocalSocketAddress()))
+    Thread.sleep(SettleMillis)
+    a.connect(b.getLocalSocketAddress())
+    b.send(packet("fresh", a.getLocalSocketAddress()))
+    assertEquals("fresh", receiveString(a))
+  }
+
   @Test def connectedToNamedAddress(): Unit = withSockets(2) { ss =>
     val Array(a, b) = ss
     // The same peer under a host name: equality must not depend on it.
