@@ -31,8 +31,14 @@ private[runtime] object Blocker {
         if (carrier eq null) false
         else {
           val native = NativeThread.currentNativeThread
-          if (native != null && native.carrierCompensationSuppressed) false
-          else vt.scheduler.beginCarrierCompensatedBlock(carrier)
+          if (native == null) vt.scheduler.beginCarrierCompensatedBlock(carrier)
+          else if (native.carrierCompensationSuppressed) false
+          else {
+            // Keeps the thread on this carrier, see VirtualThread.isPinned
+            native.carrierCompensationSuppressed = true
+            try vt.scheduler.beginCarrierCompensatedBlock(carrier)
+            finally native.carrierCompensationSuppressed = false
+          }
         }
       case _ => false
     }
@@ -46,8 +52,17 @@ private[runtime] object Blocker {
       Thread.currentThread() match {
         case vt: VirtualThread =>
           val carrier = vt.carrierThread
-          if (carrier ne null)
-            vt.scheduler.endCarrierCompensatedBlock(carrier, true)
+          if (carrier ne null) {
+            val native = NativeThread.currentNativeThread
+            if (native == null)
+              vt.scheduler.endCarrierCompensatedBlock(carrier, true)
+            else {
+              val previous = native.carrierCompensationSuppressed
+              native.carrierCompensationSuppressed = true
+              try vt.scheduler.endCarrierCompensatedBlock(carrier, true)
+              finally native.carrierCompensationSuppressed = previous
+            }
+          }
         case _ => ()
       }
 }

@@ -23,6 +23,9 @@ class VirtualThreadNativeCallbackPinningTest {
   @Test def monitorWaitInsideCallbackKeepsCarrier(): Unit =
     check(Mode.MonitorWait)
 
+  @Test def monitorEnterInsideCallbackKeepsCarrier(): Unit =
+    check(Mode.MonitorEnter)
+
   @Test def monitorWaitInsideCallbackKeepsParkPermit(): Unit = {
     check(Mode.MonitorWaitKeepsPermit)
     assertTrue(
@@ -75,9 +78,10 @@ class VirtualThreadNativeCallbackPinningTest {
     if (mode != Mode.TimedPark) {
       // Wake the VT only once it is blocked inside the callback.
       val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
-      while (vt.getState() != Thread.State.WAITING &&
-          System.nanoTime() < deadline) Thread.sleep(1)
-      assertEquals(Thread.State.WAITING, vt.getState())
+      val blocked = NativeCallbackBlocking.blockedState
+      while (vt.getState() != blocked && System.nanoTime() < deadline)
+        Thread.sleep(1)
+      assertEquals(blocked, vt.getState())
       NativeCallbackBlocking.wake(vt)
     }
     assertTrue(

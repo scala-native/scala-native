@@ -3,7 +3,9 @@ package monitor
 
 import scala.scalanative.annotation.{alwaysinline, nospecialize}
 import scala.scalanative.concurrent.atomic._
-import scala.scalanative.meta.LinktimeInfo.isWeakReferenceSupported
+import scala.scalanative.meta.LinktimeInfo.{
+  isVirtualThreadsSupported, isWeakReferenceSupported
+}
 import scala.scalanative.runtime.Intrinsics._
 
 /** Finds the ObjectMonitor of an object whose lock word says it has one.
@@ -33,6 +35,10 @@ private[monitor] object MonitorTable {
   // the references of the monitors whose objects it collected. Written with
   // the lock held.
   @volatile private var purgedAtCollection: Long = 0L
+
+  // Modified only with the lock held
+  val lightweightWaiters: scala.Array[LightweightWaiters.Waiter] =
+    if (isVirtualThreadsSupported) LightweightWaiters.newTable() else null
 
   // Without weak references no monitor is ever found dead
   @alwaysinline private def collections: Long =

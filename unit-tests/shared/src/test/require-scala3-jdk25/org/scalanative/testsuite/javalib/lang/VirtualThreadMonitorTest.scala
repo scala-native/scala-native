@@ -7,7 +7,10 @@ import java.util.concurrent.atomic.{
 import java.util.concurrent.locks.LockSupport
 
 import org.junit.Assert._
+import org.junit.Assume._
 import org.junit._
+
+import org.scalanative.testsuite.utils.Platform
 
 import scala.scalanative.junit.utils.AssumesHelper
 
@@ -545,6 +548,168 @@ class VirtualThreadMonitorTest {
     }
     vt.join(Timeout)
     assertTrue("should complete when condition is met", done.get())
+  }
+
+  @Test def contendedInflatedMonitorStarvationHandoff(): Unit = {
+    assumeFalse("monitors are not fair on the JVM", Platform.executingInJVM)
+
+    val lock = new Object
+    val ownerInflated = new CountDownLatch(1)
+    val releaseInitialHold = new CountDownLatch(1)
+    val stopOwner = new AtomicBoolean(false)
+    val entries = new AtomicInteger(0)
+    val targetEntries = 20
+
+    val owner = new Thread(() => {
+      lock.synchronized {
+        // Inflate while holding ownership and wait for vt to queue on
+        // ObjectMonitor so `contended` keeps the monitor inflated across the
+        // tight re-entry loop.
+        lock.wait(1)
+        ownerInflated.countDown()
+        assertTrue(releaseInitialHold.await(Timeout, TimeUnit.MILLISECONDS))
+      }
+      while (!stopOwner.get()) {
+        lock.synchronized {
+          val until = System.nanoTime() + 100000L
+          while (System.nanoTime() < until) Thread.onSpinWait()
+        }
+      }
+    })
+    owner.setDaemon(true)
+    owner.start()
+
+    var vt: Thread = null
+    try {
+      assertTrue(ownerInflated.await(Timeout, TimeUnit.MILLISECONDS))
+      vt = Thread.ofVirtual().start { () =>
+        val deadline =
+          System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Timeout)
+        while (entries.get() < targetEntries &&
+            System.nanoTime() < deadline) {
+          lock.synchronized {
+            entries.incrementAndGet()
+          }
+        }
+      }
+      awaitStateBlockedOnMonitor(vt)
+      releaseInitialHold.countDown()
+      vt.join(Timeout)
+      assertTrue(
+        s"contending virtual thread starved on inflated monitor: ${entries.get()} < $targetEntries",
+        entries.get() >= targetEntries
+      )
+    } finally {
+      releaseInitialHold.countDown()
+      stopOwner.set(true)
+      if (vt != null) vt.join(Timeout)
+      owner.join(Timeout)
+    }
+  }
+
+  @Test def contendedMonitorEnterDoesNotPrematurelyWakeSubsequentTimedWait()
+      : Unit = {
+    val contendedLock = new Object
+    val waitLock = new Object
+
+    val rounds = 5
+    for (r <- 0 until rounds) {
+      val ready = new CountDownLatch(1)
+      val release = new CountDownLatch(1)
+      val elapsedMs = new java.util.concurrent.atomic.AtomicLong(0L)
+
+      val holder = new Thread(() => {
+        contendedLock.synchronized {
+          // Inflate while holding ownership so vt enters ObjectMonitor.awaitLock.
+          contendedLock.wait(1)
+          ready.countDown()
+          assertTrue(release.await(Timeout, TimeUnit.MILLISECONDS))
+        }
+      })
+      holder.setDaemon(true)
+      holder.start()
+      var vt: Thread = null
+      try {
+        assertTrue(ready.await(Timeout, TimeUnit.MILLISECONDS))
+
+        vt = Thread.ofVirtual().start { () =>
+          contendedLock.synchronized {}
+          waitLock.synchronized {
+            val start = System.nanoTime()
+            waitLock.wait(100)
+            elapsedMs.set(
+              TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)
+            )
+          }
+        }
+
+        awaitStateBlockedOnMonitor(vt)
+      } finally {
+        release.countDown()
+        if (vt != null) vt.join(Timeout)
+        holder.join(Timeout)
+      }
+      assertTrue(
+        s"round $r: timed wait after contended monitor enter returned too early (${elapsedMs.get()}ms)",
+        elapsedMs.get() >= 75L
+      )
+    }
+  }
+
+  @Test def concurrentInterruptDuringRepeatedWaitDoesNotCorruptMonitor()
+      : Unit = {
+    val lock = new Object
+    val started = new CountDownLatch(1)
+    val stop = new AtomicBoolean(false)
+    val finished = new AtomicBoolean(false)
+    val failure = new AtomicReference[Throwable]()
+
+    val vt = Thread.ofVirtual().start { () =>
+      try {
+        lock.synchronized {
+          started.countDown()
+          var i = 0
+          while (i < 50) {
+            Thread.interrupted()
+            try lock.wait(2)
+            catch {
+              case _: InterruptedException =>
+                assertTrue(Thread.holdsLock(lock))
+            }
+            i += 1
+          }
+        }
+        finished.set(true)
+      } catch {
+        case t: Throwable =>
+          failure.compareAndSet(null, t)
+          ()
+      }
+    }
+
+    val workers = (0 until 2).map { _ =>
+      val t = new Thread(() => {
+        while (!stop.get()) {
+          vt.interrupt()
+          Thread.`yield`()
+        }
+      })
+      t.setDaemon(true)
+      t
+    }
+
+    try {
+      assertTrue(started.await(Timeout, TimeUnit.MILLISECONDS))
+      workers.foreach(_.start())
+      vt.join(Timeout)
+    } finally {
+      stop.set(true)
+      workers.foreach(_.join(Timeout))
+    }
+
+    val err = failure.get()
+    if (err != null) throw new AssertionError("virtual thread failed", err)
+    assertTrue("VT should complete repeated interrupted waits", finished.get())
   }
 
   private def awaitState(thread: Thread, expected: Thread.State): Unit = {
