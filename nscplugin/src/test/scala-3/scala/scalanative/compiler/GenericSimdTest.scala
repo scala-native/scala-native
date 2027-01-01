@@ -150,7 +150,8 @@ class GenericSimdTest {
       s"""|object Test {
           |  def f = Simd.best[Int] { s => $value }
           |}"""
-    val rejected = assertRejected("Simd.best cannot take or return") _
+    def rejected(code: String) =
+      assertRejected("Simd.best cannot take or return")(code)
     rejected(kernel("Int32x4", "Int", "Int32x4.zero", "1"))
     rejected(kernel("Mask8x32", "Int", "Mask8x32(1)", "1"))
     rejected(kernel("Int", "Float64x8", "1", "Float64x8.zero"))
