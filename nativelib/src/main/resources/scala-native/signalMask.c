@@ -2,6 +2,7 @@
 #include "signalMask.h"
 #include <pthread.h>
 #include <stddef.h>
+#include <string.h>
 
 #ifdef SCALANATIVE_GC_BOEHM
 #define GC_THREADS
@@ -29,6 +30,10 @@ void scalanative_blockableSignals(sigset_t *signals) {
 void scalanative_blockSignals(signal_mask_t *previous) {
     sigset_t signals;
     scalanative_blockableSignals(&signals);
+    // Linux sets only a part of it. The rest would be stale data, which the GC
+    // can take for references
+    if (previous != NULL)
+        memset(previous, 0, sizeof(*previous));
     pthread_sigmask(SIG_BLOCK, &signals, previous);
 }
 
