@@ -182,7 +182,7 @@ class CpuFeaturesTest {
    */
   @Test def combinedFeatures(): Unit = {
     def check(result: Boolean, features: Boolean*): Unit =
-      assertEquals(s"$x86 $aarch64", features.forall(identity), result)
+      assertEquals(s"$x86 $aarch64 $riscv", features.forall(identity), result)
     import CpuFeatures.hasAllOf
     check(hasAllOf(X86.sse2), x86(X86.sse2))
     check(hasAllOf(X86.avx2, X86.fma), x86(X86.avx2), x86(X86.fma))
@@ -204,6 +204,12 @@ class CpuFeaturesTest {
       aarch64(AArch64.crc),
       aarch64(AArch64.sve2)
     )
+    check(
+      hasAllOf(RiscV.v, RiscV.zvl256b),
+      riscv(RiscV.v),
+      riscv(RiscV.zvl256b)
+    )
+    check(hasAllOf(RiscV.zba, RiscV.v), riscv(RiscV.zba), riscv(RiscV.v))
     check(hasAllOf(X86.sse2, AArch64.crc), false)
   }
 
