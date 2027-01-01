@@ -932,6 +932,12 @@ object Build {
       sharedTestSource(withDenylist = false),
       javaVersionSharedTestSources,
       VarHandleTestSources.settings,
+      // Exported methods with vectors do not link for RISC-V
+      Test / unmanagedSources := Def.uncached {
+        val sources = (Test / unmanagedSources).value
+        val arch = nativeConfig.value.targetTriple.getOrElse(sys.props("os.arch"))
+        sources.filterNot(arch.startsWith("riscv") && _.getName == "SimdExportedTest.scala")
+      },
       nativeConfig ~= { c =>
         c.withLinkStubs(true)
           .withEmbedResources(true)

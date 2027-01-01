@@ -46,12 +46,13 @@ private[scalanative] object TargetFeatures {
    *  one register, and use with every operation.
    */
   def vectorSize(implicit config: Config): Int = {
-    def hasAllOf(features: String*) =
-      targets(X86) && features.forall(guaranteed(_))
+    def hasAllOf(arch: Architecture)(features: String*) =
+      targets(arch) && features.forall(guaranteed(_))
     // The same as in `Simd.best`. The first versions of AVX and AVX-512 do not have
     // all types of lanes
-    if (hasAllOf("avx512f", "avx512bw", "avx512dq", "avx512vl", "fma")) 64
-    else if (hasAllOf("avx2", "fma")) 32
+    if (hasAllOf(X86)("avx512f", "avx512bw", "avx512dq", "avx512vl", "fma") ||
+        hasAllOf(RiscV)("v", "zvl512b")) 64
+    else if (hasAllOf(X86)("avx2", "fma") || hasAllOf(RiscV)("v", "zvl256b")) 32
     else 16
   }
 
@@ -65,7 +66,8 @@ private[scalanative] object TargetFeatures {
       case TargetArch.x86 | TargetArch.x86_64 => arch == X86
       case TargetArch.aarch64 | TargetArch.aarch64_be | TargetArch.aarch64_32 =>
         arch == AArch64
-      case _ => false
+      case TargetArch.riscv32 | TargetArch.riscv64 => arch == RiscV
+      case _                                       => false
     }
   }
 

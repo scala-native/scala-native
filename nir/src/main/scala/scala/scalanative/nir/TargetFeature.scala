@@ -196,7 +196,54 @@ private[scalanative] object TargetFeature {
     )
   }
 
-  final val Architectures: Seq[Architecture] = Seq(X86, AArch64)
+  /** Both 32-bit and 64-bit. Numbers of bits are the ones of the key IMA_EXT_0
+   *  of riscv_hwprobe in Linux.
+   */
+  case object RiscV extends Architecture("riscv") {
+    // The same order as in cpuFeatures.c
+    private val ExtensionsLow = new Word(1)
+    private val ExtensionsHigh = new Word(2)
+    // 2 * VLEN - 1, so the bit N is set if registers have at least N bits
+    private val VectorBits = new Word(3)
+
+    // Programs can use vectors
+    private final val Vectors = 0x1
+
+    import Name.RiscV._
+    val detections: Map[String, Detection] = Map(
+      v -> ExtensionsLow(2).needsOsState(Vectors),
+      zba -> ExtensionsLow(3),
+      zbb -> ExtensionsLow(4),
+      zbs -> ExtensionsLow(5),
+      zbc -> ExtensionsLow(7),
+      zbkb -> ExtensionsLow(8),
+      zbkc -> ExtensionsLow(9),
+      zbkx -> ExtensionsLow(10),
+      zknd -> ExtensionsLow(11),
+      zkne -> ExtensionsLow(12),
+      zknh -> ExtensionsLow(13),
+      zksed -> ExtensionsLow(14),
+      zksh -> ExtensionsLow(15),
+      zvbb -> ExtensionsLow(17).needsOsState(Vectors),
+      zvbc -> ExtensionsLow(18).needsOsState(Vectors),
+      zvkb -> ExtensionsLow(19).needsOsState(Vectors),
+      zvkg -> ExtensionsLow(20).needsOsState(Vectors),
+      zvkned -> ExtensionsLow(21).needsOsState(Vectors),
+      zvknha -> ExtensionsLow(22).needsOsState(Vectors),
+      zvknhb -> ExtensionsLow(23).needsOsState(Vectors),
+      zvksed -> ExtensionsLow(24).needsOsState(Vectors),
+      zvksh -> ExtensionsLow(25).needsOsState(Vectors),
+      zfh -> ExtensionsLow(27),
+      zfhmin -> ExtensionsLow(28),
+      zvfh -> ExtensionsLow(30).needsOsState(Vectors),
+      zfa -> ExtensionsHigh(0),
+      zicond -> ExtensionsHigh(3),
+      zvl256b -> VectorBits(8).needsOsState(Vectors),
+      zvl512b -> VectorBits(9).needsOsState(Vectors)
+    )
+  }
+
+  final val Architectures: Seq[Architecture] = Seq(X86, AArch64, RiscV)
 
   /** Matches names with a prefix of a known architecture. LLVM names can have
    *  dots too, `sse4.1` has no prefix.

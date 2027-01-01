@@ -148,3 +148,22 @@ jobs:
           max_attempts: 3
           retry_on: error
           command: ./ci-docker/run-test-gha.sh "scala-native-testing:${{ matrix.arch }}"
+
+      # The CPU that QEMU emulates by default has vectors of 128 bits
+      - name: Test other sizes of vectors
+        if: matrix.arch == 'linux-riscv64'
+        env:
+          TEST_COMMAND: >
+            set tests.forBinaryVersion("${{ matrix.scala }}")/${{env.set-native-config}};
+            set tests.forBinaryVersion("${{ matrix.scala }}")/Test/envVars += "QEMU_CPU" -> "rv64,v=false";
+            tests${{env.project-version}}/testOnly *CpuFeaturesTest *.simd.* *.ContinuationsTest;
+            set tests.forBinaryVersion("${{ matrix.scala }}")/Test/envVars += "QEMU_CPU" -> "rv64,v=true,vlen=256";
+            tests${{env.project-version}}/testOnly *CpuFeaturesTest *.simd.* *.ContinuationsTest;
+            set tests.forBinaryVersion("${{ matrix.scala }}")/Test/envVars += "QEMU_CPU" -> "rv64,v=true,vlen=512";
+            tests${{env.project-version}}/testOnly *CpuFeaturesTest *.simd.* *.ContinuationsTest
+        uses: nick-fields/retry@v4
+        with:
+          timeout_minutes: 90
+          max_attempts: 3
+          retry_on: error
+          command: ./ci-docker/run-test-gha.sh "scala-native-testing:${{ matrix.arch }}"

@@ -11,6 +11,7 @@ class TargetFeatureSuite {
     assertEquals(Some(X86 -> "sse4.1"), parsed("x86.sse4.1"))
     assertEquals(Some(X86 -> "avx512f"), parsed("x86.avx512f"))
     assertEquals(Some(AArch64 -> "sha2"), parsed("aarch64.sha2"))
+    assertEquals(Some(RiscV -> "zvl256b"), parsed("riscv.zvl256b"))
     // LLVM names have dots
     assertEquals(None, parsed("sse4.1"))
     assertEquals(None, parsed("sha2"))
@@ -22,6 +23,9 @@ class TargetFeatureSuite {
     assertEquals(Some(Detection(1, 0x1, 0)), detection("x86.sse3"))
     assertEquals(Some(Detection(3, 0x20, 0x6)), detection("x86.avx2"))
     assertEquals(Some(Detection(1, 0x18, 0)), detection("aarch64.aes"))
+    assertEquals(Some(Detection(1, 0x4, 0x1)), detection("riscv.v"))
+    assertEquals(Some(Detection(1, 0x10, 0)), detection("riscv.zbb"))
+    assertEquals(Some(Detection(3, 0x100, 0x1)), detection("riscv.zvl256b"))
     assertEquals(None, detection("sse3"))
     assertEquals(None, detection("x86.sha2"))
     for {

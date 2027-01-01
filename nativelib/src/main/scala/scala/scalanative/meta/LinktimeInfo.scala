@@ -164,9 +164,10 @@ object LinktimeInfo {
      *  register of every CPU the program is compiled for. It is the best size
      *  for code without [[scala.scalanative.annotation.targetFeatures]].
      *
-     *  It is 16 unless options such as `-march` enable AVX2 and FMA, or
-     *  AVX-512, also for targets without registers of vectors. The CPU that
-     *  runs the program can have larger ones, see [[CpuFeatures]].
+     *  It is 16 unless options such as `-march` enable AVX2 and FMA, AVX-512,
+     *  or larger registers of RISC-V, also for targets without registers of
+     *  vectors. The CPU that runs the program can have larger ones, see
+     *  [[CpuFeatures]].
      */
     @resolvedAtLinktime("scala.scalanative.meta.linktimeinfo.target.vectorSize")
     def vectorSize: Int = resolved

@@ -42,10 +42,10 @@ target.
 `@targetFeatures` takes one or more names, which have to be constants:
 
 - constants of `scala.scalanative.annotation.TargetFeature`, listed below,
-- other features of these architectures, by the name that LLVM uses with `x86.`
-  or `aarch64.` before it: `"x86.amx-tile"`,
+- other features of these architectures, by the name that LLVM uses with `x86.`,
+  `aarch64.` or `riscv.` before it: `"x86.amx-tile"`,
 - names without a prefix, passed to LLVM on every architecture. Use them for
-  architectures other than x86 and AArch64.
+  architectures other than x86, AArch64 and RISC-V.
 
 Features of other architectures than the target's are skipped. There is no way
 to disable a feature.
@@ -61,7 +61,7 @@ may be killed by an illegal instruction. The method:
 - has to have a body: it can't be abstract or `extern`.
 - can take, return and pass [vectors](simd.md) by value only on AArch64, and up
   to 128 bits on x86-64. In other cases the way of passing them depends on the
-  features, see [Wide vectors](simd.md#wide-vectors).
+  features, see [Passing vectors](simd.md#passing-vectors).
 
 ## Checking the CPU
 
@@ -96,14 +96,15 @@ inside of it. The operating system has to support the feature too: `X86.avx2` is
 
 The answer is `false` if the system does not tell which features the CPU has.
 On x86 it is always known. On AArch64 it is known on Linux, Android, macOS,
-Windows, FreeBSD, and OpenBSD since 7.6. Older versions of these systems do not
-report the features that they do not know.
+Windows, FreeBSD, and OpenBSD since 7.6. On RISC-V it is known on Linux since
+6.5. Older versions of these systems do not report the features that they do not
+know.
 
 ## Features
 
 Constants have the names that LLVM uses, without dots and dashes: `X86.sse42`
 is `sse4.2`, and `AArch64.rcpcImmo` is `rcpc-immo`. `X86` covers both 32-bit and
-64-bit CPUs.
+64-bit CPUs, and so does `RiscV`.
 
 | `X86`                    | Constants                                        |
 |--------------------------|--------------------------------------------------|
@@ -126,6 +127,19 @@ is `sse4.2`, and `AArch64.rcpcImmo` is `rcpc-immo`. `X86` covers both 32-bit and
 | Atomics                  | `lse`, `lse2`, `rcpc`, `rcpcImmo`                |
 | Memory                   | `mops`, `ccpp`, `ccdp`                           |
 | Security and system      | `pauth`, `bti`, `mte`, `dit`, `sb`, `wfxt` |
+
+| `RiscV`                  | Constants                                        |
+|--------------------------|--------------------------------------------------|
+| Vectors                  | `v`, `zvl256b`, `zvl512b`, `zvfh`, `zvbb`        |
+| Cryptography of vectors  | `zvkb`, `zvbc`, `zvkg`, `zvkned`, `zvknha`, `zvknhb`, `zvksed`, `zvksh` |
+| Integers and bits        | `zba`, `zbb`, `zbs`, `zbc`, `zbkb`, `zbkc`, `zbkx`, `zicond` |
+| Cryptography             | `zknd`, `zkne`, `zknh`, `zksed`, `zksh`          |
+| Floating point numbers   | `zfh`, `zfhmin`, `zfa`                           |
+
+`RiscV.v` has registers of 128 bits or more. `zvl256b` and `zvl512b` tell that they
+have at least 256 or 512 bits, but do not enable vectors, so use them with `v`:
+`@targetFeatures(RiscV.v, RiscV.zvl256b)`. Checks for `v` are `false` if Linux does
+not let the program use vectors.
 
 Features that a program has to turn on first, such as AMX, can be used with
 `@targetFeatures` but can't be checked for.

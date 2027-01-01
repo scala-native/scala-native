@@ -217,6 +217,12 @@ sealed trait Config {
   private[scalanative] lazy val targetsX86_64: Boolean =
     compilerConfig.configuredOrDetectedTriple.arch == TargetTriple.Arch.x86_64
 
+  private[scalanative] lazy val targetsRiscV: Boolean =
+    compilerConfig.configuredOrDetectedTriple.arch match {
+      case TargetTriple.Arch.riscv32 | TargetTriple.Arch.riscv64 => true
+      case _                                                     => false
+    }
+
   private[scalanative] lazy val targetsArm32: Boolean = {
     import TargetTriple.Arch._
     Seq(arm, armeb, thumb, thumbeb)

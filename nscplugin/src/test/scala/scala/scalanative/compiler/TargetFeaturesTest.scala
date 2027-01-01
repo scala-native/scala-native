@@ -131,7 +131,8 @@ class TargetFeaturesTest {
 
   @Test def constantsCanBeChecked(): Unit = Seq(
     TargetFeature.X86 -> constantsOf(annotation.TargetFeature.X86),
-    TargetFeature.AArch64 -> constantsOf(annotation.TargetFeature.AArch64)
+    TargetFeature.AArch64 -> constantsOf(annotation.TargetFeature.AArch64),
+    TargetFeature.RiscV -> constantsOf(annotation.TargetFeature.RiscV)
   ).foreach {
     case (arch, constants) =>
       val (names, values) = constants.unzip

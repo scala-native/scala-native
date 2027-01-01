@@ -54,9 +54,12 @@ class TargetFeaturesTest extends CodeGenSpec {
         """|object Test {
            |  @noinline @targetFeatures(AArch64.sha2, X86.sha, "x86.sse4.1")
            |  def featured(n: Int): Int = n
+           |  @noinline @targetFeatures(RiscV.v, RiscV.zvl256b)
+           |  def withVectors(n: Int): Int = n
            |  @noinline def plain(n: Int): Int = n
            |  def main(args: Array[String]): Unit =
-           |    println(featured(args.length) + plain(args.length))
+           |    println(featured(args.length) + withVectors(args.length) +
+           |      plain(args.length))
            |}"""
       ),
       setupConfig = config(triple, options).andThen(_.withLTO(lto))
@@ -83,10 +86,25 @@ class TargetFeaturesTest extends CodeGenSpec {
     assertTrue(withOptions.toString, withOptions("+bmi2"))
   }
 
+  @Test def attributesOfMethodsOnRiscV(): Unit = {
+    def enabled(options: String*): Seq[String] =
+      featuresOf(llvmIR(RiscV, options = options), "11withVectors")
+        .fold(Seq.empty[String])(_.split(',').toSeq)
+    val features = enabled()
+    assertTrue(
+      features.toString,
+      Seq("+d", "+v", "+zvl256b").forall(features.contains)
+    )
+    // Features that come later win
+    val withV = enabled("-march=rv64gcv")
+    assertTrue(withV.toString, withV.lastOption.contains("+zvl256b"))
+    assertEquals(Nil, enabled("-march=rv64gcv_zvl512b"))
+  }
+
   @Test def noAttributeWithoutFeatures(): Unit = {
     // Every feature belongs to another architecture
-    val riscv = llvmIR(RiscV)
-    assertFalse(riscv.contains("\"target-features\""))
+    assertEquals(None, featuresOf(llvmIR(RiscV), "8featured"))
+    assertEquals(None, featuresOf(llvmIR(Arm), "11withVectors"))
     // Every CPU of the target has the features
     val options = Seq("-march=armv8-a+sha2")
     assertFalse(llvmIR(Arm, options = options).contains("\"target-features\""))
@@ -232,12 +250,31 @@ class TargetFeaturesTest extends CodeGenSpec {
   }
 
   @Test def vectorSizeOfTarget(): Unit = {
-    def check(options: String*)(expected: Int): Unit =
-      assertLinked(config(X86, options))(
+    def check(triple: String, options: String*)(expected: Int): Unit =
+      assertLinked(config(triple, options))(
         s"LinktimeInfo.target.vectorSize == $expected" -> Linked.Fast
       )
-    check("-march=x86-64-v3")(32)
-    check("-march=x86-64-v4")(64)
+    check(X86, "-march=x86-64-v3")(32)
+    check(X86, "-march=x86-64-v4")(64)
+    check(RiscV, "-march=rv64gcv")(16)
+    check(RiscV, "-march=rv64gc_zvl256b")(16)
+    check(RiscV, "-march=rv64gcv_zvl256b")(32)
+    check(RiscV, "-march=rv64gcv_zvl512b")(64)
+  }
+
+  @Test def checksOfRiscV(): Unit = {
+    import Linked._
+    val vectors = "CpuFeatures.has(RiscV.v)"
+    val of256 = "CpuFeatures.hasAllOf(RiscV.v, RiscV.zvl256b)"
+    Seq(Arm, X86).foreach { triple =>
+      assertLinked(config(triple))(vectors -> Portable, of256 -> Portable)
+    }
+    assertLinked(config(RiscV))(vectors -> Both, of256 -> Both)
+    assertLinked(config(RiscV, Seq("-march=rv64gcv")))(
+      vectors -> Fast,
+      of256 -> Both
+    )
+    assertLinked(config(RiscV, Seq("-march=rv64gcv_zvl512b")))(of256 -> Fast)
   }
 
   @Test def checksInConditions(): Unit = {
@@ -371,10 +408,18 @@ class TargetFeaturesTest extends CodeGenSpec {
       Set("avxifma", "avxneconvert", "avxvnniint8", "cmpccxadd") ++
         Set("prefetchi", "cssc", "sme2", "sme-f64f64", "sme-i16i64") ++
         Set("avxvnniint16", "sha512", "sm3", "sm4")
+    // Before they had `experimental-` in names
+    val riscVAddedUntil18 = Set("zvfh", "zvbb", "zvkb", "zvbc", "zvkg") ++
+      Set("zvkned", "zvknha", "zvknhb", "zvksed", "zvksh", "zicond", "zfa")
+    val hasRiscV = Process(
+      Seq(Discover.clang().toString, "-print-targets")
+    ).!!.contains("riscv64")
     for {
       (arch, triples) <- Seq(
         TargetFeature.X86 -> Seq(X86, X86_32),
-        TargetFeature.AArch64 -> Seq(Arm)
+        TargetFeature.AArch64 -> Seq(Arm),
+        // Clang of Xcode can't compile for it
+        TargetFeature.RiscV -> Seq(RiscV).filter(_ => hasRiscV)
       )
       triple <- triples
     } {
@@ -384,7 +429,10 @@ class TargetFeaturesTest extends CodeGenSpec {
       assertTrue(triple, unknown.contains(Unknown))
       // The newest for each architecture
       val isOld = unknown("avxvnniint16") || unknown("cssc")
-      val allowed = if (isOld) addedIn16Or17 else Set.empty[String]
+      val allowed =
+        if (isOld) addedIn16Or17
+        else if (unknown("zvbb")) riscVAddedUntil18
+        else Set.empty[String]
       assertEquals(triple, Set.empty, unknown - Unknown -- allowed)
     }
   }

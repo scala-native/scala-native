@@ -216,4 +216,93 @@ object TargetFeature {
     final val sb = "aarch64.sb"
     final val wfxt = "aarch64.wfxt"
   }
+
+  /** Features of RISC-V, names of its extensions */
+  object RiscV {
+
+    /** Vectors, in registers of at least 128 bits */
+    final val v = "riscv.v"
+
+    /** Registers of vectors have at least 256 bits. It does not enable vectors,
+     *  use it together with [[v]].
+     */
+    final val zvl256b = "riscv.zvl256b"
+
+    /** Registers of vectors have at least 512 bits. It does not enable vectors,
+     *  use it together with [[v]].
+     */
+    final val zvl512b = "riscv.zvl512b"
+
+    /** Arithmetic of vectors of half-precision floating point numbers */
+    final val zvfh = "riscv.zvfh"
+
+    /** Manipulation of bits in vectors */
+    final val zvbb = "riscv.zvbb"
+
+    /** Subset of [[zvbb]] used by cryptography */
+    final val zvkb = "riscv.zvkb"
+
+    /** Carry-less multiplication of vectors */
+    final val zvbc = "riscv.zvbc"
+
+    /** GHASH, used by AES-GCM */
+    final val zvkg = "riscv.zvkg"
+
+    /** AES of vectors */
+    final val zvkned = "riscv.zvkned"
+
+    /** SHA-256 of vectors */
+    final val zvknha = "riscv.zvknha"
+
+    /** SHA-256 and SHA-512 of vectors */
+    final val zvknhb = "riscv.zvknhb"
+
+    /** SM4 of vectors */
+    final val zvksed = "riscv.zvksed"
+
+    /** SM3 of vectors */
+    final val zvksh = "riscv.zvksh"
+
+    /** Shifts with addition, for addresses */
+    final val zba = "riscv.zba"
+
+    /** Counts of bits, minimum and maximum, rotations */
+    final val zbb = "riscv.zbb"
+
+    /** Operations on single bits */
+    final val zbs = "riscv.zbs"
+
+    /** Carry-less multiplication */
+    final val zbc = "riscv.zbc"
+    final val zbkb = "riscv.zbkb"
+    final val zbkc = "riscv.zbkc"
+    final val zbkx = "riscv.zbkx"
+
+    /** Conditional operations on integers */
+    final val zicond = "riscv.zicond"
+
+    /** Decryption of AES */
+    final val zknd = "riscv.zknd"
+
+    /** Encryption of AES */
+    final val zkne = "riscv.zkne"
+
+    /** SHA-256 and SHA-512 */
+    final val zknh = "riscv.zknh"
+
+    /** SM4 */
+    final val zksed = "riscv.zksed"
+
+    /** SM3 */
+    final val zksh = "riscv.zksh"
+
+    /** Arithmetic of half-precision floating point numbers */
+    final val zfh = "riscv.zfh"
+
+    /** Conversions of half-precision floating point numbers */
+    final val zfhmin = "riscv.zfhmin"
+
+    /** Additional floating point instructions, such as rounding */
+    final val zfa = "riscv.zfa"
+  }
 }
