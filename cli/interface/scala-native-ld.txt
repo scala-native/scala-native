@@ -26,6 +26,7 @@
 --no-optimize : flag
 --embed-resources-include : value **/*.txt
 --embed-resources-exclude : value **/*.txt
+--embed-resources-merge : value **/*.conf=concat
 --embed-resources : flag
 --incremental-compilation : flag
 --emit-textual-ir : boolean

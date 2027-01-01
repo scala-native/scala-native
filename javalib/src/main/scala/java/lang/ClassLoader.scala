@@ -20,11 +20,9 @@ class ClassLoader protected (parent: ClassLoader) {
     else ResourceHandler.urlOf("/" + name)
 
   @throws[IOException]
-  def getResources(name: String): Enumeration[URL] = {
-    val url = getResource(name)
-    if (url == null) Collections.emptyEnumeration[URL]()
-    else Collections.enumeration(Collections.singletonList(url))
-  }
+  def getResources(name: String): Enumeration[URL] =
+    if (name.startsWith("/")) Collections.emptyEnumeration[URL]()
+    else Collections.enumeration(ResourceHandler.urlsOf("/" + name))
 
   /** @since JDK 9 */
   def resources(name: String): Stream[URL] = {
