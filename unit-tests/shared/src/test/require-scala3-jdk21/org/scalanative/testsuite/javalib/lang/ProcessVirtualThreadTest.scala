@@ -76,6 +76,8 @@ class ProcessVirtualThreadTest {
   }
 
   @Test def closeReleasesVirtualReader(): Unit = {
+    // On Linux the JDK leaves a read blocked after the close.
+    assumeFalse("Scala Native behaviour", executingInJVM)
     val p = start("sleep", LongSleep)
     val in = p.getInputStream()
     val reader = new VBlocked(in.read())

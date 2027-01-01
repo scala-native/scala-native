@@ -114,6 +114,8 @@ class ProcessPipeTest {
   }
 
   @Test def closeReleasesBlockedReader(): Unit = {
+    // On Linux the JDK leaves a read blocked after the close.
+    assumeFalse("Scala Native behaviour", executingInJVM)
     val p = start(new ProcessBuilder("sleep", LongSleep))
     val in = p.getInputStream()
     val reader = new Blocked("reader")(in.read())
@@ -130,6 +132,8 @@ class ProcessPipeTest {
   private def destroyReleasesReader(
       stream: Process => InputStream
   )(destroy: Process => Unit): Unit = {
+    // On Linux the JDK leaves a read blocked after the close.
+    assumeFalse("Scala Native behaviour", executingInJVM)
     val p = start(sh(s"sleep $LongSleep & echo $$!; exec sleep $LongSleep"))
     val pid = readLine(p.getInputStream())
     var held = false
