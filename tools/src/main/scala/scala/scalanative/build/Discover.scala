@@ -2,10 +2,11 @@ package scala.scalanative
 package build
 
 import java.io.{File, IOException}
+import java.nio.file.attribute.{BasicFileAttributes, FileTime}
 import java.nio.file.{Files, LinkOption, Path, Paths}
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
-import scala.reflect.ClassTag
 import scala.sys.process._
 import scala.util.Try
 
@@ -112,7 +113,7 @@ object Discover {
    *  `SCALANATIVE_LINKING_OPTIONS`.
    */
   def linkingOptions(): Seq[String] = {
-    val llvmLibDirs =
+    def llvmLibDirs =
       Try(Process(s"$llvmConfigCLI --libdir").lineStream_!.toSeq)
         .getOrElse(Seq.empty)
 
@@ -135,7 +136,7 @@ object Discover {
 
   private[scalanative] def defaultLinkingOptions(
       libDirs: Seq[String],
-      llvmLibDirs: Seq[String],
+      llvmLibDirs: => Seq[String],
       targetsMac: Boolean,
       extraOptions: String = ""
   ): Seq[String] = {
@@ -155,9 +156,7 @@ object Discover {
       isApple: Boolean
   )
   private def clangInfo(implicit config: NativeConfig): ClangInfo =
-    cache("clang-info") { config =>
-      clangInfo(config.clang, config.targetOptions)
-    }
+    clangInfo(config.clang, config.targetOptions)
 
   /* The target options make clang report, in its normalized form, the triple
    * they select instead of its default one.
@@ -165,6 +164,63 @@ object Discover {
   private def clangInfo(
       clang: Path,
       targetOptions: Seq[String] = Nil
+  ): ClangInfo =
+    clangProbes
+      .computeIfAbsent(
+        (clang.abs, targetOptions, BinaryVersion.of(clang)),
+        _ => new ClangProbe(clang, targetOptions)
+      )
+      .info
+
+  /* Kept for the life of the JVM. Configs of one build differ in options that
+   * do not change the answers of clang, which are the same for all of them.
+   */
+  private val clangProbes =
+    new ConcurrentHashMap[
+      (String, Seq[String], Option[BinaryVersion]),
+      ClangProbe
+    ]
+
+  /* Runs clang outside of the map, so that only threads with the same question
+   * wait for it. A lazy val that fails is evaluated again by the next use.
+   */
+  private class ClangProbe(clang: Path, targetOptions: Seq[String]) {
+    lazy val info: ClangInfo = runClang(clang, targetOptions)
+  }
+
+  /** Tells whether the binary behind a path was replaced */
+  private case class BinaryVersion(path: Path, size: Long, modified: FileTime)
+  private object BinaryVersion {
+
+    /** None if there is no such file */
+    def of(binary: Path): Option[BinaryVersion] =
+      try {
+        val path = binary.toRealPath()
+        val attrs = Files.readAttributes(path, classOf[BasicFileAttributes])
+        Some(BinaryVersion(path, attrs.size(), attrs.lastModifiedTime()))
+      } catch { case _: IOException => None }
+  }
+
+  /** Might `binary` start another compiler without a change of its own? True
+   *  for the clang of macOS, which runs the one of the selected Xcode, for
+   *  ccache and for scripts.
+   */
+  private[build] def isCompilerLauncher(binary: Path): Boolean =
+    try {
+      val path = binary.toRealPath()
+      def isScript = {
+        val in = Files.newInputStream(path)
+        try in.read() == '#' && in.read() == '!'
+        finally in.close()
+      }
+      (Platform.isMac && path.startsWith("/usr/bin")) ||
+        !path.getFileName().toString().startsWith("clang") ||
+        isScript
+    } catch { case _: IOException => true }
+
+  private def runClang(
+      clang: Path,
+      targetOptions: Seq[String]
   ): ClangInfo = {
     val versionCommand = (clang.abs +: targetOptions) :+ "--version"
     val cmdString = versionCommand.mkString(" ")
@@ -206,12 +262,18 @@ object Discover {
   }
 
   /** Tests whether the clang compiler is greater or equal to the minumum
-   *  version required.
+   *  version required. Called when clang is discovered and at the start of each
+   *  build, so this is where a compiler that might have changed unnoticed is
+   *  asked again.
    */
   private[scalanative] def checkClangVersion(
       pathToClangBinary: Path,
       logger: Logger
   ): Unit = {
+    if (isCompilerLauncher(pathToClangBinary)) {
+      val path = pathToClangBinary.abs
+      clangProbes.keySet().removeIf(_._1 == path)
+    }
     val ClangInfo(majorVersion, version, _, _) = clangInfo(pathToClangBinary)
     resetWarningOnClangChange(pathToClangBinary)
     checkClangVersion(
@@ -287,23 +349,23 @@ object Discover {
   ): Path = {
     val binPath = envPath.flatMap(sys.env.get(_))
 
-    val command: Seq[String] = {
+    val path =
       if (Platform.isWindows) {
         val binName = s"${binaryName}.exe"
         val arg = binPath.fold(binName)(p => s"$p:$binName")
-        Seq("where", arg)
-      } else {
-        val arg = binPath.fold(binaryName) { p =>
-          Paths.get(p, binaryName).toString()
-        }
-        Seq("which", arg)
-      }
-    }
-
-    val path = Process(command)
-      .lineStream_!(silentLogger())
-      .map { p => Paths.get(p) }
-      .headOption
+        Process(Seq("where", arg))
+          .lineStream_!(silentLogger())
+          .map { p => Paths.get(p) }
+          .headOption
+      } else
+        which(
+          binaryName,
+          binPath
+            .filter(_.nonEmpty)
+            .map(Seq(_))
+            .getOrElse(getenv("PATH").toSeq.flatMap(_.split(':')))
+        )
+    path
       .getOrElse {
         val envMessage = envPath
           .map(envPath => s"or via '$envPath' environment variable")
@@ -313,8 +375,13 @@ object Discover {
               |Please refer to ($docSetup)""".stripMargin
         )
       }
-    path
   }
+
+  /** The program that `which` of Unix finds, without starting a process */
+  private[build] def which(program: String, dirs: Seq[String]): Option[Path] =
+    dirs.iterator
+      .map(Paths.get(_, program))
+      .find(p => Files.isRegularFile(p) && Files.isExecutable(p))
 
   private[scalanative] def discover(binaryName: String, envPath: String): Path =
     discover(binaryName, Some(envPath))
@@ -331,9 +398,8 @@ object Discover {
    */
   def targetTriple(clang: Path): String = clangInfo(clang).targetTriple
 
-  def targetTriple(implicit config: NativeConfig) = cache("target-triple") {
-    _ => clangInfo.targetTriple
-  }
+  def targetTriple(implicit config: NativeConfig): String =
+    clangInfo.targetTriple
 
   private def silentLogger(): ProcessLogger =
     ProcessLogger(_ => (), _ => ())
@@ -347,8 +413,6 @@ object Discover {
   private[scalanative] def compactUnwindOptOut: Boolean =
     getenv("SCALANATIVE_COMPACT_UNWIND").contains("0")
 
-  private object cache extends ContextBasedCache[NativeConfig, String, AnyRef]
-
   private[scalanative] object features {
     import FeatureSupport._
 
@@ -361,26 +425,22 @@ object Discover {
     def compactUnwindNonCanonical(implicit
         config: NativeConfig
     ): FeatureSupport =
-      cache("compact-unwind-non-canonical") { _ =>
-        try {
-          if (compactUnwindOptOut) Unavailable
-          else if (clangInfo.majorVersion < 17) Unavailable
-          else EnabledWithFlag("-femit-compact-unwind-non-canonical")
-        } catch {
-          case ex: Exception => Unavailable
-        }
+      try {
+        if (compactUnwindOptOut) Unavailable
+        else if (clangInfo.majorVersion < 17) Unavailable
+        else EnabledWithFlag("-femit-compact-unwind-non-canonical")
+      } catch {
+        case ex: Exception => Unavailable
       }
 
     /** The `llvm.threadlocal.address` intrinsic of LLVM 16, Apple clang 15 */
     def threadLocalAddress(implicit config: NativeConfig): FeatureSupport =
-      cache("thread-local-address") { _ =>
-        try {
-          val info = clangInfo
-          if (info.majorVersion >= (if (info.isApple) 15 else 16)) Enabled
-          else Unavailable
-        } catch {
-          case ex: Exception => Unavailable
-        }
+      try {
+        val info = clangInfo
+        if (info.majorVersion >= (if (info.isApple) 15 else 16)) Enabled
+        else Unavailable
+      } catch {
+        case ex: Exception => Unavailable
       }
 
     sealed trait FeatureSupport {
@@ -397,33 +457,6 @@ object Discover {
       case object Unavailable extends FeatureSupport
       case object Enabled extends FeatureSupport
       case class EnabledWithFlag(compilationFlag: String) extends FeatureSupport
-    }
-  }
-
-  private class ContextBasedCache[Ctx, Key, Value <: AnyRef] {
-    private val cachedValues = scala.collection.mutable.Map.empty[Key, Value]
-    private var lastContext: Ctx = _
-    def apply[T <: Value: ClassTag](
-        key: Key
-    )(resolve: Ctx => T)(implicit context: Ctx): T = synchronized {
-      lastContext match {
-        case `context` =>
-          val result = cachedValues.getOrElseUpdate(key, resolve(context))
-          // Make sure stored value has correct type in case of duplicate keys
-          val expectedType = implicitly[ClassTag[T]].runtimeClass
-          assert(
-            expectedType.isAssignableFrom(result.getClass),
-            s"unexpected type of result for entry: `$key`, got ${result
-                .getClass()}, expected $expectedType"
-          )
-          result.asInstanceOf[T]
-
-        case _ =>
-          // Context have changed
-          cachedValues.clear()
-          lastContext = context
-          this(key)(resolve) // retry with cleaned cached
-      }
     }
   }
 }
