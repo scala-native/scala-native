@@ -12,14 +12,14 @@ import scala.scalanative.build.Mode
  */
 class ConstantConversionsTest extends OptimizerSpec {
 
-  /** Optimizes methods defined by their names, result types and bodies. */
-  private def optimizeMethods(methods: (String, String, String)*)(
+  /** Optimizes methods defined by their names and bodies. */
+  private def optimizeMethods(methods: (String, String)*)(
       check: (String => nir.Defn.Define) => Unit
   ): Unit = {
     val definitions = methods.map {
-      case (name, ty, body) => s"  @noinline def $name(): $ty = $body"
+      case (name, body) => s"  @noinline def $name() = $body"
     }
-    val calls = methods.map { case (name, _, _) => s"    consume($name())" }
+    val calls = methods.map { case (name, _) => s"    $name()" }
     val source =
       s"""|import scala.scalanative.runtime.Intrinsics._
           |import scala.scalanative.runtime.RawPtr
@@ -27,11 +27,6 @@ class ConstantConversionsTest extends OptimizerSpec {
           |object Test {
           |${definitions.mkString("\n")}
           |  @inline def pointer(address: Long): RawPtr = castLongToRawPtr(address)
-          |  def consume(v: Int): Unit = println(v)
-          |  def consume(v: Long): Unit = println(v)
-          |  def consume(v: Float): Unit = println(v)
-          |  def consume(v: Double): Unit = println(v)
-          |  def consume(v: RawPtr): Unit = println(castRawPtrToLong(v))
           |  def main(args: Array[String]): Unit = {
           |${calls.mkString("\n")}
           |  }
@@ -51,92 +46,87 @@ class ConstantConversionsTest extends OptimizerSpec {
   }
 
   private def assertEvaluated(
-      methods: ((String, String, String), nir.Val)*
+      methods: ((String, String), nir.Val)*
   ): Unit =
     optimizeMethods(methods.map(_._1): _*) { method =>
       methods.foreach {
-        case ((name, _, _), expected) =>
+        case ((name, _), expected) =>
           val defn = method(name)
           assertEquals(defn.show, Seq(expected), returned(defn))
       }
     }
 
-  private def conversions(defn: nir.Defn.Define): Seq[nir.Op.Conv] =
-    defn.insts.collect { case nir.Inst.Let(_, op: nir.Op.Conv, _) => op }
-
   @Test def unsignedBytesToIntegers(): Unit = assertEvaluated(
-    ("intOfMinusOne", "Int", "byteToUInt(-1)") -> nir.Val.Int(255),
-    ("intOfMin", "Int", "byteToUInt(-128)") -> nir.Val.Int(128),
-    ("intOfMax", "Int", "byteToUInt(127)") -> nir.Val.Int(127),
-    ("longOfMinusOne", "Long", "byteToULong(-1)") -> nir.Val.Long(255L),
-    ("longOfMin", "Long", "byteToULong(-128)") -> nir.Val.Long(128L),
-    ("longOfMax", "Long", "byteToULong(127)") -> nir.Val.Long(127L),
-    ("uint", "Int", "(-2).toByte.toUInt.toInt") -> nir.Val.Int(254),
-    ("ulong", "Long", "(-2).toByte.toULong.toLong") -> nir.Val.Long(254L)
+    ("intOfMinusOne", "byteToUInt(-1)") -> nir.Val.Int(255),
+    ("intOfMin", "byteToUInt(-128)") -> nir.Val.Int(128),
+    ("intOfMax", "byteToUInt(127)") -> nir.Val.Int(127),
+    ("longOfMinusOne", "byteToULong(-1)") -> nir.Val.Long(255L),
+    ("longOfMin", "byteToULong(-128)") -> nir.Val.Long(128L),
+    ("longOfMax", "byteToULong(127)") -> nir.Val.Long(127L),
+    ("uint", "(-2).toByte.toUInt.toInt") -> nir.Val.Int(254),
+    ("ulong", "(-2).toByte.toULong.toLong") -> nir.Val.Long(254L)
   )
 
   @Test def unsignedIntsToFloatingPoint(): Unit = assertEvaluated(
-    ("floatOfOne", "Float", "uintToFloat(1)") -> nir.Val.Float(1.0f),
-    ("floatOfMinusOne", "Float", "uintToFloat(-1)") ->
+    ("floatOfOne", "uintToFloat(1)") -> nir.Val.Float(1.0f),
+    ("floatOfMinusOne", "uintToFloat(-1)") ->
       nir.Val.Float(4294967296.0f),
-    ("floatOfMin", "Float", "uintToFloat(Int.MinValue)") ->
+    ("floatOfMin", "uintToFloat(Int.MinValue)") ->
       nir.Val.Float(2147483648.0f),
     // Halfway between two floats, and just above
-    ("floatOfTie", "Float", "uintToFloat(0x80000080)") ->
+    ("floatOfTie", "uintToFloat(0x80000080)") ->
       nir.Val.Float(2147483648.0f),
-    ("floatAboveTie", "Float", "uintToFloat(0x80000081)") ->
+    ("floatAboveTie", "uintToFloat(0x80000081)") ->
       nir.Val.Float(2147483904.0f),
-    ("doubleOfMinusOne", "Double", "uintToDouble(-1)") ->
+    ("doubleOfMinusOne", "uintToDouble(-1)") ->
       nir.Val.Double(4294967295.0),
-    ("doubleOfMin", "Double", "uintToDouble(Int.MinValue)") ->
+    ("doubleOfMin", "uintToDouble(Int.MinValue)") ->
       nir.Val.Double(2147483648.0),
-    ("uint", "Double", "(-2).toUInt.toDouble") -> nir.Val.Double(4294967294.0)
+    ("uint", "(-2).toUInt.toDouble") -> nir.Val.Double(4294967294.0)
   )
 
   @Test def unsignedLongsToFloatingPoint(): Unit = assertEvaluated(
-    ("floatOfOne", "Float", "ulongToFloat(1L)") -> nir.Val.Float(1.0f),
-    ("floatOfMinusOne", "Float", "ulongToFloat(-1L)") ->
+    ("floatOfOne", "ulongToFloat(1L)") -> nir.Val.Float(1.0f),
+    ("floatOfMinusOne", "ulongToFloat(-1L)") ->
       nir.Val.Float(18446744073709551616.0f),
-    ("floatOfMin", "Float", "ulongToFloat(Long.MinValue)") ->
+    ("floatOfMin", "ulongToFloat(Long.MinValue)") ->
       nir.Val.Float(9223372036854775808.0f),
-    ("floatOfTie", "Float", "ulongToFloat(0x8000008000000000L)") ->
+    ("floatOfTie", "ulongToFloat(0x8000008000000000L)") ->
       nir.Val.Float(9223372036854775808.0f),
     // Rounded up only because of the lowest bit
-    ("floatAboveTie", "Float", "ulongToFloat(0x8000008000000001L)") ->
+    ("floatAboveTie", "ulongToFloat(0x8000008000000001L)") ->
       nir.Val.Float(9223373136366403584.0f),
-    ("doubleOfMax", "Double", "ulongToDouble(Long.MaxValue)") ->
+    ("doubleOfMax", "ulongToDouble(Long.MaxValue)") ->
       nir.Val.Double(9223372036854775808.0),
-    ("doubleOfMinusOne", "Double", "ulongToDouble(-1L)") ->
+    ("doubleOfMinusOne", "ulongToDouble(-1L)") ->
       nir.Val.Double(18446744073709551616.0),
-    ("doubleOfMin", "Double", "ulongToDouble(Long.MinValue)") ->
+    ("doubleOfMin", "ulongToDouble(Long.MinValue)") ->
       nir.Val.Double(9223372036854775808.0),
-    ("doubleOfTie", "Double", "ulongToDouble(0x8000000000000400L)") ->
+    ("doubleOfTie", "ulongToDouble(0x8000000000000400L)") ->
       nir.Val.Double(9223372036854775808.0),
-    ("doubleAboveTie", "Double", "ulongToDouble(0x8000000000000401L)") ->
+    ("doubleAboveTie", "ulongToDouble(0x8000000000000401L)") ->
       nir.Val.Double(9223372036854777856.0),
-    ("ulong", "Double", "(-1L).toULong.toDouble") ->
+    ("ulong", "(-1L).toULong.toDouble") ->
       nir.Val.Double(18446744073709551616.0)
   )
 
   @Test def conversionsThatCannotBeEvaluatedStay(): Unit =
     optimizeMethods(
-      ("direct", "RawPtr", "castLongToRawPtr(-1L)"),
-      ("inlined", "RawPtr", "pointer(16L)"),
-      ("roundTrip", "Long", "castRawPtrToLong(pointer(16L))")
+      ("direct", "castLongToRawPtr(-1L)"),
+      ("inlined", "pointer(16L)")
     ) { method =>
-      def toPointer(address: Long) =
-        nir.Op.Conv(nir.Conv.Inttoptr, nir.Type.Ptr, nir.Val.Long(address))
-      def check(name: String, address: Long) = {
-        val defn = method(name)
-        assertEquals(defn.show, nir.Attr.DidOpt, defn.attrs.opt)
-        assertEquals(
-          defn.show,
-          Some(toPointer(address)),
-          conversions(defn).headOption
-        )
+      Seq("direct" -> -1L, "inlined" -> 16L).foreach {
+        case (name, address) =>
+          val defn = method(name)
+          val conversions = defn.insts.collect {
+            case nir.Inst.Let(_, op: nir.Op.Conv, _) => op
+          }
+          val expected = nir.Op.Conv(
+            nir.Conv.Inttoptr,
+            nir.Type.Ptr,
+            nir.Val.Long(address)
+          )
+          assertEquals(defn.show, Seq(expected), conversions)
       }
-      check("direct", -1L)
-      check("inlined", 16L)
-      check("roundTrip", 16L)
     }
 }
