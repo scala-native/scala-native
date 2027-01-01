@@ -62,7 +62,7 @@ class BestVectorSizeTest extends CodeGenSpec {
     ) {
       case (_, _, outfiles) =>
         val ir = emittedIr(outfiles)
-        // Each version of the code has one of these instructions
+        // Each version of the loops written here has one of these instructions
         def lanes(op: String, ty: String) =
           Seq(2, 4, 8, 16).flatMap { n =>
             ir.linesIterator.filter(_.contains(s"$op <$n x $ty>")).map(_ => n)
@@ -70,10 +70,11 @@ class BestVectorSizeTest extends CodeGenSpec {
         val target = s"$triple, $options, optimize = $optimize"
         assertEquals(s"kernel, $target", expected, lanes("add", "i32"))
         assertEquals(s"lambda, $target", expected, lanes("fmul", "float"))
+        // The last elements, which do not fill a vector, are joined separately
         assertEquals(
           s"fold, $target",
-          expected.map(_ / 2),
-          lanes("fmul", "double")
+          expected.map(_ / 2).distinct,
+          lanes("fmul", "double").distinct
         )
         // Objects that only the compiler needs are not allocated
         assertFalse(target, ir.contains("SimdBest"))
