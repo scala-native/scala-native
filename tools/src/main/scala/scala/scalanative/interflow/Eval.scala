@@ -360,7 +360,7 @@ private[interflow] trait Eval { self: Interflow =>
           case value if conv == nir.Conv.Bitcast && isNoOpUpcast(value, ty) =>
             value
           case value if value.isCanonical =>
-            eval(conv, ty, value)
+            eval(conv, ty, value).getOrElse(combine(conv, ty, value))
           case value =>
             combine(conv, ty, value)
         }
@@ -989,32 +989,39 @@ private[interflow] trait Eval { self: Interflow =>
     }
   }
 
-  def eval(conv: nir.Conv, ty: nir.Type, value: nir.Val)(implicit
-      state: State
-  ): nir.Val = {
-    def bailOut =
-      throw BailOut(s"can't eval conv op: $conv[${ty.show}] ${value.show}")
-    conv match {
-      case _ if ty == value.ty                     => value
-      case nir.Conv.SSizeCast | nir.Conv.ZSizeCast =>
-        def size(ty: nir.Type) = ty match {
-          case nir.Type.Size =>
-            if (platform.is32Bit) 32 else 64
-          case i: nir.Type.FixedSizeI =>
-            i.width
-          case o =>
-            bailOut
-        }
-        val fromSize = size(value.ty)
-        val toSize = size(ty)
+  /** The result of a conversion of a constant, `None` if it is not known when
+   *  compiling.
+   */
+  private def eval(
+      conv: nir.Conv,
+      ty: nir.Type,
+      value: nir.Val
+  ): Option[nir.Val] = {
+    def evaluate(
+        result: PartialFunction[(nir.Val, nir.Type), nir.Val]
+    ): Option[nir.Val] = result.lift((value, ty))
 
-        if (fromSize == toSize) eval(nir.Conv.Bitcast, ty, value)
-        else if (fromSize > toSize) eval(nir.Conv.Trunc, ty, value)
-        else if (conv == nir.Conv.ZSizeCast) eval(nir.Conv.Zext, ty, value)
-        else eval(nir.Conv.Sext, ty, value)
+    conv match {
+      case _ if ty == value.ty                     => Some(value)
+      case nir.Conv.SSizeCast | nir.Conv.ZSizeCast =>
+        def size(ty: nir.Type): Option[Int] = ty match {
+          case nir.Type.Size          => Some(if (platform.is32Bit) 32 else 64)
+          case i: nir.Type.FixedSizeI => Some(i.width)
+          case _                      => None
+        }
+        for {
+          fromSize <- size(value.ty)
+          toSize <- size(ty)
+          sizedConv =
+            if (fromSize == toSize) nir.Conv.Bitcast
+            else if (fromSize > toSize) nir.Conv.Trunc
+            else if (conv == nir.Conv.ZSizeCast) nir.Conv.Zext
+            else nir.Conv.Sext
+          result <- eval(sizedConv, ty, value)
+        } yield result
 
       case nir.Conv.Trunc =>
-        (value, ty) match {
+        evaluate {
           case (nir.Val.Char(v), nir.Type.Byte)  => nir.Val.Byte(v.toByte)
           case (nir.Val.Short(v), nir.Type.Byte) => nir.Val.Byte(v.toByte)
           case (nir.Val.Int(v), nir.Type.Byte)   => nir.Val.Byte(v.toByte)
@@ -1029,10 +1036,13 @@ private[interflow] trait Eval { self: Interflow =>
           case (nir.Val.Size(v), nir.Type.Int) if !platform.is32Bit =>
             nir.Val.Int(v.toInt)
           case (nir.Val.Size(v), nir.Type.Char) => nir.Val.Char(v.toChar)
-          case _                                => bailOut
         }
       case nir.Conv.Zext =>
-        (value, ty) match {
+        evaluate {
+          case (nir.Val.Byte(v), nir.Type.Int) =>
+            nir.Val.Int(java.lang.Byte.toUnsignedInt(v))
+          case (nir.Val.Byte(v), nir.Type.Long) =>
+            nir.Val.Long(java.lang.Byte.toUnsignedLong(v))
           case (nir.Val.Char(v), nir.Type.Int) =>
             nir.Val.Int(v.toInt)
           case (nir.Val.Char(v), nir.Type.Long) =>
@@ -1047,11 +1057,9 @@ private[interflow] trait Eval { self: Interflow =>
             nir.Val.Size(java.lang.Integer.toUnsignedLong(v))
           case (nir.Val.Size(v), nir.Type.Long) if platform.is32Bit =>
             nir.Val.Long(java.lang.Integer.toUnsignedLong(v.toInt))
-          case _ =>
-            bailOut
         }
       case nir.Conv.Sext =>
-        (value, ty) match {
+        evaluate {
           case (nir.Val.Bool(v), _: nir.Type.FixedSizeI)
               if ty != nir.Type.Int128 =>
             nir.Val.integer(ty, if (v) -1 else 0)
@@ -1066,42 +1074,48 @@ private[interflow] trait Eval { self: Interflow =>
             nir.Val.Size(v.toLong)
           case (nir.Val.Size(v), nir.Type.Long) if platform.is32Bit =>
             nir.Val.Long(v.toInt.toLong)
-          case _ => bailOut
         }
       case nir.Conv.Fptrunc =>
-        (value, ty) match {
+        evaluate {
           case (nir.Val.Double(v), nir.Type.Float) => nir.Val.Float(v.toFloat)
-          case _                                   => bailOut
         }
       case nir.Conv.Fpext =>
-        (value, ty) match {
+        evaluate {
           case (nir.Val.Float(v), nir.Type.Double) => nir.Val.Double(v.toDouble)
-          case _                                   => bailOut
         }
       case nir.Conv.Fptoui =>
-        (value, ty) match {
+        evaluate {
           case (nir.Val.Float(v), nir.Type.Char)  => nir.Val.Char(v.toChar)
           case (nir.Val.Double(v), nir.Type.Char) => nir.Val.Char(v.toChar)
-          case _                                  => bailOut
         }
       case nir.Conv.Fptosi =>
-        (value, ty) match {
+        evaluate {
           case (nir.Val.Float(v), nir.Type.Int)   => nir.Val.Int(v.toInt)
           case (nir.Val.Double(v), nir.Type.Int)  => nir.Val.Int(v.toInt)
           case (nir.Val.Float(v), nir.Type.Long)  => nir.Val.Long(v.toLong)
           case (nir.Val.Double(v), nir.Type.Long) => nir.Val.Long(v.toLong)
-          case _                                  => bailOut
         }
       case nir.Conv.Uitofp =>
-        (value, ty) match {
+        evaluate {
           case (nir.Val.Char(v), nir.Type.Float) =>
             nir.Val.Float(v.toInt.toFloat)
           case (nir.Val.Char(v), nir.Type.Double) =>
             nir.Val.Double(v.toInt.toFloat)
-          case _ => bailOut
+          case (nir.Val.Int(v), nir.Type.Float) =>
+            nir.Val.Float(java.lang.Integer.toUnsignedLong(v).toFloat)
+          case (nir.Val.Int(v), nir.Type.Double) =>
+            nir.Val.Double(java.lang.Integer.toUnsignedLong(v).toDouble)
+          case (nir.Val.Long(v), nir.Type.Float) =>
+            nir.Val.Float(
+              if (v >= 0) v.toFloat else halfOfUnsigned(v).toFloat * 2
+            )
+          case (nir.Val.Long(v), nir.Type.Double) =>
+            nir.Val.Double(
+              if (v >= 0) v.toDouble else halfOfUnsigned(v).toDouble * 2
+            )
         }
       case nir.Conv.Sitofp =>
-        (value, ty) match {
+        evaluate {
           case (nir.Val.Byte(v), nir.Type.Float)   => nir.Val.Float(v.toFloat)
           case (nir.Val.Byte(v), nir.Type.Double)  => nir.Val.Double(v.toDouble)
           case (nir.Val.Short(v), nir.Type.Float)  => nir.Val.Float(v.toFloat)
@@ -1112,24 +1126,21 @@ private[interflow] trait Eval { self: Interflow =>
           case (nir.Val.Long(v), nir.Type.Double)  => nir.Val.Double(v.toDouble)
           case (nir.Val.Size(v), nir.Type.Float)   => nir.Val.Float(v.toFloat)
           case (nir.Val.Size(v), nir.Type.Double)  => nir.Val.Double(v.toDouble)
-          case _                                   => bailOut
         }
       case nir.Conv.Ptrtoint =>
-        (value, ty) match {
+        evaluate {
           case (nir.Val.Null, nir.Type.Long) => nir.Val.Long(0L)
           case (nir.Val.Null, nir.Type.Int)  => nir.Val.Int(0)
           case (nir.Val.Null, nir.Type.Size) => nir.Val.Size(0)
-          case _                             => bailOut
         }
       case nir.Conv.Inttoptr =>
-        (value, ty) match {
+        evaluate {
           case (nir.Val.Long(0L), nir.Type.Ptr) => nir.Val.Null
           case (nir.Val.Int(0L), nir.Type.Ptr)  => nir.Val.Null
           case (nir.Val.Size(0L), nir.Type.Ptr) => nir.Val.Null
-          case _                                => bailOut
         }
       case nir.Conv.Bitcast =>
-        (value, ty) match {
+        evaluate {
           case (value, ty) if value.ty == ty =>
             value
           case (nir.Val.Char(value), nir.Type.Short) =>
@@ -1154,11 +1165,14 @@ private[interflow] trait Eval { self: Interflow =>
             nir.Val.Size(value)
           case (nir.Val.Null, nir.Type.Ptr) =>
             nir.Val.Null
-          case _ =>
-            bailOut
         }
     }
   }
+
+  /** Half of an unsigned `value`. Its lowest bit tells whether any bit was
+   *  lost, so that a conversion to floating point rounds as the one of `value`.
+   */
+  private def halfOfUnsigned(value: Long): Long = (value >>> 1) | (value & 1)
 
   /** Lanes of a vector known when compiling. */
   private object ConstantLanes {
