@@ -239,7 +239,11 @@ class ClangProbesTest extends scala.scalanative.LinkerSpec {
         IO.write(defaultTarget, "x86_64-apple-darwin20.0.0")
 
         assertEquals("libtest.dylib", build(config))
-        assertTrue(Files.exists(dir.resolve("libtest.dylib")))
+        // Told apart by their paths, not only by the time of the build
+        Files.setLastModifiedTime(
+          config.artifactPath,
+          Files.getLastModifiedTime(dir.resolve("libtest.dylib"))
+        )
         assertEquals("libtest.dylib", build(config))
         assertEquals(0, skipped)
         // A config that detects the new target finds what was built

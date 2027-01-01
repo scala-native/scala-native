@@ -291,7 +291,7 @@ object Build {
     // skip the whole nativeLink process if the followings are unchanged since the previous build
     // - build configuration
     // - class paths' mtime
-    // - the output native binary ('s mtime)
+    // - the output native binary (path and mtime)
     // Since the NIR code is shipped in jars, we should be able to detect the changes in NIRs.
     // One thing we miss is, we cannot detect changes in c libraries somewhere in `/usr/lib`.
     // - settings of the garbage collector and unwind info in the environment of the build
@@ -304,6 +304,7 @@ object Build {
       Discover.compactUnwindOptOut,
       scalanative.codegen.ClassReference.switches,
       config.classPath.map(getLastModifiedChild(_)),
+      artifact,
       getLastModified(artifact)
     ).hashCode()
   }
