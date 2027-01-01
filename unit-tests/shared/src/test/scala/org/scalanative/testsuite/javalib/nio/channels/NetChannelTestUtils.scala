@@ -14,6 +14,9 @@ object NetChannelTestUtils {
   /** Upper bound for any wait in these tests, in milliseconds. */
   final val Bound = 20000L
 
+  /** Upper bound for a whole test, in milliseconds. */
+  final val TestBound = 300000L
+
   /** How long a thread is given to block before it is disturbed. */
   final val SettleMillis = 100L
 
@@ -143,6 +146,15 @@ object NetChannelTestUtils {
       if (ch.read(buf) < 0) fail(s"EOF after ${buf.position()} of $n bytes")
     }
     buf
+  }
+
+  /** Names, states and stacks (empty on Native) of the live threads. */
+  def threadDump(): String = {
+    val threads = new Array[Thread](256)
+    threads
+      .take(Thread.enumerate(threads))
+      .flatMap(t => s"${t.getName()}: ${t.getState()}" +: t.getStackTrace())
+      .mkString("\n")
   }
 
   def daemon(name: String)(body: => Unit): Thread =
