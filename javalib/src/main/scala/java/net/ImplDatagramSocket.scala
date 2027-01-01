@@ -3,19 +3,15 @@ package java.net
 import java.io.UncheckedIOException
 import java.nio.channels.DatagramChannel
 import java.util.concurrent.locks.ReentrantLock
-import java.util.{Collections, HashSet, Set => JSet}
-
-import scala.scalanative.nio.net.NetOptions
+import java.util.{Objects, Set => JSet}
 
 /* The delegate of a DatagramSocket over a DatagramSocketImpl (the factory's
  * or a user's). It keeps the java.net state and checks arguments; the impl
- * does the IO, with options through the int-keyed SocketOptions API. `lock`
+ * does the IO. The named accessors use the int-keyed SocketOptions API. `lock`
  * guards state changes and is never held across send or receive.
  */
 private[net] final class ImplDatagramSocket(impl: DatagramSocketImpl)
     extends DatagramSocket(null: DatagramSocket) {
-  import ImplDatagramSocket._
-
   private val lock = new ReentrantLock()
 
   @inline private def bound: Boolean = localAddr != null
@@ -89,14 +85,16 @@ private[net] final class ImplDatagramSocket(impl: DatagramSocketImpl)
     case _ => throw new IllegalArgumentException("Unsupported address type")
   }
 
-  private def connectTo(isa: InetSocketAddress): Unit = {
-    ensureBound()
-    locked {
-      if (closed) throw new SocketException("Socket is closed")
-      impl.implConnect(isa.getAddress, isa.getPort)
-      remote = isa
+  /* Connecting a closed socket does nothing, as on the JVM. */
+  private def connectTo(isa: InetSocketAddress): Unit =
+    if (!closed) {
+      ensureBound()
+      locked {
+        if (closed) throw new SocketException("Socket is closed")
+        impl.implConnect(isa.getAddress, isa.getPort)
+        remote = isa
+      }
     }
-  }
 
   override def disconnect(): Unit = locked {
     if (!closed && remote != null) {
@@ -227,60 +225,50 @@ private[net] final class ImplDatagramSocket(impl: DatagramSocketImpl)
 
   override def getTrafficClass(): Int = getInt(SocketOptions.IP_TOS)
 
+  // SocketOption goes to the implementation's own generic methods.
+
   override def setOption[T](name: SocketOption[T], value: T): DatagramSocket = {
-    NetOptions.checkSupported(name, supported)
-    val i = ensureCreated()
-    if (value == null || !name.`type`.isInstance(value))
-      throw new IllegalArgumentException(s"Invalid value '$value'")
-    import StandardSocketOptions._
-    def intValue(min: Int, max: Int): Integer = {
-      val v = value.asInstanceOf[Integer]
-      if (v.intValue() < min || v.intValue() > max)
-        throw new IllegalArgumentException(s"Invalid value '$value' for $name")
-      v
-    }
-    name match {
-      case SO_SNDBUF =>
-        i.setOption(SocketOptions.SO_SNDBUF, intValue(0, Int.MaxValue))
-      case SO_RCVBUF =>
-        i.setOption(SocketOptions.SO_RCVBUF, intValue(0, Int.MaxValue))
-      case SO_REUSEADDR =>
-        i.setOption(SocketOptions.SO_REUSEADDR, value.asInstanceOf[AnyRef])
-      case SO_BROADCAST =>
-        i.setOption(SocketOptions.SO_BROADCAST, value.asInstanceOf[AnyRef])
-      case IP_TOS => i.setOption(SocketOptions.IP_TOS, intValue(0, 255))
-      case IP_MULTICAST_IF =>
-        i.setOption(SocketOptions.IP_MULTICAST_IF2, value.asInstanceOf[AnyRef])
-      case IP_MULTICAST_TTL =>
-        i.implSetTimeToLive(intValue(0, 255).intValue())
-      case IP_MULTICAST_LOOP =>
-        i.setOption(SocketOptions.IP_MULTICAST_LOOP, value.asInstanceOf[AnyRef])
-      case _ =>
-        throw new UnsupportedOperationException(s"'$name' not supported")
-    }
+    Objects.requireNonNull(name)
+    ensureCreated().implSetOption(name, value)
     this
   }
 
   override def getOption[T](name: SocketOption[T]): T = {
-    NetOptions.checkSupported(name, supported)
-    val i = ensureCreated()
+    Objects.requireNonNull(name)
+    ensureCreated().implGetOption(name)
+  }
+
+  override def supportedOptions(): JSet[SocketOption[_]] =
+    impl.implSupportedOptions()
+
+  /* For MulticastSocket's own accessors, which use the older methods that
+   * every implementation has.
+   */
+  private[net] def setMulticastOption[T](
+      name: SocketOption[T],
+      value: T
+  ): Unit = {
     import StandardSocketOptions._
+    val i = ensureCreated()
+    val v = value.asInstanceOf[AnyRef]
+    name match {
+      case IP_MULTICAST_TTL =>
+        i.implSetTimeToLive(v.asInstanceOf[Integer].intValue())
+      case IP_MULTICAST_IF => i.setOption(SocketOptions.IP_MULTICAST_IF2, v)
+      case _               => i.setOption(SocketOptions.IP_MULTICAST_LOOP, v)
+    }
+  }
+
+  private[net] def getMulticastOption[T](name: SocketOption[T]): T = {
+    import StandardSocketOptions._
+    val i = ensureCreated()
     val v: AnyRef = name match {
-      case SO_SNDBUF         => i.getOption(SocketOptions.SO_SNDBUF)
-      case SO_RCVBUF         => i.getOption(SocketOptions.SO_RCVBUF)
-      case SO_REUSEADDR      => i.getOption(SocketOptions.SO_REUSEADDR)
-      case SO_BROADCAST      => i.getOption(SocketOptions.SO_BROADCAST)
-      case IP_TOS            => i.getOption(SocketOptions.IP_TOS)
-      case IP_MULTICAST_IF   => i.getOption(SocketOptions.IP_MULTICAST_IF2)
-      case IP_MULTICAST_TTL  => Integer.valueOf(i.implGetTimeToLive())
-      case IP_MULTICAST_LOOP => i.getOption(SocketOptions.IP_MULTICAST_LOOP)
-      case _                 =>
-        throw new UnsupportedOperationException(s"'$name' not supported")
+      case IP_MULTICAST_TTL => Integer.valueOf(i.implGetTimeToLive())
+      case IP_MULTICAST_IF  => i.getOption(SocketOptions.IP_MULTICAST_IF2)
+      case _                => i.getOption(SocketOptions.IP_MULTICAST_LOOP)
     }
     v.asInstanceOf[T]
   }
-
-  override def supportedOptions(): JSet[SocketOption[_]] = supported
 
   override def joinGroup(
       mcastaddr: SocketAddress,
@@ -330,20 +318,4 @@ private[net] final class ImplDatagramSocket(impl: DatagramSocketImpl)
 
   override def toString(): String =
     s"DatagramSocket[local=${getLocalSocketAddress()},remote=$remote]"
-}
-
-private object ImplDatagramSocket {
-  private val supported: JSet[SocketOption[_]] = {
-    import StandardSocketOptions._
-    val set = new HashSet[SocketOption[_]]()
-    set.add(SO_SNDBUF)
-    set.add(SO_RCVBUF)
-    set.add(SO_REUSEADDR)
-    set.add(SO_BROADCAST)
-    set.add(IP_TOS)
-    set.add(IP_MULTICAST_IF)
-    set.add(IP_MULTICAST_TTL)
-    set.add(IP_MULTICAST_LOOP)
-    Collections.unmodifiableSet(set)
-  }
 }

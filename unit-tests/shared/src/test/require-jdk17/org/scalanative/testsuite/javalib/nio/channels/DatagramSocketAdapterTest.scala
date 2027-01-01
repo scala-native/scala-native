@@ -9,6 +9,8 @@ import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 
+import scala.scalanative.junit.utils.AssumesHelper.assumeMultithreadingIsEnabled
+
 /* DatagramChannel.socket(): a java.net view that delegates to its channel,
  * with channel rules for blocking mode, close and interrupts.
  */
@@ -134,6 +136,7 @@ class DatagramSocketAdapterTest {
   }
 
   @Test def interruptClosesChannel(): Unit = {
+    assumeMultithreadingIsEnabled()
     val ch = boundChannel()
     try {
       val s = ch.socket()
@@ -147,6 +150,7 @@ class DatagramSocketAdapterTest {
   }
 
   @Test def asyncCloseReleasesReceiver(): Unit = {
+    assumeMultithreadingIsEnabled()
     val ch = boundChannel()
     val s = ch.socket()
     val r = new Outcome(s.receive(new DatagramPacket(new Array[Byte](4), 4)))
@@ -170,6 +174,7 @@ class DatagramSocketAdapterTest {
       assertNull(s.getLocalAddress())
       assertEquals(-1, s.getLocalPort())
       assertNull(s.getLocalSocketAddress())
+      s.connect(b.getLocalAddress()) // closed: no-op
       assertThrows(classOf[SocketException], s.getSoTimeout())
       assertThrows(
         classOf[SocketException],

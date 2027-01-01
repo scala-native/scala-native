@@ -106,6 +106,14 @@ abstract class DatagramSocketImpl extends SocketOptions {
       mcastaddr: SocketAddress,
       netIf: NetworkInterface
   ): Unit = leaveGroup(mcastaddr, netIf)
+  private[net] final def implSetOption[T](
+      name: SocketOption[T],
+      value: T
+  ): Unit = setOption(name, value)
+  private[net] final def implGetOption[T](name: SocketOption[T]): T =
+    getOption(name)
+  private[net] final def implSupportedOptions(): JSet[SocketOption[_]] =
+    supportedOptions()
   private[net] final def implClose(): Unit = close()
   private[net] final def implLocalPort(): Int = getLocalPort()
 }
