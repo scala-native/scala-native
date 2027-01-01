@@ -119,6 +119,9 @@ trait NirDefinitions {
     )
     lazy val StubClass = getRequiredClass("scala.scalanative.annotation.stub")
 
+    lazy val TargetFeaturesClass = getRequiredClass(
+      "scala.scalanative.annotation.targetFeatures"
+    )
     lazy val AlwaysInlineClass = getRequiredClass(
       "scala.scalanative.annotation.alwaysinline"
     )
@@ -421,6 +424,13 @@ trait NirDefinitions {
 
     lazy val JavaUtilServiceLoaderLoadInstalled =
       getDecl(JavaUtilServiceLoader, TermName("loadInstalled"))
+
+    lazy val CpuFeaturesModule = getRequiredModule(
+      "scala.scalanative.meta.CpuFeatures"
+    )
+    lazy val CpuFeatures_has = getDecl(CpuFeaturesModule, TermName("has"))
+    lazy val CpuFeatures_isDetected =
+      getDecl(CpuFeaturesModule, TermName("isDetected"))
 
     lazy val LinktimeIntrinsics: Seq[Symbol] = JavaUtilServiceLoaderLoad ++
       Seq(JavaUtilServiceLoaderLoadInstalled)

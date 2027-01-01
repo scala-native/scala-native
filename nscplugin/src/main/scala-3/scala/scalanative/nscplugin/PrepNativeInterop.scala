@@ -89,6 +89,8 @@ class PrepNativeInterop extends PluginPhase with NativeInteropUtil {
         report.error("Extern method cannot be inlined", dd.srcPos)
       else if sym.isExported then
         report.error("Exported method cannot be inlined", dd.srcPos)
+      else if sym.hasAnnotation(defnNir.TargetFeaturesClass) then
+        report.error(TargetFeatures.Messages.InlineDef, dd.srcPos)
 
     lazy val exportTarget = finalExportTarget(dd.rhs.symbol)
     if sym.is(Exported) && sym.usesVariadicArgs && exportTarget.isExtern

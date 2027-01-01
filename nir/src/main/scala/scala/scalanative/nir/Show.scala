@@ -139,6 +139,12 @@ object Show {
         str(")")
       case Attr.UsesIntrinsic =>
         str("uses-intrinsics")
+      case Attr.TargetFeatures(features) =>
+        str("target-features(")
+        rep(features, sep = ", ") { v =>
+          str("\""); str(escapeQuotes(v)); str("\"")
+        }
+        str(")")
     }
     def show(next: Next): Unit = onNext(next)(DebugInfo.empty)
     def onNext(next: Next)(implicit debugInfo: DebugInfo): Unit = next match {

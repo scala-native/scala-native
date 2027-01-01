@@ -9,9 +9,7 @@ import java.util.concurrent.ConcurrentHashMap
 import scala.language.implicitConversions
 
 import scala.scalanative.annotation._
-import scala.scalanative.runtime.resource.{
-  EmbeddedResourceHelper, EmbeddedResourceInputStream
-}
+import scala.scalanative.runtime.resource.EmbeddedResourceHelper
 import scala.scalanative.runtime.{Array => RuntimeArray, _}
 import scala.scalanative.unsafe._
 
@@ -224,19 +222,7 @@ private[runtime] final class _Class[A] {
           }
         }
 
-      val path =
-        Paths.get(absoluteName).normalize().toString().replace("\\", "/")
-
-      val absolutePath =
-        if (!path.isEmpty() && path(0) != '/') "/" + path
-        else path
-
-      EmbeddedResourceHelper.resourceFileIdMap
-        .get(absolutePath)
-        .map { fileIndex =>
-          new EmbeddedResourceInputStream(fileIndex)
-        }
-        .orNull
+      EmbeddedResourceHelper.open(absoluteName, copy = 0)
     }
   }
 }

@@ -5,7 +5,9 @@ import java.nio.file.{Path, Paths}
 
 import scala.collection.mutable
 
-import scala.scalanative.build.BuildTarget
+import scala.scalanative.build.{
+  BuildException, BuildTarget, TargetFunctionAttributes
+}
 import scala.scalanative.codegen.llvm.compat.os.OsCompat
 import scala.scalanative.codegen.{
   AllocationFastPath, ClassReference, GlobalSections, Lower,
@@ -389,7 +391,7 @@ private[codegen] abstract class AbstractCodeGen(
           case _                     => ()
         }
     }
-    if (!isDecl) fn ++= definitionAttrs
+    if (!isDecl) fn ++= definitionAttrs(attrs.targetFeatures)
     if (sanitized && !noAddressSanitize)
       add(ir.AttributeKind.SanitizeAddress)
     moduleBuilder.attributes.list(
@@ -401,13 +403,30 @@ private[codegen] abstract class AbstractCodeGen(
   /** Attributes of every function definition: frame pointers (see
    *  Metadata.keepFramePointers) and target attributes.
    */
-  private lazy val definitionAttrs: Seq[ir.Attribute] = {
+  private lazy val commonDefinitionAttrs: Seq[ir.Attribute] = {
     val framePointer =
       if (meta.keepFramePointers) Seq("frame-pointer" -> "non-leaf") else Nil
     (framePointer ++ meta.targetFunctionAttributes).map {
       case (k, v) => ir.Attribute.Str(k, v)
     }
   }
+
+  /** Attributes of a definition with target features of its own, already
+   *  resolved to names of LLVM, see build.TargetFeatures.
+   */
+  private def definitionAttrs(features: Seq[String]): Seq[ir.Attribute] =
+    if (features.isEmpty) commonDefinitionAttrs
+    else {
+      // The attribute replaces the default
+      val all = meta.buildConfig.defaultTargetFeatures ++ features.map("+" + _)
+      commonDefinitionAttrs.filter {
+        case ir.Attribute.Str(TargetFunctionAttributes.Features, _) => false
+        case _                                                      => true
+      } :+ ir.Attribute.Str(
+        TargetFunctionAttributes.Features,
+        all.mkString(",")
+      )
+    }
 
   /** `nonnull` and `dereferenceable` of a reference result. */
   private def returnAttrs(retty: nir.Type): ir.AttributeSetId = retty match {
@@ -1016,13 +1035,49 @@ private[codegen] abstract class AbstractCodeGen(
       moduleBuilder.place(id)
     }
 
+  /** The first call that passes vectors in a way that depends on features of
+   *  the caller.
+   */
+  private def findCallPassingVectors(
+      insts: Seq[nir.Inst]
+  ): Option[(nir.Op.Call, nir.SourcePosition)] =
+    insts.collectFirst {
+      case inst @ nir.Inst.Let(_, call: nir.Op.Call, _)
+          if VectorPassing.dependsOnFeatures(call) =>
+        (call, inst.pos)
+    }
+
+  /** Reports a method with target features of its own that would pass vectors
+   *  differently than the methods it calls or is called by.
+   */
+  private def checkVectorsInSignatures(
+      defn: nir.Defn,
+      sig: nir.Type.Function,
+      callPassingVectors: Option[(nir.Op.Call, nir.SourcePosition)]
+  ): Unit = {
+    def reject(problem: String) = throw new BuildException(
+      s"Method ${defn.name.show} uses target features " +
+        defn.attrs.targetFeatures.mkString(", ") +
+        s", so it can't $problem: the target architecture passes them differently depending on the enabled features"
+    )
+    if (VectorPassing.dependsOnFeatures(sig)) reject("take or return vectors")
+    callPassingVectors.foreach {
+      case (call, pos) =>
+        val callee = call.ptr match {
+          case nir.Val.Global(callee, _) => callee.show
+          case _                         => "a method"
+        }
+        reject(s"call $callee that takes or returns vectors, at ${pos.show}")
+    }
+  }
+
   private[codegen] def genFunctionDefn(
       defn: nir.Defn,
       insts: Seq[nir.Inst],
       fresh: nir.Fresh,
       debugInfo: DebugInfo
   ): ir.GlobalId = {
-    import defn.{name, attrs}
+    import defn.name
 
     val sig @ nir.Type.Function(argtys, retty) = defn match {
       case defn: nir.Defn.Declare => defn.ty
@@ -1032,6 +1087,16 @@ private[codegen] abstract class AbstractCodeGen(
 
     val isDecl = insts.isEmpty
     val mn = mangled(name)
+    val callPassingVectors =
+      if (meta.usesTargetFeatures) findCallPassingVectors(insts)
+      else None
+    if (defn.attrs.targetFeatures.nonEmpty)
+      checkVectorsInSignatures(defn, sig, callPassingVectors)
+    // LLVM may inline it into a method with features, which would then make
+    // the call
+    val attrs =
+      if (callPassingVectors.isEmpty) defn.attrs
+      else defn.attrs.withInlineHint(nir.Attr.NoInline)
     val id = globalId(name.asInstanceOf[nir.Global.Member], mn)
     val dllStorage =
       // Generate export modifier only for extern (C-ABI compliant) signatures
@@ -1088,7 +1153,7 @@ private[codegen] abstract class AbstractCodeGen(
           case _                                  => ()
         }
         collectLocalVariables(insts, debugInfo)
-        usesGCYieldTrap = useGCYieldPointTraps && hasGCYieldPoint(insts)
+        usesGCYieldTrap = useGCYieldPointTraps && pollsYieldPointTrap(insts)
         implicit val cfg: CFG = CFG(insts)
         if (os.supportsCleanupLandingPads) cleanupPads = CleanupLandingPads(cfg)
         val subprogram =
@@ -1147,10 +1212,15 @@ private[codegen] abstract class AbstractCodeGen(
     while (it.hasNext) genInst(it.next())
   }
 
-  private def hasGCYieldPoint(insts: Seq[nir.Inst]): Boolean =
+  private def pollsYieldPointTrap(insts: Seq[nir.Inst]): Boolean =
     insts.exists {
-      case nir.Inst.Let(_, nir.Op.Call(_, Lower.GCYield, _), _) => true
-      case _                                                    => false
+      case nir.Inst.Let(
+            _,
+            nir.Op.Call(_, Lower.GCYield | Lower.StackOverflowPoll, _),
+            _
+          ) =>
+        true
+      case _ => false
     }
 
   /* The trap pointer never changes after GC init. LLVM would not hoist a load
@@ -1510,29 +1580,67 @@ private[codegen] abstract class AbstractCodeGen(
 
   private lazy val gcPollType =
     types.function(types.void, ir.TypeIds(types.ptr), varargs = false)
-  private lazy val gcPollAsm: ir.Value =
+  /* A load from the trap pointer. The runtime steps over a faulting
+   * stack-overflow poll, so its encoding is fixed: SafepointPollTrampoline.c
+   * matches it. One that may throw gets, inlined into a try, its landing pad,
+   * which LLVM lets use any register the asm keeps. Thrown at, it clobbers the
+   * exception registers, which the unwinder sets, the registers it jumps to
+   * the landing pad through (lr, rcx) or does not restore (x17), and the
+   * FP/SIMD registers, on x86_64 with the AVX-512 ones (xmm16-31, k0-7) that
+   * a native CPU, as zig cc targets by default, has. throwAtPoll saves the
+   * other caller-saved ones.
+   * Clobbering lr also keeps the prologue before the poll, as Apple targets
+   * need: the compact unwind info of a function describes its frame after the
+   * prologue, while shrink-wrapping would leave a poll on a path before it.
+   * On x86_64 they get the same from r15, a callee-saved register LLVM never
+   * reserves. Not from rbp: as the frame pointer, LLVM saves it around the
+   * poll instead, which leaves the landing pad 16 bytes off its frame.
+   */
+  private def pollAsm(canThrow: Boolean): ir.Value = {
+    val aarch64 = meta.buildConfig.targetsAarch64
+    val (asm, reg) =
+      if (aarch64) ("ldr x16, [$0]", "x16")
+      else ("movq $0, %r11\n\tmovq (%r11), %r11", "r11")
+    val framed =
+      if (canThrow && !aarch64 && meta.buildConfig.targetsApple) Seq("r15")
+      else Nil
+    val thrown =
+      if (!canThrow) Nil
+      else if (aarch64)
+        Seq("x0", "x1", "x17", "lr") ++ ((0 to 7) ++ (16 to 31)).map("q" + _)
+      else
+        Seq("rax", "rdx", "rcx") ++ (0 to 31).map("xmm" + _) ++
+          (0 to 7).map("k" + _)
+    val clobbers =
+      (reg +: (thrown ++ framed)).map(r => s"~{$r}").mkString(",")
     ir.Value.const(
       constants.inlineAsm(
         gcPollType,
-        "ldr x16, [$0]",
-        "r,~{x16}",
-        sideEffect = true
+        asm,
+        s"r,$clobbers",
+        sideEffect = true,
+        canThrow = canThrow
       )
     )
+  }
+  private lazy val gcPollAsm = pollAsm(canThrow = false)
+  private lazy val stackOverflowPollAsm = pollAsm(canThrow = true)
 
-  // Lets LLVM hoist loads past the poll, which reads only the trap page.
-  // Safe as the collectors don't move objects. See InaccessibleMemOnly.
-  private lazy val gcPollAttrs: ir.AttributeListId =
+  // Lets LLVM keep loads across a poll, which reads only the trap page.
+  // Safe as the collectors don't move objects. Not `memory(read)`: LLVM
+  // deletes such an asm call in optnone functions.
+  private def pollAttrs(canThrow: Boolean): ir.AttributeListId =
     if (meta.config.emitTextualIR) ir.AttributeListId.Empty
     else {
       val attrs = moduleBuilder.attributes
+      val memory = ir.Attribute.Enum(ir.AttributeKind.InaccessibleMemOnly)
+      val noUnwind = ir.Attribute.Enum(ir.AttributeKind.NoUnwind)
       attrs.list(fn =
-        attrs.set(
-          ir.Attribute.Enum(ir.AttributeKind.InaccessibleMemOnly),
-          ir.Attribute.Enum(ir.AttributeKind.NoUnwind)
-        )
+        attrs.set((if (canThrow) Seq(memory) else Seq(memory, noUnwind)): _*)
       )
     }
+  private lazy val gcPollAttrs = pollAttrs(canThrow = false)
+  private lazy val stackOverflowPollAttrs = pollAttrs(canThrow = true)
 
   private def genCall(
       result: () => ir.LocalId,
@@ -1603,6 +1711,21 @@ private[codegen] abstract class AbstractCodeGen(
     }
 
     pointee match {
+      case Lower.StackOverflowPoll =>
+        val offset = constants.int(types.i64, Lower.StackOverflowTrapOffset)
+        val trap = functionBuilder.gep(
+          types.i8,
+          ir.Value.local(gcYieldTrap),
+          ir.Values(ir.Value.const(offset)),
+          freshLocal(types.ptr)
+        )
+        functionBuilder.call(
+          gcPollType,
+          stackOverflowPollAsm,
+          ir.Values(trap),
+          attrs = stackOverflowPollAttrs
+        )
+
       case Lower.GCYield if useGCYieldPointTraps =>
         // NIR has no volatile load: poll through the pointer that
         // genGCYieldTrapLoad loaded in the entry block.

@@ -19,8 +19,8 @@ class TargetFunctionAttributesTest extends CodeGenSpec {
 
   private def emitted(lto: LTO): (Seq[(String, String)], String) =
     codegen(entry = "Main", sources = source, setupConfig = _.withLTO(lto)) {
-      case (config, analysis, outfiles) =>
-        (TargetFunctionAttributes(config, analysis), emittedIr(outfiles))
+      case (config, _, outfiles) =>
+        (TargetFunctionAttributes(config), emittedIr(outfiles))
     }
 
   @Test def parsesClangAttributes(): Unit = {

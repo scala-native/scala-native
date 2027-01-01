@@ -2,9 +2,12 @@ package scala.scalanative.testinterface
 
 import sbt.testing.Framework
 
-import scala.scalanative.reflect.Reflect
+import scala.scalanative.reflect.{InstantiatableClass, Reflect}
 
 private[testinterface] object FrameworkLoader {
+  def isFramework(clazz: InstantiatableClass): Boolean =
+    classOf[Framework].isAssignableFrom(clazz.runtimeClass)
+
   def loadFramework(frameworkName: String): Framework = {
     Reflect
       .lookupInstantiatableClass(frameworkName)
@@ -14,11 +17,8 @@ private[testinterface] object FrameworkLoader {
   }
 
   def detectFrameworkNames(names: List[List[String]]): List[Option[String]] = {
-    def frameworkExists(name: String): Boolean = {
-      Reflect.lookupInstantiatableClass(name).exists { clazz =>
-        classOf[sbt.testing.Framework].isAssignableFrom(clazz.runtimeClass)
-      }
-    }
+    def frameworkExists(name: String): Boolean =
+      Reflect.lookupInstantiatableClass(name).exists(isFramework)
 
     for (frameworkNames <- names)
       yield frameworkNames.find(frameworkExists)
@@ -27,7 +27,7 @@ private[testinterface] object FrameworkLoader {
   def tryLoadFramework(names: List[String]): Option[Framework] = {
     def tryLoad(name: String): Option[Framework] = {
       Reflect.lookupInstantiatableClass(name).collect {
-        case clazz if classOf[Framework].isAssignableFrom(clazz.runtimeClass) =>
+        case clazz if isFramework(clazz) =>
           clazz.newInstance().asInstanceOf[Framework]
       }
     }

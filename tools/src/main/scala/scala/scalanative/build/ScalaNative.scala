@@ -12,7 +12,7 @@ import scala.scalanative.codegen.PlatformInfo
 import scala.scalanative.codegen.llvm.CodeGen
 import scala.scalanative.interflow.Interflow
 import scala.scalanative.linker.{
-  Link, LinkingException, Reach, ReachabilityAnalysis
+  ClassLoader, Link, LinkingException, Reach, ReachabilityAnalysis
 }
 import scala.scalanative.util.Scope
 
@@ -35,21 +35,37 @@ private[scalanative] object ScalaNative {
   def link(config: Config, entries: Seq[nir.Global])(implicit
       scope: Scope,
       ec: ExecutionContext
-  ): Future[ReachabilityAnalysis.Result] = withReachabilityPostprocessing(
-    config,
-    stage = "classloading",
-    dumpFile = "linked",
-    forceQuickCheck = true
-  )(
-    Future {
-      val mtSupport = config.compilerConfig.multithreading
-        .getOrElse("detect")
-      val linkingMsg = s"Linking (multithreadingEnabled=${mtSupport})"
-      config.logger.time(linkingMsg) {
-        Link(config, entries)
-      }
+  ): Future[ReachabilityAnalysis.Result] =
+    load(config, entries, ClassLoader.fromDisk(config))
+      .flatMap(checkLinked(config, _))
+
+  /** Finds the reachable part of the program. The result has to be passed to
+   *  `checkLinked`, unless it's discarded.
+   */
+  private[build] def load(
+      config: Config,
+      entries: Seq[nir.Global],
+      loader: => ClassLoader
+  )(implicit ec: ExecutionContext): Future[ReachabilityAnalysis] = Future {
+    val mtSupport = config.compilerConfig.multithreading
+      .getOrElse("detect")
+    val linkingMsg = s"Linking (multithreadingEnabled=${mtSupport})"
+    config.logger.time(linkingMsg) {
+      Reach(config, entries, loader)
     }
-  )
+  }
+
+  /** Reports the result of `load`, fails if it has missing symbols. */
+  private[build] def checkLinked(
+      config: Config,
+      analysis: ReachabilityAnalysis
+  )(implicit ec: ExecutionContext): Future[ReachabilityAnalysis.Result] =
+    withReachabilityPostprocessing(
+      config,
+      stage = "classloading",
+      dumpFile = "linked",
+      forceQuickCheck = true
+    )(Future.successful(analysis))
 
   /** Optimizer high-level NIR under closed-world assumption. */
   def optimize(config: Config, analysis: ReachabilityAnalysis.Result)(implicit

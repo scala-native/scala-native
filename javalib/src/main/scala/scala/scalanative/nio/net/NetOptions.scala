@@ -90,6 +90,16 @@ object NetOptions {
       }
     }
 
+  /** `SO_OOBINLINE` has no `SocketOption`; only java.net sockets offer it. */
+  def setOOBInline(nfd: NetFd, on: Boolean): Unit = nfd.use { fd =>
+    val v = if (on) 1 else 0
+    if (!Net.setIntOption(fd, socket.SOL_SOCKET, socket.SO_OOBINLINE, v))
+      throw Net.socketException("setsockopt(SO_OOBINLINE)", Net.lastError())
+  }
+
+  def oobInline(nfd: NetFd): Boolean =
+    nfd.use(Net.intOption(_, socket.SOL_SOCKET, socket.SO_OOBINLINE)) != 0
+
   /** The value as a C int; booleans become 0 or 1. */
   private def checkValue(name: SocketOption[_], value: Any): Int = {
     def invalid() =

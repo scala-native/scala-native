@@ -129,6 +129,59 @@ scalanative_gc_safepoint_poll_trampoline:
     add sp, sp, #(SFPT_FRAME + SFPT_RED_ZONE)
     br x16
 
+// Saves a pair at sp + off, in the 160-byte frame of throwAtPoll
+.macro SAVE_PAIR a, b, off
+    stp \a, \b, [sp, #\off]
+    .cfi_offset \a, \off - 160 - SFPT_RED_ZONE
+    .cfi_offset \b, \off + 8 - 160 - SFPT_RED_ZONE
+.endm
+
+/*
+ * Entered instead of a faulting stack overflow poll of a thread with a pending
+ * overflow, with x16 = the address past the poll and sp lowered past the red
+ * zone. Throws it as if the poll had called the throw: the frame of the method
+ * stays as it was at the poll. The return address is in x16, so x30 can keep
+ * the method's own, which it may still hold when the poll precedes its
+ * prologue.
+ */
+.balign 16
+#if defined(__APPLE__)
+#    define THROW_PENDING _scalanative_StackOverflowGuards_throwPending
+.globl _scalanative_StackOverflowGuards_throwAtPoll
+_scalanative_StackOverflowGuards_throwAtPoll:
+#else
+#    define THROW_PENDING scalanative_StackOverflowGuards_throwPending
+.globl scalanative_StackOverflowGuards_throwAtPoll
+.type scalanative_StackOverflowGuards_throwAtPoll, @function
+scalanative_StackOverflowGuards_throwAtPoll:
+#endif
+    .cfi_startproc
+    .cfi_return_column x16
+    .cfi_def_cfa sp, SFPT_RED_ZONE
+    sub sp, sp, #160
+    .cfi_adjust_cfa_offset 160
+    // A frame record for frame pointer walks, then the method's x30. The rest
+    // are restored by the unwinder for a landing pad of the method, which may
+    // use them: the poll keeps them (AbstractCodeGen.pollAsm)
+    SAVE_PAIR x29, x16, 0
+    SAVE_PAIR x30, x17, 16
+    SAVE_PAIR x2, x3, 32
+    SAVE_PAIR x4, x5, 48
+    SAVE_PAIR x6, x7, 64
+    SAVE_PAIR x8, x9, 80
+    SAVE_PAIR x10, x11, 96
+    SAVE_PAIR x12, x13, 112
+    SAVE_PAIR x14, x15, 128
+    str x18, [sp, #144]
+#if !defined(__APPLE__)
+    // The platform register on Apple, allocatable elsewhere
+    .cfi_offset x18, 144 - 160 - SFPT_RED_ZONE
+#endif
+    mov x29, sp
+    bl THROW_PENDING
+    brk #1
+    .cfi_endproc
+
 #endif
 
 #if defined(__linux__) && defined(__ELF__)
