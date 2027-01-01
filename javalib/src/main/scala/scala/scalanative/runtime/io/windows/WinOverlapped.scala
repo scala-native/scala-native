@@ -6,6 +6,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.LockSupport
 
+import scala.scalanative.meta.LinktimeInfo.isMultithreadingEnabled
 import scala.scalanative.unsafe._
 import scala.scalanative.windows.ErrorCodes._
 import scala.scalanative.windows.ProcessThreadsApi.GetCurrentProcessId
@@ -272,7 +273,8 @@ object WinOverlapped {
 
   /** A new pipe: (parent end, child end). The parent end is overlapped,
    *  associated here and not inherited; the child end is synchronous and
-   *  inheritable.
+   *  inheritable. Without multithreading every request waits in place, so the
+   *  completion port and its thread are not needed.
    */
   def createPipe(parentReads: Boolean): (Long, Long) = {
     val name =
@@ -290,7 +292,7 @@ object WinOverlapped {
     }
 
     if (err != 0) throw IocpQueue.winException("CreateNamedPipe", err)
-    try associate(!parent)
+    try if (isMultithreadingEnabled) associate(!parent)
     catch {
       case e: Throwable =>
         WinIocp.closeHandle(!parent)
