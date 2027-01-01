@@ -6,9 +6,11 @@ import java.nio.channels._
 import java.util.concurrent.CountDownLatch
 
 import org.junit.Assert._
+import org.junit.Assume.assumeFalse
 import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
+import org.scalanative.testsuite.utils.Platform
 
 import scala.scalanative.junit.utils.AssumesHelper._
 
@@ -260,6 +262,11 @@ class SocketChannelAsyncCloseTest {
    */
   @Test def interruptsWhileManyAcceptsStart(): Unit = {
     assumeMultithreadingIsEnabled()
+    // Operations on descriptors fail there, and the test run hangs afterwards.
+    assumeFalse(
+      "JDK on NetBSD",
+      Platform.executingInJVM && Platform.isNetBSD
+    )
     val rounds = 1000
     val deadline = System.nanoTime() + 5000000000L
     val stuck = new java.util.concurrent.atomic.AtomicInteger
