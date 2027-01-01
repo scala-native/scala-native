@@ -106,23 +106,12 @@ private[scalanative] trait SimdOps {
    *  Each call contains all versions of the kernel, so put whole loops in it,
    *  and call it from a method if it is used many times.
    */
-  inline def best[T <: Lane, A, R](inline kernel: Kernel[T, A, R])(input: A): R = {
-    rejectVectors[A]
-    rejectVectors[R]
-    // `f` is the foundation: lanes of 32 and 64 bits. `bw` adds 8 and 16 bits, `dq`
-    // more operations on 64 bits, `vl` smaller vectors. Code can mix all of them.
-    @targetFeatures(X86.avx512f, X86.avx512bw, X86.avx512dq, X86.avx512vl, X86.fma)
-    def in512(input: A): R = kernel.apply[LanesIn512[T]](input)
-    @targetFeatures(X86.avx2, X86.fma)
-    def in256(input: A): R = kernel.apply[LanesIn256[T]](input)
-
-    // NEON has only 128 bits. The size of SVE is not known when compiling, and it is
-    // 128 bits in many CPUs too.
-    if (CpuFeatures.hasAllOf(X86.avx512f, X86.avx512bw, X86.avx512dq, X86.avx512vl, X86.fma))
-      in512(input)
-    else if (CpuFeatures.hasAllOf(X86.avx2, X86.fma)) in256(input)
-    else kernel.apply[LanesIn128[T]](input)
-  }
+  inline def best[T <: Lane, A, R](inline kernel: Kernel[T, A, R])(input: A): R =
+    runOnCpu[A, R](input)(
+      in => kernel.apply[LanesIn512[T]](in),
+      in => kernel.apply[LanesIn256[T]](in),
+      in => kernel.apply[LanesIn128[T]](in)
+    )
 
   /** Runs code for an array with the largest vectors that fit in registers of
    *  the CPU, without a separate [[Simd.Kernel]]:
@@ -150,16 +139,38 @@ private[scalanative] trait SimdOps {
   // Transparent, so that `N` is replaced in the lambda before the operations in it
   // are expanded, they have to know it
   private[scalanative] transparent inline def bestFor[T <: Lane, A, R](input: A)(
-      inline code: [N <: Lanes] => A => R): R = {
+      inline code: [N <: Lanes] => A => R): R =
+    runOnCpu[A, R](input)(
+      in => code[LanesIn512[T]](in),
+      in => code[LanesIn256[T]](in),
+      in => code[LanesIn128[T]](in)
+    )
+
+  /** Runs the version of code for the largest registers of the CPU. Features of the
+   *  CPU are detected once, here it is only a test of bits in memory.
+   */
+  private[scalanative] inline def runOnCpu[A, R](input: A)(
+      inline with512: A => R,
+      inline with256: A => R,
+      inline with128: A => R
+  ): R = {
+    rejectVectors[A]
     rejectVectors[R]
+
+    // `f` is the foundation: lanes of 32 and 64 bits. `bw` adds 8 and 16 bits, `dq`
+    // more operations on 64 bits, `vl` smaller vectors. Code can mix all of them.
     @targetFeatures(X86.avx512f, X86.avx512bw, X86.avx512dq, X86.avx512vl, X86.fma)
-    def in512(input: A): R = code[LanesIn512[T]](input)
+    def in512(input: A): R = with512(input)
+
     @targetFeatures(X86.avx2, X86.fma)
-    def in256(input: A): R = code[LanesIn256[T]](input)
+    def in256(input: A): R = with256(input)
+
+    // NEON has only 128 bits. The size of SVE is not known when compiling, and it is
+    // 128 bits in many CPUs too.
     if (CpuFeatures.hasAllOf(X86.avx512f, X86.avx512bw, X86.avx512dq, X86.avx512vl, X86.fma))
       in512(input)
     else if (CpuFeatures.hasAllOf(X86.avx2, X86.fma)) in256(input)
-    else code[LanesIn128[T]](input)
+    else with128(input)
   }
 
   /** Vectors are passed in a different way by methods with other features. */
