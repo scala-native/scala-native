@@ -30,7 +30,9 @@ object DatagramSocketParkingTest {
     val v6 = InetAddress.getByName("::1")
     try { new DatagramSocket(new InetSocketAddress(v6, 0)).close(); v6 }
     catch {
-      case _: java.io.IOException => InetAddress.getByName("127.0.0.1")
+      // The latter from an IPv4-only socket, as on Windows
+      case _: java.io.IOException | _: IllegalArgumentException =>
+        InetAddress.getByName("127.0.0.1")
     }
   }
 
