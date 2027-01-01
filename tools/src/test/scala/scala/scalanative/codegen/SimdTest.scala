@@ -656,6 +656,6 @@ class SimdTest extends CodeGenSpec {
     rejected("-march=rv64gcv")("Int32x8")
     accepted("-march=rv64gcv_zvl256b")("Int32x8")
     rejected("-march=rv64gcv_zvl256b")("Int32x16")
-    rejected("-march=rv64gc_zvl256b")("Int32x4")
+    rejected("-march=rv64gc_zve32x_zvl256b")("Int32x4")
   }
 }

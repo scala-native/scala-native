@@ -257,7 +257,7 @@ class TargetFeaturesTest extends CodeGenSpec {
     check(X86, "-march=x86-64-v3")(32)
     check(X86, "-march=x86-64-v4")(64)
     check(RiscV, "-march=rv64gcv")(16)
-    check(RiscV, "-march=rv64gc_zvl256b")(16)
+    check(RiscV, "-march=rv64gc_zve32x_zvl256b")(16)
     check(RiscV, "-march=rv64gcv_zvl256b")(32)
     check(RiscV, "-march=rv64gcv_zvl512b")(64)
   }

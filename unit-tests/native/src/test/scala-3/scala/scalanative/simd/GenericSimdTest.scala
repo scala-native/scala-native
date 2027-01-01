@@ -184,8 +184,8 @@ class GenericSimdTest {
     assertTrue(bytesOfBestVector >= LinktimeInfo.target.vectorSize)
     if (LinktimeInfo.target.arch == "riscv64") {
       val expected =
-        if (CpuFeatures.has(RiscV.zvl512b)) 64
-        else if (CpuFeatures.has(RiscV.zvl256b)) 32
+        if (CpuFeatures.hasAllOf(RiscV.v, RiscV.zvl512b)) 64
+        else if (CpuFeatures.hasAllOf(RiscV.v, RiscV.zvl256b)) 32
         else 16
       assertEquals(expected, bytesOfBestVector)
     }

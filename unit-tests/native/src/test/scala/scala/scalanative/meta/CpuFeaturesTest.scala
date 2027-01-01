@@ -229,12 +229,6 @@ class CpuFeaturesTest {
     implies(aarch64(AArch64.sve2), aarch64(AArch64.sve))
     implies(riscv(RiscV.zvl512b), riscv(RiscV.zvl256b))
     implies(riscv(RiscV.zvbb), riscv(RiscV.zvkb))
-    implies(riscv(RiscV.zvknhb), riscv(RiscV.v))
-    // Programs can't use any of them without vectors
-    riscv.foreach {
-      case (name, value) =>
-        if (name.startsWith("riscv.zv")) implies(value, riscv(RiscV.v))
-    }
   }
 
   /** The user mode of QEMU emulates the CPU described by a variable, for

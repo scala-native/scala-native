@@ -375,5 +375,6 @@ such methods.
 - Vectors work on targets without vector registers, but LLVM splits them to single
   values.
 - On targets other than x86-64 and AArch64 a method with `@targetFeatures` cannot
-  take or return any vectors, or call methods that do, see
-  [Passing vectors](#passing-vectors). LLVM intrinsics can be called.
+  take or return any vectors, or call methods that do. LLVM intrinsics can be
+  called. RISC-V allows vectors that fit in registers of every CPU the program is
+  compiled for, see [Passing vectors](#passing-vectors).
