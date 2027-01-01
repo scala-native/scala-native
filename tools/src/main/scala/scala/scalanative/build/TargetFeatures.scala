@@ -42,17 +42,6 @@ private[scalanative] object TargetFeatures {
     else Unknown
   }
 
-  /** Size in bytes of the largest vectors that all generated code can keep in
-   *  one register, and use with every operation.
-   */
-  def vectorSize(implicit config: Config): Int = {
-    def has(feature: String) = targets(X86) && guaranteed(feature)
-    // The first versions of AVX and AVX-512 do not have all types of lanes
-    if (has("avx512bw")) 64
-    else if (has("avx2")) 32
-    else 16
-  }
-
   /** Whether all generated code can use the feature. */
   private def guaranteed(feature: String)(implicit config: Config): Boolean =
     config.guaranteedTargetFeatures.contains(feature)

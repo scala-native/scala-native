@@ -45,8 +45,7 @@ private[scalanative] object VectorPassing {
     }
 
   /** Whether the target is x86-64 and all CPUs that the program is compiled for
-   *  have registers of this size in bits. Unlike for
-   *  `TargetFeatures.vectorSize` they do not need to have all operations.
+   *  have registers of this size in bits.
    */
   private def fitsRegisterOfX86_64(size: Int, config: build.Config): Boolean =
     config.targetsX86_64 && {

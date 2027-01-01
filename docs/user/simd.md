@@ -116,20 +116,7 @@ def fastSum(xs: Array[Int]): Int =
 
 The alternative is to compile the whole program for newer CPUs, with
 `-march=x86-64-v3` in `NativeConfig.compileOptions` for AVX2, or
-`-march=x86-64-v4` for AVX-512. `LinktimeInfo.target.vectorSize` is the size in
-bytes of the largest vectors that fit in one register of all these CPUs: 16, 32
-or 64. Only the chosen branch is linked:
-
-``` scala
-import scala.scalanative.meta.LinktimeInfo
-
-def fastSum(xs: Array[Int]): Int =
-  if (LinktimeInfo.target.vectorSize >= 32) sumOf8Lanes(xs)
-  else sumOf4Lanes(xs)
-```
-
-It does not depend on the CPU that runs the program, or on features of the method
-that uses it.
+`-march=x86-64-v4` for AVX-512.
 
 Methods compiled for AVX pass these vectors in different registers than other
 ones. Because of that, on x86-64:
