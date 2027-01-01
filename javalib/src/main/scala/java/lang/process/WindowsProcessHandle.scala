@@ -2,6 +2,7 @@ package java.lang.process
 
 import java.nio.file.WindowsException
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.locks.ReentrantLock
 import java.util.concurrent.{CountDownLatch, TimeUnit}
 
 import scala.annotation.tailrec
@@ -32,10 +33,8 @@ private[process] class WindowsProcessHandle(
     ProcessThreadsApi.TerminateProcess(handle, 1.toUInt)
 
   override protected def close(): Unit = {
-    if (LinktimeInfo.isMultithreadingEnabled)
-      WaitableHandle.release(handle.toLong)
+    super.close() // ends the exit checker's waits on the handle
     CloseHandle(handle)
-    super.close()
   }
 
   override protected def getExitCodeImpl: Option[Int] = {
@@ -63,7 +62,19 @@ object WindowsProcessHandle {
 
     private class Single(handle: Handle)(implicit pr: ProcessRegistry)
         extends ProcessExitChecker {
-      override def close(): Unit = {}
+      // No wait may be registered once `close` released the handle: its value
+      // may then belong to another object.
+      private val lock = new ReentrantLock()
+      private var closed = false // guarded by `lock`
+
+      override def close(): Unit =
+        if (LinktimeInfo.isMultithreadingEnabled) {
+          lock.lock()
+          try {
+            closed = true
+            WaitableHandle.release(handle.toLong)
+          } finally lock.unlock()
+        }
 
       @inline
       private def checkIfExited(): Boolean =
@@ -89,20 +100,26 @@ object WindowsProcessHandle {
       // Released by the poller once the handle may be signaled.
       private val signal = new AtomicReference[CountDownLatch]()
 
+      /** A latch released once the process may have exited. */
       private def armed(): CountDownLatch = {
-        val current = signal.get()
-        if (current != null) current
-        else {
-          val latch = new CountDownLatch(1)
-          if (signal.compareAndSet(null, latch)) {
+        lock.lock()
+        try {
+          val current = signal.get()
+          if (current != null) current
+          else {
+            val latch = new CountDownLatch(1)
             val callback: ReadyCallback = () => {
               signal.compareAndSet(latch, null)
               latch.countDown()
             }
-            if (!WaitableHandle.await(handle.toLong, callback)) callback.ready()
+            signal.set(latch)
+            var queued = false
+            try
+              queued = !closed && WaitableHandle.await(handle.toLong, callback)
+            finally if (!queued) callback.ready()
             latch
-          } else armed()
-        }
+          }
+        } finally lock.unlock()
       }
 
       @tailrec
