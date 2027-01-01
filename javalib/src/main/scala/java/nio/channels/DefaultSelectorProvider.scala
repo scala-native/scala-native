@@ -24,6 +24,19 @@ private[channels] object DefaultSelectorProvider extends SelectorProvider {
     }
   }
 
+  def openDatagramChannel(): DatagramChannel =
+    DatagramChannelImpl.open(this, Net.Family.of(Net.ipv6Available))
+
+  /* Unix-domain datagram sockets are not supported (as in the javadoc). */
+  def openDatagramChannel(family: ProtocolFamily): DatagramChannel = {
+    Objects.requireNonNull(family, "'family' is null")
+    if (family == StandardProtocolFamily.UNIX)
+      throw new UnsupportedOperationException(
+        "Unix domain datagram sockets are not supported"
+      )
+    else DatagramChannelImpl.open(this, familyOf(family))
+  }
+
   def openPipe(): Pipe = PipeImpl.open(this)
 
   def openSelector(): AbstractSelector = new SelectorImpl(this)
