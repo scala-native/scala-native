@@ -214,8 +214,8 @@ These methods of a shape go over whole arrays:
 - `mapInPlace` replaces elements with results of the function and returns the same
   array, `map` returns them in a new one, an `IArray` if it was given one.
 - `indexWhere` returns the index in the array of the first single element for which a
-  comparison holds, or -1. `exists` and `forall` tell whether it holds for any or for
-  all elements.
+  comparison holds, or -1. `lastIndexWhere` returns the last one, and searches from the
+  end. `exists` and `forall` tell whether it holds for any or for all elements.
 
 The function gets element `i` in lane `i % s.lanes`. When the last elements do not
 fill a vector, its other lanes are 0, and what the function returns for them is

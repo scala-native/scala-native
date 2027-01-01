@@ -201,12 +201,36 @@ class SimdShape[M <: Lanes, T <: Lane] {
     val left = length - i
     if (left > 0 && left < lanes) found = p(loadRest(xs, i))
     // At least the number of lanes if none is set
-    val lane = inline constValue[M] match {
-      case 64 =>
-        java.lang.Long.numberOfTrailingZeros(found.toBitMask.asInstanceOf[Long])
-      case _ => Integer.numberOfTrailingZeros(found.toBitMask.asInstanceOf[Int])
-    }
+    val lane = java.lang.Long.numberOfTrailingZeros(setLanes(found))
     if (lane < left) i + lane else -1
+  }
+
+  /** The index of the last element that satisfies a condition, or -1 if there
+   *  is none. It starts from the end of the array: the function is not called
+   *  for vectors before the last one with such an element. Vectors have the
+   *  same elements as in `indexWhere`.
+   */
+  inline def lastIndexWhere(array: Array[Bits[T]] | IArray[Bits[T]])(
+      inline p: Simd[M, T] => Mask[M, MaskLane[T]]
+  ): Int = {
+    val xs = array.asInstanceOf[Array[Bits[T]]]
+    val length = xs.length
+    var found = zero =!= zero
+    var bits = 0L
+    var i = length - length % lanes
+    if (i < length) {
+      found = p(loadRest(xs, i))
+      bits = setLanes(found) & ((1L << (length - i)) - 1)
+    }
+    if (bits == 0L) {
+      found = zero =!= zero
+      while (i > 0 && !found.any) {
+        i -= lanes
+        found = p(load(xs, i))
+      }
+      bits = setLanes(found)
+    }
+    if (bits != 0L) i + 63 - java.lang.Long.numberOfLeadingZeros(bits) else -1
   }
 
   /** Whether any element satisfies a condition, see `indexWhere`. */
@@ -220,6 +244,16 @@ class SimdShape[M <: Lanes, T <: Lane] {
   ): Boolean = indexWhere(array) { v =>
     Intrinsics.not[Mask[M, MaskLane[T]]](p(v)) // see `mapTo`
   } < 0
+
+  /** `toBitMask` as a number of the same type for all numbers of lanes. */
+  private[scalanative] inline def setLanes(mask: Mask[M, MaskLane[T]]): Long =
+    inline constValue[M] match {
+      case 64 => Intrinsics.toBitMask[Mask[M, MaskLane[T]], Long](mask)
+      case _  =>
+        Integer.toUnsignedLong(
+          Intrinsics.toBitMask[Mask[M, MaskLane[T]], Int](mask)
+        )
+    }
 
   /** Writes results of the function for all elements of an array to another one
    *  of the same length, or to the same array.

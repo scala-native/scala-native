@@ -331,6 +331,13 @@ class GenericSimdTest {
       s.indexWhere(Array.range(0, 20)) { x => vectors += 1; x > s.splat(3) }
     )
     assertEquals(2, vectors)
+    vectors = 0
+    val last = s.lastIndexWhere(Array.range(0, 18)) { x =>
+      vectors += 1; x < s.splat(15)
+    }
+    assertEquals(14, last)
+    // Two elements at the end, then one whole vector
+    assertEquals(2, vectors)
   }
 
   @Test def mapInPlaceReturnsTheArray(): Unit = {
@@ -485,7 +492,10 @@ object GenericSimdTest {
       xs => s.exists(xs)(_ === s.zero),
       xs => s.forall(xs)(_ =!= s.zero)
     )
-    check.indexOfZero(xs => s.indexWhere(xs)(_ === s.zero))
+    check.indexOfZero(
+      xs => s.indexWhere(xs)(_ === s.zero),
+      xs => s.lastIndexWhere(xs)(_ === s.zero)
+    )
   }
 
   /** `B` are bits of lanes, which are added and multiplied in the same way if
@@ -542,14 +552,21 @@ object GenericSimdTest {
         )
       }
 
-    def indexOfZero(f: Array[B] => Int): Unit = {
-      check(xs => (-1, f(xs)))
+    def indexOfZero(first: Array[B] => Int, last: Array[B] => Int): Unit = {
+      check(xs => ((-1, -1), (first(xs), last(xs))))
       val xs = arrays.last
       for (length <- Seq(xs.length, xs.length - 5); i <- 0 until length) {
         val withZeros = xs.take(length)
         withZeros(i) = zero
+        assertEquals((i, i), (first(withZeros), last(withZeros)))
+        withZeros(0) = zero
         withZeros(length - 1) = zero
-        assertEquals(i, f(withZeros))
+        assertEquals((0, length - 1), (first(withZeros), last(withZeros)))
+        withZeros(0) = value(0)
+        assertEquals(if (i == 0) length - 1 else i, first(withZeros))
+        withZeros(0) = zero
+        withZeros(length - 1) = value(length - 1)
+        assertEquals(if (i == length - 1) 0 else i, last(withZeros))
       }
     }
   }
