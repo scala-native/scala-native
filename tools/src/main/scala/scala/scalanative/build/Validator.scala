@@ -17,9 +17,23 @@ private[build] object Validator {
   def validate(config: Config): Config =
     (validateMainClass(_))
       .andThen(validateClasspath)
+      .andThen(validateClangVersion)
       .andThen(validateWindowsTarget)
       .andThen(validateCompileConfig)
       .apply(config)
+
+  /* The first use of clang in a build, it might refresh what is known about it.
+   * The given config might have kept an older answer in its lazy vals, e.g. when
+   * its `artifactPath` was read before, so the build continues with a copy.
+   */
+  private def validateClangVersion(config: Config): Config = {
+    val clang = config.compilerConfig.clang
+    if (!Files.exists(clang)) config
+    else {
+      Discover.checkClangVersion(clang, config.logger)
+      config.withCompilerConfig(_.withClang(clang))
+    }
+  }
 
   private def validateWindowsTarget(config: Config): Config = {
     val c = config.compilerConfig
@@ -99,7 +113,6 @@ private[build] object Validator {
     if (!Files.exists(c.clang))
       issues += s"Provided clang path '${c.clang.toAbsolutePath()}' does not exist, specify a valid path to LLVM Toolchain distribution using config or LLVM_BIN environment variable"
     else {
-      Discover.checkClangVersion(c.clang, config.logger)
       mismatchedLlvmDirs(c.clang, c.compileOptions ++ c.linkingOptions)
         .foreach {
           case (option, llvmPrefix) =>

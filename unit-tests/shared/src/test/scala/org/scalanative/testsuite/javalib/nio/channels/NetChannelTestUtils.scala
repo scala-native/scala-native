@@ -1,6 +1,6 @@
 package org.scalanative.testsuite.javalib.nio.channels
 
-import java.net.{InetAddress, InetSocketAddress}
+import java.net.{InetAddress, InetSocketAddress, ServerSocket, Socket}
 import java.nio.ByteBuffer
 import java.nio.channels._
 import java.util.concurrent.{CountDownLatch, TimeUnit}
@@ -68,6 +68,19 @@ object NetChannelTestUtils {
       try body(a, b)
       finally { a.close(); b.close() }
     }
+
+  /** A connected (client, accepted) pair of java.net sockets. */
+  def withSocketPair[T](body: (Socket, Socket) => T): T = {
+    val server = new ServerSocket(0, 50, loopback)
+    try {
+      val client = new Socket(loopback, server.getLocalPort())
+      try {
+        val accepted = server.accept()
+        try body(client, accepted)
+        finally accepted.close()
+      } finally client.close()
+    } finally server.close()
+  }
 
   def withNonBlockingPair[T](body: (SocketChannel, SocketChannel) => T): T =
     withPair { (a, b) =>
@@ -151,16 +164,17 @@ object NetChannelTestUtils {
   }
 
   /** Runs `op` on a new thread, by default a platform one, and records its
-   *  outcome: the exception it threw, or `null` after a normal return.
+   *  outcome: the exception it threw, or `null` after a normal return. The
+   *  thread has started `op` when the constructor returns.
    */
   final class Blocked(
       name: String,
       start: (String, Runnable) => Thread = startDaemon(_, _)
   )(op: => Unit) {
-    private val started = new CountDownLatch(1)
     @volatile var done = false
     @volatile var failure: Throwable = _
     @volatile var interruptedAtEnd = false
+    private val started = new CountDownLatch(1)
     val thread: Thread = start(
       name,
       () => {
@@ -173,15 +187,13 @@ object NetChannelTestUtils {
         }
       }
     )
+    assertTrue(
+      s"$name did not start",
+      started.await(Bound, TimeUnit.MILLISECONDS)
+    )
 
-    /** Gives `op` time to block, once its thread runs. */
-    def settle(millis: Long = SettleMillis): Unit = {
-      assertTrue(
-        s"$name did not start",
-        started.await(Bound, TimeUnit.MILLISECONDS)
-      )
-      Thread.sleep(millis)
-    }
+    /** Gives `op` time to block. */
+    def settle(millis: Long = SettleMillis): Unit = Thread.sleep(millis)
 
     def awaitDone(): Unit = {
       thread.join(Bound)

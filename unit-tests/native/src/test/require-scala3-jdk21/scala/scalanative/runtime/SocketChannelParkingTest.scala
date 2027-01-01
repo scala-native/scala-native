@@ -1,10 +1,13 @@
 package scala.scalanative.runtime
 
+import java.io.Closeable
 import java.net.{InetAddress, InetSocketAddress}
 import java.nio.ByteBuffer
 import java.nio.channels.{ServerSocketChannel, SocketChannel}
 import java.util.concurrent._
 import java.util.concurrent.atomic.{AtomicInteger, AtomicReference}
+
+import scala.reflect.ClassTag
 
 import org.junit.Assert._
 import org.junit.Assume._
@@ -29,10 +32,20 @@ object SocketChannelParkingTest {
   final val Bound = 60000L // ms
 }
 
-class SocketChannelParkingTest extends IOPollerFixture {
+/** Virtual threads blocked in reads hold no carriers. */
+trait ReadersParkFixture extends IOPollerFixture {
   import SocketChannelParkingTest._
 
-  @Test def manyVirtualReadersDoNotPinCarriers(): Unit = {
+  /** Blocks many virtual threads, each reading one byte from its own
+   *  connection, and checks that they hold no carriers.
+   */
+  def checkReadersPark[S <: Closeable, C <: Closeable: ClassTag](
+      listen: Int => S, // with this backlog
+      connect: S => C,
+      accept: S => C,
+      readsOne: C => Boolean,
+      writeOne: C => Unit
+  ): Unit = {
     // More than the carriers. Few enough fds for other tests: macOS cannot
     // spawn processes using fds above 10240.
     val wanted = 1000
@@ -42,20 +55,18 @@ class SocketChannelParkingTest extends IOPollerFixture {
     assumeTrue(s"fd limit $limit too low", n >= 1000)
     if (n < wanted)
       System.err.println(
-        s"SocketChannelParkingTest: scaled to $n readers (fd limit $limit)"
+        s"parking test scaled to $n readers (fd limit $limit)"
       )
 
     val scheduler = new TestScheduler()
-    val server = ServerSocketChannel.open()
-    server.bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), n)
-    val addr = server.getLocalAddress()
-    val clients = new scala.Array[SocketChannel](n)
-    val accepted = new scala.Array[SocketChannel](n)
+    val server = listen(n)
+    val clients = new scala.Array[C](n)
+    val accepted = new scala.Array[C](n)
     try {
       var i = 0
       while (i < n) {
-        clients(i) = SocketChannel.open(addr)
-        accepted(i) = server.accept()
+        clients(i) = connect(server)
+        accepted(i) = accept(server)
         i += 1
       }
 
@@ -67,8 +78,7 @@ class SocketChannelParkingTest extends IOPollerFixture {
         Thread.ofVirtual().start { () =>
           try {
             parked.countDown()
-            val buf = ByteBuffer.allocate(1)
-            if (ch.read(buf) == 1) gotByte.incrementAndGet()
+            if (readsOne(ch)) gotByte.incrementAndGet()
           } catch { case t: java.lang.Throwable => failures.add(t) }
           finally done.countDown()
         }
@@ -90,7 +100,7 @@ class SocketChannelParkingTest extends IOPollerFixture {
       )
 
       // Release every reader with one byte.
-      clients.foreach(c => c.write(ByteBuffer.wrap(scala.Array[Byte](1))))
+      clients.foreach(writeOne)
       assertTrue(done.await(Bound, TimeUnit.MILLISECONDS))
       if (!failures.isEmpty) throw failures.peek()
       assertEquals(n, gotByte.get())
@@ -101,6 +111,22 @@ class SocketChannelParkingTest extends IOPollerFixture {
       scheduler.shutdown()
     }
   }
+}
+
+class SocketChannelParkingTest extends ReadersParkFixture {
+  import SocketChannelParkingTest._
+
+  @Test def manyVirtualReadersDoNotPinCarriers(): Unit =
+    checkReadersPark[ServerSocketChannel, SocketChannel](
+      listen = n => {
+        val any = new InetSocketAddress(InetAddress.getLoopbackAddress(), 0)
+        ServerSocketChannel.open().bind(any, n)
+      },
+      connect = s => SocketChannel.open(s.getLocalAddress()),
+      accept = _.accept(),
+      readsOne = _.read(ByteBuffer.allocate(1)) == 1,
+      writeOne = c => c.write(ByteBuffer.wrap(scala.Array[Byte](1)))
+    )
 
   @Test def platformReaderAndVirtualReaderCoexist(): Unit = {
     val server = newServer()
