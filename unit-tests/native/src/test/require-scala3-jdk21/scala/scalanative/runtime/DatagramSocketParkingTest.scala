@@ -65,13 +65,15 @@ class DatagramSocketParkingTest {
       val parked = new CountDownLatch(n)
       val done = new CountDownLatch(n)
       val got = new AtomicInteger()
+      val from = sender.getLocalPort()
       val failures = new ConcurrentLinkedQueue[java.lang.Throwable]()
       sockets.foreach { ds =>
         Thread.ofVirtual().start { () =>
           try {
             parked.countDown()
             val p = new DatagramPacket(new scala.Array[Byte](4), 4)
-            ds.receive(p)
+            // macOS also delivers other tests' multicast to this port.
+            while ({ ds.receive(p); p.getPort() != from }) ()
             if (p.getLength() == 1) got.incrementAndGet()
           } catch { case t: java.lang.Throwable => failures.add(t) }
           finally done.countDown()
