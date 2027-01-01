@@ -16,9 +16,6 @@ trait NirGenStat[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
   import nirAddons._
   import nirDefinitions._
 
-  val reflectiveInstantiationInfo =
-    mutable.UnrolledBuffer.empty[ReflectiveInstantiationBuffer]
-
   protected val generatedMirrorClasses = mutable.Map.empty[Symbol, MirrorClass]
 
   protected case class MirrorClass(
@@ -274,6 +271,11 @@ trait NirGenStat[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
             )
         }
         val ty = genType(f.tpe)
+        if (f.isVolatile && ty.isInstanceOf[nir.Type.Vector])
+          reporter.error(
+            f.pos,
+            SimdOps.Messages.VolatileField
+          )
         val name = genFieldName(f)
         val pos: nir.SourcePosition = f.pos.orElse(cd.pos)
         // Thats what JVM backend does
@@ -355,40 +357,36 @@ trait NirGenStat[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
       }
     }
 
-    // Generate the constructor for the class instantiator class,
-    // which is expected to extend one of scala.runtime.AbstractFunctionX.
-    private def genReflectiveInstantiationConstructor(
-        reflInstBuffer: ReflectiveInstantiationBuffer,
-        superClass: nir.Global.Top
-    )(implicit pos: nir.SourcePosition): Unit = {
-      withFreshExprBuffer { exprBuf =>
-        val body = {
-          // first argument is this
-          val thisArg =
-            nir.Val.Local(curFresh(), nir.Type.Ref(reflInstBuffer.name))
-          exprBuf.label(curFresh(), Seq(thisArg))
-
-          // call to super constructor
-          exprBuf.call(
-            nir.Type.Function(Seq(nir.Type.Ref(superClass)), nir.Type.Unit),
-            nir.Val
-              .Global(superClass.member(nir.Sig.Ctor(Seq.empty)), nir.Type.Ptr),
-            Seq(thisArg),
-            unwind(curFresh)
-          )
-
-          exprBuf.ret(nir.Val.Unit)
+    /** Creates a function calling a new static method of the current class. The
+     *  method gets the parameters of the function, `genBody` emits what follows
+     *  its entry label and returns the result.
+     */
+    private def genReflectiveFunction(
+        exprBuf: ExprBuffer,
+        desc: nir.LambdaDescriptor
+    )(
+        genBody: (ExprBuffer, Seq[nir.Val]) => nir.Val
+    )(implicit pos: nir.SourcePosition): nir.Val = {
+      val implName =
+        desc.implName(genTypeName(curClassSym), curClassFresh.get.apply())
+      buf += new nir.Defn.Define(
+        nir.Attrs.None,
+        implName,
+        desc.implType,
+        // Needs a fresh ExprBuffer, since it is a different scope.
+        withFreshExprBuffer { exprBuf =>
+          val params = desc.samParamTypes.map(nir.Val.Local(curFresh(), _))
+          exprBuf.label(curFresh(), params)
+          exprBuf.ret(genBody(exprBuf, params))
           exprBuf.toSeq
         }
-
-        reflInstBuffer += new nir.Defn.Define(
-          nir.Attrs.None,
-          reflInstBuffer.name.member(nir.Sig.Ctor(Seq.empty)),
-          nir.Type
-            .Function(Seq(nir.Type.Ref(reflInstBuffer.name)), nir.Type.Unit),
-          body
-        )
-      }
+      )
+      exprBuf.lambda(
+        desc,
+        nir.Val.Global(implName, nir.Type.Ptr),
+        Nil,
+        unwind(curFresh)
+      )
     }
 
     // Allocate and construct an object, using the provided ExprBuffer.
@@ -419,60 +417,15 @@ trait NirGenStat[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
 
       implicit val pos: nir.SourcePosition = cd.pos
 
-      reflectiveInstantiationInfo += ReflectiveInstantiationBuffer(fqSymId)
-      val reflInstBuffer = reflectiveInstantiationInfo.last
-
-      def genModuleLoaderAnonFun(exprBuf: ExprBuffer): nir.Val = {
-        val applyMethodSig =
-          nir.Sig.Method("apply", Seq(jlObjectRef))
-
-        // Generate the module loader class. The generated class extends
-        // AbstractFunction0[Any], i.e. has an apply method, which loads the module.
-        // We need a fresh ExprBuffer for this, since it is different scope.
-        withFreshExprBuffer { exprBuf =>
-          val body = {
-            // first argument is this
-            val thisArg =
-              nir.Val.Local(curFresh(), nir.Type.Ref(reflInstBuffer.name))
-            exprBuf.label(curFresh(), Seq(thisArg))
-
-            val m = exprBuf.module(fqSymName, unwind(curFresh))
-            exprBuf.ret(m)
-            exprBuf.toSeq
-          }
-
-          reflInstBuffer += new nir.Defn.Define(
-            nir.Attrs.None,
-            reflInstBuffer.name.member(applyMethodSig),
-            nir.Type
-              .Function(Seq(nir.Type.Ref(reflInstBuffer.name)), jlObjectRef),
-            body
-          )
-        }
-
-        // Generate the module loader class constructor.
-        genReflectiveInstantiationConstructor(
-          reflInstBuffer,
-          srAbstractFunction0
-        )
-
-        reflInstBuffer += nir.Defn.Class(
-          nir.Attrs.None,
-          reflInstBuffer.name,
-          Some(srAbstractFunction0),
-          Seq(serializable)
-        )
-
-        // Allocate and return an instance of the generated class.
-        allocAndConstruct(exprBuf, reflInstBuffer.name, Seq.empty, Seq.empty)
-      }
-
       withFreshExprBuffer { exprBuf =>
         exprBuf.label(curFresh(), Seq.empty)
 
         val fqcnArg = nir.Val.String(fqSymId)
         val runtimeClassArg = nir.Val.ClassOf(fqSymName)
-        val loadModuleFunArg = genModuleLoaderAnonFun(exprBuf)
+        // Function0[Any] which loads the module
+        val loadModuleFunArg = genReflectiveFunction(exprBuf, moduleLoader) {
+          (exprBuf, _) => exprBuf.module(fqSymName, unwind(curFresh))
+        }
 
         exprBuf.genApplyModuleMethod(
           ReflectModule,
@@ -509,9 +462,6 @@ trait NirGenStat[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
           exprBuf: ExprBuffer,
           ctors: Seq[global.Symbol]
       )(implicit pos: nir.SourcePosition): nir.Val = {
-        val applyMethodSig =
-          nir.Sig.Method("apply", Seq(jlObjectRef, jlObjectRef))
-
         // Constructors info is an array of Tuple2 (tpes, inst), where:
         // - tpes is an array with the runtime classes of the constructor arguments.
         // - inst is a function, which accepts an array with tpes and returns a new
@@ -526,26 +476,17 @@ trait NirGenStat[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
         // initialising and returning an instance of the class, using C.
         for ((ctor, ctorIdx) <- ctors.zipWithIndex) {
           val ctorSig = genMethodSig(ctor)
-          val ctorSuffix = if (ctorIdx == 0) "" else s"$$$ctorIdx"
           implicit val pos: nir.SourcePosition = ctor.pos
-          reflectiveInstantiationInfo += ReflectiveInstantiationBuffer(
-            fqSymId + ctorSuffix
-          )
-          val reflInstBuffer = reflectiveInstantiationInfo.last
 
-          // Lambda generation consists of generating a class which extends
-          // scala.runtime.AbstractFunction1, with an apply method that accepts
-          // the list of arguments, instantiates an instance of the class by
-          // forwarding the arguments to C, and returns the instance.
-          withFreshExprBuffer { exprBuf =>
-            val body = {
-              // first argument is this
-              val thisArg =
-                nir.Val.Local(curFresh(), nir.Type.Ref(reflInstBuffer.name))
-              // second argument is parameters sequence
-              val argsArg =
-                nir.Val.Local(curFresh(), nir.Type.Array(jlObjectRef))
-              exprBuf.label(curFresh(), Seq(thisArg, argsArg))
+          // The function accepts an array of arguments, instantiates the class
+          // by forwarding the arguments to C, and returns the instance.
+          val instantiator = genReflectiveFunction(exprBuf, classInstantiator) {
+            (exprBuf, params) =>
+              val argsArg = exprBuf.as(
+                nir.Type.Array(jlObjectRef),
+                params.head,
+                unwind(curFresh)
+              )
 
               // Extract and cast arguments to proper types.
               val argsVals =
@@ -568,52 +509,13 @@ trait NirGenStat[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
                 })
 
               // Allocate a new instance and call C.
-              val alloc = allocAndConstruct(
+              allocAndConstruct(
                 exprBuf,
                 fqSymName,
                 ctorSig.args.tail,
                 argsVals
               )
-
-              exprBuf.ret(alloc)
-              exprBuf.toSeq
-            }
-
-            reflInstBuffer += new nir.Defn.Define(
-              nir.Attrs.None,
-              reflInstBuffer.name.member(applyMethodSig),
-              nir.Type.Function(
-                Seq(
-                  nir.Type.Ref(reflInstBuffer.name),
-                  nir.Type.Array(jlObjectRef)
-                ),
-                jlObjectRef
-              ),
-              body
-            )
           }
-
-          // Generate the class instantiator constructor.
-          genReflectiveInstantiationConstructor(
-            reflInstBuffer,
-            srAbstractFunction1
-          )
-
-          reflInstBuffer += nir.Defn.Class(
-            nir.Attrs.None,
-            reflInstBuffer.name,
-            Some(srAbstractFunction1),
-            Seq(serializable)
-          )
-
-          // Allocate an instance of the generated class.
-          val instantiator =
-            allocAndConstruct(
-              exprBuf,
-              reflInstBuffer.name,
-              Seq.empty,
-              Seq.empty
-            )
 
           // Create the current constructor's info. We need:
           // - an array with the runtime classes of the ctor parameters.
@@ -726,6 +628,9 @@ trait NirGenStat[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
         val attrs = genMethodAttrs(sym, isExtern, isIntrinsic)
         val name = genMethodName(sym)
         val sig = genMethodSig(sym)
+        if (sym.isConstructor && sig.args
+              .exists(_.isInstanceOf[nir.Type.Vector]))
+          checkVectorConstructor(sym, name)
 
         dd.rhs match {
           case EmptyTree =>
@@ -796,10 +701,8 @@ trait NirGenStat[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
           if (dd.rhs.symbol == ResolvedMethod) Some {
             checkExplicitReturnTypeAnnotation(dd, "value resolved at link-time")
             genLinktimeResolvedMethod(dd, retty, name) {
-              _.call(
-                nir.Linktime.PropertyResolveFunctionTy(retty),
-                nir.Linktime.PropertyResolveFunction(retty),
-                nir.Val.String(propertyName) :: Nil,
+              _.let(
+                nir.Linktime.resolveProperty(propertyName, retty),
                 nir.Next.None
               )
             }
@@ -1152,6 +1055,17 @@ trait NirGenStat[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
           case DefineClass         =>
             requireLiteralStringAnnotation(ann)
               .foreach(attrs += nir.Attr.Define(_))
+          // Bridges are always inlined and do not use the features
+          case TargetFeaturesClass if !sym.isBridge =>
+            val attr = TargetFeatures.attribute(
+              ann.args.map(ConstantString.unapply),
+              hasBody = !isExtern && !sym.isDeferred && !sym.isAccessor,
+              isAlwaysInline = sym.hasAnnotation(AlwaysInlineClass)
+            )
+            attr match {
+              case Left(error) => reporter.error(ann.pos, error)
+              case Right(attr) => attrs += attr
+            }
           case _ => ()
         }
       }
@@ -1251,7 +1165,7 @@ trait NirGenStat[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
             curMethodIsExtern := isExtern
           ) {
             buf.genReturn {
-              genSynchronizedMethod(dd, buf)(_.genExpr(bodyp))
+              genSynchronizedMethod(dd, buf)(_.genResult(bodyp))
             }
           }
       }
@@ -1260,6 +1174,20 @@ trait NirGenStat[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
       genVars()
       genBody()
       nir.ControlFlow.removeDeadBlocks(buf.toSeq)
+    }
+
+    /** Constructors have no name that could tell signed vectors from unsigned.
+     */
+    private def checkVectorConstructor(
+        sym: Symbol,
+        name: nir.Global.Member
+    ): Unit = {
+      val hasTheSame = sym.owner.info
+        .decl(nme.CONSTRUCTOR)
+        .alternatives
+        .exists(other => other != sym && genMethodName(other) == name)
+      if (hasTheSame)
+        reporter.error(sym.pos, SimdOps.Messages.AmbiguousConstructor)
     }
 
     /** Re-introduce a synchronized scope around a method whose `SYNCHRONIZED`
@@ -1493,6 +1421,14 @@ trait NirGenStat[G <: nsc.Global with Singleton] { self: NirGenPhase[G] =>
           s"$methodKind ${externMethodDd.name} needs result type"
         )
       case _ => ()
+    }
+  }
+
+  /** The compiler replaces expressions with a constant value by the value. */
+  protected object ConstantString {
+    def unapply(tree: Tree): Option[String] = tree match {
+      case Literal(Constant(value: String)) => Some(value)
+      case _                                => None
     }
   }
 

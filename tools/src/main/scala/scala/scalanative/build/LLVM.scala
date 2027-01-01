@@ -116,15 +116,29 @@ private[scalanative] object LLVM {
       config: Config,
       analysis: ReachabilityAnalysis.Result
   ): Seq[String] = {
-    val isCpp = inpath.endsWith(cppExt)
     val isIR = isLlvmIR(inpath)
-    val keepsFramePointers = config.keepsFramePointers
-
     val langOptions = {
       if (isIR) Nil
-      else if (isCpp) cppOptions(analysis)
+      else if (inpath.endsWith(cppExt)) cppOptions(analysis)
       else cOptions
     }
+    // C and C++ options come after the general ones, so they win
+    flto(Some(inpath)) ++ generalFlags(isIR) ++ langOptions ++ fileOptions
+  }
+
+  /** Flags that decide the target attributes of functions, the same as when
+   *  compiling LLVM IR or C.
+   */
+  private[build] def targetProbeFlags(asIR: Boolean)(implicit
+      config: Config
+  ): Seq[String] =
+    generalFlags(asIR) ++ (if (asIR) Nil else cOptions)
+
+  /** Flags that do not depend on the language or the linked program. */
+  private def generalFlags(
+      isIR: Boolean
+  )(implicit config: Config): Seq[String] = {
+    val keepsFramePointers = config.keepsFramePointers
     val platformFlags = {
       if (config.targetsMsys) msysExtras
       else if (config.targetsApple && config.targetsAarch64 && isIR)
@@ -161,12 +175,10 @@ private[scalanative] object LLVM {
         Seq("-fno-omit-frame-pointer")
       else Seq("-fomit-frame-pointer")
 
-    buildTargetCompileOpts ++ flto(Some(inpath)) ++ sanitizer ++
+    buildTargetCompileOpts ++ sanitizer ++
       target ++ platformFlags ++ debugFlags ++
       configFlags ++ Seq("-fvisibility=hidden", opt) ++
-      framePointerFlags ++
-      // C and C++ options come after the general ones, so they win
-      config.compileOptions ++ langOptions ++ fileOptions
+      framePointerFlags ++ config.compileOptions
   }
 
   /** Links a collection of `.ll.o` files and the `.o` files from the
@@ -528,14 +540,12 @@ private[scalanative] object LLVM {
       analysis: ReachabilityAnalysis.Result
   ): Seq[String] = {
     def isNativeSource = compiledFile.exists(!isLlvmIR(_))
-    def usesContinuations = analysis.preprocessorDefinitions
-      .exists(_.name.startsWith("__SCALANATIVE_DELIMCC_"))
     config.compilerConfig.lto match {
       case LTO.None => Seq.empty
       // Inlined C/C++ could reuse a TLS address across a continuation suspend,
       // reading the old carrier's state after a virtual thread migrates.
       case _
-          if isNativeSource && config.compilerConfig.multithreadingSupport && usesContinuations =>
+          if isNativeSource && config.compilerConfig.multithreadingSupport && analysis.usesContinuations =>
         Seq("-fno-lto")
       case lto => Seq(s"-flto=${lto.name}")
     }

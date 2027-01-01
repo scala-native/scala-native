@@ -42,40 +42,41 @@ bool scalanative_continuation_multishot_on_current_stack(
 void *scalanative_continuation_multishot_boundary_probe(void);
 bool scalanative_continuation_multishot_fits(Continuation *continuation);
 
-/* Exception type compatible with eh.c (void* = Scala object). */
+/* A Scala exception. */
 typedef void *Exception;
 
 /*
  * Multi-shot only.
  * Exception escape from resumed continuations: when a resumed body throws and
  * no handler in the continuation catches it, we longjmp back to the resumer
- * instead of aborting (eh.c) or terminating (eh.cpp). The resumer can then
- * return Failure(exception) to the Scala side. Local try/catch inside the
- * continuation body is unaffected (unwinding finds those first).
+ * instead of aborting. The resumer can then return Failure(exception) to the
+ * Scala side. Local try/catch inside the continuation body is unaffected
+ * (unwinding finds those first).
  *
  * Use scalanative_continuation_exception_handler_set() immediately before
  * calling scalanative_continuation_resume(); resume clears the handler on both
  * normal return and exception escape.
  */
 
-/* Thread-local state for exception escape; shared by eh.c and eh.cpp to handle
- * throwing exceptions from resumed continuations */
+/* Thread-local state for exception escape; used by the exception backends to
+ * handle throwing exceptions from resumed continuations */
 typedef struct ContinuationExceptionHandler {
     jmp_buf *env;
     Exception *exception_slot;
 } ContinuationExceptionHandler;
 
 /* Set the exception escape handler for the next resume. env is the address of
- * a jmp_buf (from setjmp); exception_slot is where eh.c / eh.cpp will store the
- * exception object when it longjmps. Pass NULL for both to clear the handler.
+ * a jmp_buf (from setjmp); exception_slot is where the exception backend stores
+ * the exception object when it longjmps. Pass NULL for both to clear the
+ * handler.
  */
 void scalanative_continuation_exception_handler_set(
     ContinuationExceptionHandler handler);
 ContinuationExceptionHandler scalanative_continuation_exception_handler(void);
 
-/* Fallback escape route used by eh.c when _Unwind reaches end-of-stack and no
- * continuation exception handler is installed. Returns non-zero if escape was
- * handled (function does not return in that case), zero otherwise.
+/* Fallback escape route when no handler is found and no continuation exception
+ * handler is installed. Returns non-zero if escape was handled (function does
+ * not return in that case), zero otherwise.
  */
 int scalanative_continuation_exception_escape(Exception exception);
 

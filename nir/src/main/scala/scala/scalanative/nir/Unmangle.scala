@@ -109,6 +109,11 @@ object Unmangle {
           case ch =>
             error(s"expected digit or _, but got $ch")
         }
+      case 'V' =>
+        next()
+        val res = Type.Vector(readType(), readNumber())
+        accept('_')
+        res
       case 'S' =>
         next()
         Type.StructValue(readTypes())

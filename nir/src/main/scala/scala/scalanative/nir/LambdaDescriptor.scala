@@ -3,16 +3,25 @@ package nir
 
 import scala.util.hashing.MurmurHash3
 
-/** Shape of a lambda created with [[Op.Lambda]]. The linker synthesizes one
- *  class per descriptor, see docs/contrib/nir.md.
+/** Describes a lambda created with [[Op.Lambda]]. The linker synthesizes one
+ *  class per [[shape]], see docs/contrib/nir.md.
+ *
+ *  @param reflectiveSig
+ *    method with the precise parameter types of the lambda, found only by
+ *    reflective calls. Not a part of the shape.
  */
 final case class LambdaDescriptor(
     traits: Seq[Global.Top],
     sam: Sig,
     captureTypes: Seq[Type],
-    bridges: Seq[Sig] = Nil
+    bridges: Seq[Sig] = Nil,
+    reflectiveSig: Option[Sig] = None
 ) {
   require(traits.nonEmpty, "lambda needs to implement at least 1 interface")
+
+  /** Descriptor shared by all lambdas using [[className]] */
+  lazy val shape: LambdaDescriptor =
+    if (reflectiveSig.isEmpty) this else copy(reflectiveSig = None)
 
   /** Parameter (excluding receiver) and result types of the SAM method */
   lazy val (samParamTypes: Seq[Type], samResultType: Type) =
@@ -22,18 +31,30 @@ final case class LambdaDescriptor(
   lazy val implType: Type.Function =
     Type.Function(captureTypes ++ samParamTypes, samResultType)
 
+  /** Name of a static implementation method emitted by compiler plugins */
+  def implName(enclosingClass: Global.Top, id: Local): Global.Member =
+    enclosingClass.member(
+      Sig.Method(
+        LambdaDescriptor.ImplNamePrefix + id.id,
+        implType.args :+ implType.ret,
+        Sig.Scope.PublicStatic
+      )
+    )
+
   /** Name of the class synthesized by the linker for this shape */
-  lazy val className: Global.Top = {
-    val captureCodes = captureTypes.map(LambdaDescriptor.typeCode).mkString
-    val hash = MurmurHash3.orderedHash(
-      (traits.map(_.id) ++ (sam +: bridges).map(_.mangle)).iterator
-    )
-    Global.Top(
-      // Capture codes are upper-case, hash is lower-case hex
-      traits.head.id + LambdaDescriptor.ClassNameInfix + captureCodes +
-        java.lang.Integer.toHexString(hash)
-    )
-  }
+  lazy val className: Global.Top =
+    if (shape ne this) shape.className
+    else {
+      val captureCodes = captureTypes.map(LambdaDescriptor.typeCode).mkString
+      val hash = MurmurHash3.orderedHash(
+        (traits.map(_.id) ++ (sam +: bridges).map(_.mangle)).iterator
+      )
+      Global.Top(
+        // Capture codes are upper-case, hash is lower-case hex
+        traits.head.id + LambdaDescriptor.ClassNameInfix + captureCodes +
+          java.lang.Integer.toHexString(hash)
+      )
+    }
 
   /** Subclass of [[className]] calling implementations through a pointer */
   lazy val genericClassName: Global.Top = Global.Top(className.id + "$Fn")
@@ -45,8 +66,8 @@ final case class LambdaDescriptor(
   /** Subclass of [[className]] dedicated to the given implementation */
   def specializedClassName(impl: Global.Member): Global.Top =
     impl.sig.unmangled match {
-      // `<EnclosingClass>$$Lambda$$<N>` for `$lambda$<N>`, distinct from the
-      // anonymous classes of older compilers (`<EnclosingClass>$$Lambda$<N>`)
+      // `<EnclosingClass>$$Lambda$$<N>` for `$lambda$<N>`, distinct from
+      // classes emitted by compiler plugins, see LambdaDescriptor.anonymousClass
       case Sig.Method(id, _, _)
           if id.startsWith(LambdaDescriptor.ImplNamePrefix) =>
         Global.Top(
@@ -74,6 +95,30 @@ object LambdaDescriptor {
 
   /** Prefix of names of lambda implementation methods emitted by compiler */
   final val ImplNamePrefix = "$lambda$"
+
+  /** `scala.FunctionN` taking and returning references, without captures */
+  def function(arity: Int): LambdaDescriptor = LambdaDescriptor(
+    traits = Seq(Global.Top(s"scala.Function$arity")),
+    sam = Sig.Method("apply", Seq.fill(arity + 1)(Rt.Object)),
+    captureTypes = Nil
+  )
+
+  /** Class emitted by compiler plugins for a closure which can't use
+   *  [[Op.Lambda]]. It has no JVM class, so it is stored in the NIR file of the
+   *  enclosing class, see [[serialization.groupByFile]].
+   */
+  def anonymousClass(enclosingClass: Global.Top, id: Local): Global.Top =
+    Global.Top(enclosingClass.id + ClassNameInfix + id.id)
+
+  /** Enclosing class of an [[anonymousClass]], None for other classes */
+  def enclosingClass(anonymousClass: Global.Top): Option[Global.Top] = {
+    val id = anonymousClass.id
+    val infix = id.lastIndexOf(ClassNameInfix)
+    def number = id.substring(infix + ClassNameInfix.length)
+    if (infix > 0 && number.matches("[0-9]+"))
+      Some(Global.Top(id.substring(0, infix)))
+    else None
+  }
 
   final val ImplFieldSig: Sig = Sig.Field("fn")
 
@@ -130,6 +175,7 @@ object LambdaDescriptor {
   def normalizeCaptureType(ty: Type): Option[Type] = ty match {
     case _: Type.RefKind            => Some(Rt.Object)
     case Type.Size | Type.Ptr       => Some(ty)
+    case _: Type.Vector             => Some(ty)
     case _ if boxTypes.contains(ty) => Some(ty)
     case _                          => None
   }
@@ -148,6 +194,8 @@ object LambdaDescriptor {
     case Type.Double => "D"
     case Type.Size   => "N"
     case Type.Ptr    => "P"
-    case _           => "O"
+    // Mangled, vectors of other sizes or lanes have other layouts
+    case _: Type.Vector => ty.mangle
+    case _              => "O"
   }
 }

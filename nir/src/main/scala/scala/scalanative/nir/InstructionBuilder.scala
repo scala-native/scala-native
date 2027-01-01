@@ -115,7 +115,18 @@ class InstructionBuilder(implicit fresh: Fresh) {
       ty: Type,
       ptr: Val,
       unwind: Next,
-      memoryOrder: Option[MemoryOrder] = None
+      memoryOrder: Option[MemoryOrder] = None,
+      access: MemoryAccess = MemoryAccess.Raw,
+      alignment: Option[Int] = None
+  )(implicit pos: SourcePosition, scope: ScopeId): Val.Local =
+    let(Op.Load(ty, ptr, memoryOrder, access, alignment), unwind)
+
+  // For code compiled against older 0.5.x versions
+  def load(
+      ty: Type,
+      ptr: Val,
+      unwind: Next,
+      memoryOrder: Option[MemoryOrder]
   )(implicit pos: SourcePosition, scope: ScopeId): Val.Local =
     let(Op.Load(ty, ptr, memoryOrder), unwind)
 
@@ -124,7 +135,19 @@ class InstructionBuilder(implicit fresh: Fresh) {
       ptr: Val,
       value: Val,
       unwind: Next,
-      memoryOrder: Option[MemoryOrder] = None
+      memoryOrder: Option[MemoryOrder] = None,
+      access: MemoryAccess = MemoryAccess.Raw,
+      alignment: Option[Int] = None
+  )(implicit pos: SourcePosition, scope: ScopeId): Val.Local =
+    let(Op.Store(ty, ptr, value, memoryOrder, access, alignment), unwind)
+
+  // For code compiled against older 0.5.x versions
+  def store(
+      ty: Type,
+      ptr: Val,
+      value: Val,
+      unwind: Next,
+      memoryOrder: Option[MemoryOrder]
   )(implicit pos: SourcePosition, scope: ScopeId): Val.Local =
     let(Op.Store(ty, ptr, value, memoryOrder), unwind)
 
@@ -288,6 +311,68 @@ class InstructionBuilder(implicit fresh: Fresh) {
       pos: SourcePosition,
       scope: ScopeId
   ): Val.Local = let(Op.Arraylength(arr), unwind)
+
+  // Atomic operations, the orders are MemoryOrder.Value
+  def atomicLoad(ty: Type, ptr: Val, order: Val, unwind: Next)(implicit
+      pos: SourcePosition,
+      scope: ScopeId
+  ): Val = {
+    let(Op.AtomicLoad(ty, ptr, order), unwind)
+  }
+
+  def atomicStore(ty: Type, ptr: Val, value: Val, order: Val, unwind: Next)(
+      implicit
+      pos: SourcePosition,
+      scope: ScopeId
+  ): Val = let(Op.AtomicStore(ty, ptr, value, order), unwind)
+
+  def atomicUpdate(
+      update: AtomicUpdate,
+      ty: Type,
+      ptr: Val,
+      value: Val,
+      order: Val,
+      unwind: Next
+  )(implicit pos: SourcePosition, scope: ScopeId): Val =
+    let(Op.AtomicUpdate(update, ty, ptr, value, order), unwind)
+
+  /** Yields the previous value and whether `desired` was stored. */
+  def cmpXchg(
+      ty: Type,
+      ptr: Val,
+      expected: Val,
+      desired: Val,
+      weak: Boolean,
+      success: Val,
+      failure: Val,
+      unwind: Next
+  )(implicit pos: SourcePosition, scope: ScopeId): (Val, Val) = {
+    val r = let(
+      Op.CmpXchg(ty, ptr, expected, desired, weak, success, failure),
+      unwind
+    )
+    (extract(r, Seq(0), unwind), extract(r, Seq(1), unwind))
+  }
+
+  def atomicFence(order: Val, singleThread: Boolean)(implicit
+      pos: SourcePosition,
+      scope: ScopeId
+  ): Val = let(Op.AtomicFence(order, singleThread), Next.None)
+
+  def vectorExtract(vec: Val, idx: Val, unwind: Next)(implicit
+      pos: SourcePosition,
+      scope: ScopeId
+  ): Val.Local = let(Op.VectorExtract(vec, idx), unwind)
+
+  def vectorInsert(vec: Val, value: Val, idx: Val, unwind: Next)(implicit
+      pos: SourcePosition,
+      scope: ScopeId
+  ): Val.Local = let(Op.VectorInsert(vec, value, idx), unwind)
+
+  def vectorShuffle(l: Val, r: Val, mask: Seq[Int], unwind: Next)(implicit
+      pos: SourcePosition,
+      scope: ScopeId
+  ): Val.Local = let(Op.VectorShuffle(l, r, mask), unwind)
 
   def fence(
       memoryOrder: MemoryOrder

@@ -50,6 +50,7 @@ private[codegen] object Generate {
       buf += meta.reflectiveProxies
       buf ++= ThreadBootstrapDecls
       buf ++= Lower.injects
+      if (meta.inlinesAllocation) buf ++= AllocationFastPath.injects
     }
 
     // RTTI of every class and trait, with its entries in the class list and in
@@ -280,7 +281,7 @@ private[codegen] object Generate {
       meta.boxCaches.foreach {
         case (cls, cache) =>
           val boxes = (0 until cache.size).map(i => Lower.cachedBox(cls, cache.min + i))
-          val value = nir.Val.ArrayValue(boxes.head.ty, boxes)
+          val value = nir.Val.ArrayValue(meta.layout(cls).struct, boxes)
           buf += genStaticInstance(cache.name, value.ty, value)(cls.position)
       }
 
@@ -379,7 +380,7 @@ private[codegen] object Generate {
              *  else __scalanative_loadModule(slot, rtti, size, ctor)
              *
              *  Underlying C function implements the main logic of module initialization and synchronization.
-             *  Its fast path (`__scalanative_loadModule` in module_load.c) is duplicated here: without LTO
+             *  Its fast path (`__scalanative_loadModule` in module_load.c) is duplicated here:
              *  the C function is never inlined, so every module access would pay an out-of-line call.
              *  The tag bit rejects an in-progress InitializationContext, the rtti check rejects
              *  anything else that is not the initialized instance, exactly like the C fast path.
@@ -498,7 +499,7 @@ private[codegen] object Generate {
       meta.constantLambdas.foreach {
         case (impl, desc, cls) =>
           val layout = meta.layout(cls)
-          val fields = layout.entries.map { fld =>
+          val instance = layout.staticInstance { fld =>
             if (fld.name == desc.implField)
               nir.Val.Global(impl, nir.Type.Ptr)
             else nir.Val.Zero(fld.ty)
@@ -506,7 +507,7 @@ private[codegen] object Generate {
           buf += genStaticInstance(
             nir.LambdaDescriptor.constantInstance(impl),
             layout.struct,
-            nir.Val.StructValue(staticHeader(cls) +: fields)
+            instance
           )(cls.position)
       }
     }

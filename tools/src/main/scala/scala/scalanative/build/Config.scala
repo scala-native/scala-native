@@ -192,6 +192,10 @@ sealed trait Config {
   private[scalanative] lazy val targetsCygwin: Boolean =
     targets(Platform.isCygwin)("windows-cygnus")
 
+  private[scalanative] lazy val targetsWindowsGnu: Boolean =
+    targetsWindows &&
+      compilerConfig.configuredOrDetectedTriple.env.startsWith("gnu")
+
   private[scalanative] lazy val targetsLinux: Boolean =
     targets(Platform.isLinux)("linux")
 
@@ -212,6 +216,26 @@ sealed trait Config {
 
   private[scalanative] lazy val targetsX86_64: Boolean =
     compilerConfig.configuredOrDetectedTriple.arch == TargetTriple.Arch.x86_64
+
+  private[scalanative] lazy val targetsArm32: Boolean = {
+    import TargetTriple.Arch._
+    Seq(arm, armeb, thumb, thumbeb)
+      .contains(compilerConfig.configuredOrDetectedTriple.arch)
+  }
+
+  /** Target attributes that clang gives to functions, empty when it fails. */
+  private[scalanative] lazy val targetFunctionAttributes
+      : Seq[(String, String)] = TargetFunctionAttributes.probe(this)
+
+  /** The `target-features` attribute that functions have by default. */
+  private[scalanative] lazy val defaultTargetFeatures: Option[String] =
+    targetFunctionAttributes.collectFirst {
+      case (TargetFunctionAttributes.Features, features) => features
+    }
+
+  /** LLVM names of the CPU features that all generated code can use. */
+  private[scalanative] lazy val guaranteedTargetFeatures: Set[String] =
+    defaultTargetFeatures.fold(Set.empty[String])(TargetFeatures.enabled)
 
   /** Generated code and the runtime keep frame pointers, and stack traces walk
    *  them. Compact unwind info on Apple arm64 needs them too. Outside Apple the
@@ -265,12 +289,22 @@ sealed trait Config {
       case _ => false
     }
 
+  private lazy val requestsCppExceptions: Boolean = {
+    val disabled = compilerConfig.cppOptions.contains("-fno-cxx-exceptions")
+    val enabled = compilerConfig.cppOptions.contains("-fcxx-exceptions")
+    !disabled && enabled
+  }
+
+  /** Scala code uses landing pads and the personality of the runtime instead of
+   *  C++ exceptions. Needs a 64-bit MSVC target.
+   */
+  private[scalanative] lazy val usingWindowsLandingPads: Boolean =
+    targetsWindows && !requestsCppExceptions &&
+      (targetsX86_64 || targetsAarch64) &&
+      !targetsWindowsGnu && !targetsMsys && !targetsCygwin
+
   private[scalanative] lazy val usingCppExceptions: Boolean =
-    targetsWindows || {
-      val disabled = compilerConfig.cppOptions.contains("-fno-cxx-exceptions")
-      val enabled = compilerConfig.cppOptions.contains("-fcxx-exceptions")
-      !disabled && enabled
-    }
+    requestsCppExceptions || (targetsWindows && !usingWindowsLandingPads)
 }
 
 /** Factory to create [[#empty]] [[Config]] objects */

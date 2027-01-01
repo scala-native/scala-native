@@ -115,6 +115,26 @@ class ModelTest {
     assertFails(fb.call(m.global(f).valueType, Value.global(f), Values(fb.arg(0))))
   }
 
+  @Test def castsAndComparisonsOfVectorsKeepLanes(): Unit = {
+    val m = new ModuleBuilder
+    import m.types
+    val ints = types.vector(4, types.i32)
+    val f = m.function("f", types.function(types.void, TypeIds(ints), varargs = false))
+    val fb = m.define(f)
+    fb.startBlock(fb.newBlock())
+    val v = fb.arg(0)
+    val longs = types.vector(4, types.i64)
+    fb.cast(CastOp.SExt, v, longs, fb.newLocal(longs))
+    val fewer = types.vector(2, types.i64)
+    assertFails(fb.cast(CastOp.SExt, v, fewer, fb.newLocal(fewer)))
+    assertFails(fb.cast(CastOp.SExt, v, types.i64, fb.newLocal(types.i64)))
+    fb.cast(CastOp.BitCast, v, fewer, fb.newLocal(fewer))
+    val mask = types.vector(4, types.i1)
+    fb.icmp(IntPredicate.Eq, v, v, fb.newLocal(mask))
+    assertFails(fb.icmp(IntPredicate.Eq, v, v, fb.newLocal(types.i1)))
+    assertFails(fb.fcmp(FloatPredicate.Oeq, v, v, fb.newLocal(mask)))
+  }
+
   @Test def localsAndBlocksCanBeReferredToFirst(): Unit = {
     val m = new ModuleBuilder
     import m.{constants, types}

@@ -89,6 +89,8 @@ class PrepNativeInterop extends PluginPhase with NativeInteropUtil {
         report.error("Extern method cannot be inlined", dd.srcPos)
       else if sym.isExported then
         report.error("Exported method cannot be inlined", dd.srcPos)
+      else if sym.hasAnnotation(defnNir.TargetFeaturesClass) then
+        report.error(TargetFeatures.Messages.InlineDef, dd.srcPos)
 
     lazy val exportTarget = finalExportTarget(dd.rhs.symbol)
     if sym.is(Exported) && sym.usesVariadicArgs && exportTarget.isExtern
@@ -166,7 +168,7 @@ class PrepNativeInterop extends PluginPhase with NativeInteropUtil {
         }
       }
     }
-    val body = CompilerCompat.Inlines.bodyToInline(dd.symbol.denot)
+    val body = inlines.Inlines.bodyToInline(dd.symbol.denot)
     if (!body.isEmpty)
       dd.symbol.updateAnnotation(
         new core.Annotations.ConcreteBodyAnnotation(mapper.transform(body))
@@ -321,7 +323,7 @@ class PrepNativeInterop extends PluginPhase with NativeInteropUtil {
         thisSym: ClassSymbol,
         nameOrig: Symbol,
         intParam: Option[Tree]
-    ) = {
+    )(using Context) = {
       val defaultName: String = nameOrig.asTerm.accessedFieldOrGetter.name.show
 
       // Construct the following tree

@@ -23,6 +23,9 @@ object Show {
   def apply(v: Bin): String = { val b = newBuilder; b.onBin(v); b.toString }
   def apply(v: Comp): String = { val b = newBuilder; b.onComp(v); b.toString }
   def apply(v: Conv): String = { val b = newBuilder; b.onConv(v); b.toString }
+  def apply(v: AtomicUpdate): String = {
+    val b = newBuilder; b.onAtomicUpdate(v); b.toString
+  }
   def apply(v: Defn): String = { val b = newBuilder; b.onDefn(v); b.toString }
   def apply(v: Global): String = {
     val b = newBuilder; b.onGlobal(v); b.toString
@@ -38,6 +41,9 @@ object Show {
   def apply(v: Val): String = { val b = newBuilder; b.show(v); b.toString }
   def apply(v: nir.MemoryOrder): String = {
     val b = newBuilder; b.onMemoryOrder(v); b.toString
+  }
+  def apply(v: nir.MemoryAccess): String = {
+    val b = newBuilder; b.onMemoryAccess(v); b.toString
   }
 
   type DefnString = (Global, String)
@@ -133,6 +139,12 @@ object Show {
         str(")")
       case Attr.UsesIntrinsic =>
         str("uses-intrinsics")
+      case Attr.TargetFeatures(features) =>
+        str("target-features(")
+        rep(features, sep = ", ") { v =>
+          str("\""); str(escapeQuotes(v)); str("\"")
+        }
+        str(")")
     }
     def show(next: Next): Unit = onNext(next)(DebugInfo.empty)
     def onNext(next: Next)(implicit debugInfo: DebugInfo): Unit = next match {
@@ -235,18 +247,20 @@ object Show {
         str("(")
         rep(args, sep = ", ")(onVal)
         str(")")
-      case Op.Load(ty, ptr, memoryOrder) =>
+      case Op.Load(ty, ptr, memoryOrder, access, alignment) =>
         val isAtomic = memoryOrder.isDefined
         if (isAtomic) str("atomic ")
         str("load[")
         onType(ty)
         str("] ")
         onVal(ptr)
-        memoryOrder.foreach {
+        memoryOrder.foreach { order =>
           str(" ")
-          onMemoryOrder(_)
+          onMemoryOrder(order)
         }
-      case Op.Store(ty, ptr, value, memoryOrder) =>
+        onAccess(access)
+        alignment.foreach(onAlignment)
+      case Op.Store(ty, ptr, value, memoryOrder, access, alignment) =>
         val isAtomic = memoryOrder.isDefined
         if (isAtomic) str("atomic ")
         str("store[")
@@ -255,10 +269,12 @@ object Show {
         onVal(ptr)
         str(", ")
         onVal(value)
-        memoryOrder.foreach {
+        memoryOrder.foreach { order =>
           str(" ")
-          onMemoryOrder(_)
+          onMemoryOrder(order)
         }
+        onAccess(access)
+        alignment.foreach(onAlignment)
       case Op.Elem(ty, ptr, indexes) =>
         str("elem[")
         onType(ty)
@@ -309,6 +325,69 @@ object Show {
       case Op.Fence(memoryOrder) =>
         str("fence ")
         onMemoryOrder(memoryOrder)
+      case Op.AtomicLoad(ty, ptr, order) =>
+        str("atomicload[")
+        onType(ty)
+        str("] ")
+        onVal(ptr)
+        str(" order ")
+        onVal(order)
+      case Op.AtomicStore(ty, ptr, value, order) =>
+        str("atomicstore[")
+        onType(ty)
+        str("] ")
+        onVal(ptr)
+        str(", ")
+        onVal(value)
+        str(" order ")
+        onVal(order)
+      case Op.AtomicUpdate(update, ty, ptr, value, order) =>
+        str("atomicupdate ")
+        onAtomicUpdate(update)
+        str("[")
+        onType(ty)
+        str("] ")
+        onVal(ptr)
+        str(", ")
+        onVal(value)
+        str(" order ")
+        onVal(order)
+      case Op.CmpXchg(ty, ptr, expected, desired, weak, success, failure) =>
+        str(if (weak) "cmpxchg weak[" else "cmpxchg[")
+        onType(ty)
+        str("] ")
+        onVal(ptr)
+        str(", ")
+        onVal(expected)
+        str(", ")
+        onVal(desired)
+        str(" order ")
+        onVal(success)
+        str(", ")
+        onVal(failure)
+      case Op.AtomicFence(order, singleThread) =>
+        str(if (singleThread) "signalfence order " else "atomicfence order ")
+        onVal(order)
+      case Op.VectorExtract(vec, idx) =>
+        str("vectorextract ")
+        onVal(vec)
+        str(", ")
+        onVal(idx)
+      case Op.VectorInsert(vec, value, idx) =>
+        str("vectorinsert ")
+        onVal(vec)
+        str(", ")
+        onVal(value)
+        str(", ")
+        onVal(idx)
+      case Op.VectorShuffle(l, r, mask) =>
+        str("vectorshuffle ")
+        onVal(l)
+        str(", ")
+        onVal(r)
+        str(", <")
+        rep(mask, sep = ", ")(str)
+        str(">")
 
       case Op.Classalloc(name, zone) =>
         str("classalloc ")
@@ -408,6 +487,11 @@ object Show {
           str(escapeQuotes(sig.mangle))
           str("\"")
         }
+        desc.reflectiveSig.foreach { sig =>
+          str("; reflective \"")
+          str(escapeQuotes(sig.mangle))
+          str("\"")
+        }
         str("] ")
         onVal(impl)
         str("(")
@@ -500,6 +584,30 @@ object Show {
       case Conv.Bitcast   => str("bitcast")
     }
 
+    private def onAlignment(alignment: Int): Unit = {
+      str(" align ")
+      str(alignment)
+    }
+
+    private def onAccess(v: MemoryAccess): Unit =
+      if (v != MemoryAccess.Raw) { str(" "); onMemoryAccess(v) }
+
+    def onMemoryAccess(v: MemoryAccess): Unit = v match {
+      case MemoryAccess.Raw          => str("raw")
+      case MemoryAccess.Field        => str("field")
+      case MemoryAccess.ArrayElement => str("arrayelem")
+      case MemoryAccess.ArrayLength  => str("arraylength")
+    }
+
+    def onAtomicUpdate(v: AtomicUpdate): Unit = str(v match {
+      case AtomicUpdate.Exchange => "exchange"
+      case AtomicUpdate.Add      => "add"
+      case AtomicUpdate.Sub      => "sub"
+      case AtomicUpdate.And      => "and"
+      case AtomicUpdate.Or       => "or"
+      case AtomicUpdate.Xor      => "xor"
+    })
+
     def onMemoryOrder(v: MemoryOrder): Unit = v match {
       case MemoryOrder.Unordered => str("unordered")
       case MemoryOrder.Monotonic => str("monotonic")
@@ -558,6 +666,12 @@ object Show {
         str(" {")
         rep(values, sep = ", ")(onVal)
         str("}")
+      case Val.VectorValue(ty, values) =>
+        str("vectorvalue ")
+        onType(ty)
+        str(" <")
+        rep(values, sep = ", ")(onVal)
+        str(">")
       case v: Val.ByteString =>
         str("c\"")
         val stringValue = new String(v.bytes, StandardCharsets.ISO_8859_1)
@@ -686,6 +800,12 @@ object Show {
         str(" x ")
         str(n)
         str("]")
+      case Type.Vector(ty, n) =>
+        str("<")
+        str(n)
+        str(" x ")
+        onType(ty)
+        str(">")
       case Type.Function(args, ret) =>
         str("(")
         rep(args, sep = ", ")(onType)

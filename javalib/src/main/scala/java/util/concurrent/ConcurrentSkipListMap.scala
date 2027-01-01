@@ -18,9 +18,7 @@ import java.util.concurrent.atomic.LongAdder
 import java.util.function._
 
 import scala.scalanative.annotation.{alwaysinline, safePublish}
-import scala.scalanative.libc.stdatomic._
-import scala.scalanative.runtime.Intrinsics.classFieldRawPtr
-import scala.scalanative.runtime.fromRawPtr
+import scala.scalanative.concurrent.atomic._
 
 // scalafmt: { maxColumn = 120}
 
@@ -30,20 +28,16 @@ object ConcurrentSkipListMap {
       private[concurrent] var `val`: V,
       private[concurrent] var next: Node[K, V]
   ) {
-    @alwaysinline private[concurrent] def NEXT: AtomicRef[Node[K, V]] =
-      fromRawPtr[Node[K, V]](classFieldRawPtr(this, "next")).atomic
-    @alwaysinline private[concurrent] def VAL: AtomicRef[AnyRef] =
-      fromRawPtr[AnyRef](classFieldRawPtr(this, "val")).atomic
+    // `.atomic` needs a type bounded by AnyRef
+    @alwaysinline private[concurrent] def casVal(expected: AnyRef, value: AnyRef): scala.Boolean =
+      this.asInstanceOf[Node[K, AnyRef]].`val`.atomic.compareAndSet(expected, value)
   }
 
   private[concurrent] final class Index[K, V](
       @safePublish private[concurrent] val node: Node[K, V],
       @safePublish private[concurrent] val down: Index[K, V],
       private[concurrent] var right: Index[K, V]
-  ) {
-    @alwaysinline private[concurrent] def RIGHT: AtomicRef[Index[K, V]] =
-      fromRawPtr[Index[K, V]](classFieldRawPtr(this, "right")).atomic
-  }
+  )
 
   private[concurrent] def cpr(c: Comparator[_], x: Any, y: Any): Int = {
     if (c != null) c.asInstanceOf[Comparator[Any]].compare(x, y)
@@ -60,13 +54,13 @@ object ConcurrentSkipListMap {
           p = f.next
           // already marked
           breakInner = true
-        } else if (n.NEXT.compareExchangeStrong(f, new Node[K, V](null.asInstanceOf[K], null.asInstanceOf[V], f))) {
+        } else if (n.next.atomic.compareAndSet(f, new Node[K, V](null.asInstanceOf[K], null.asInstanceOf[V], f))) {
           p = f
           // add marker
           breakInner = true
         }
       }
-      b.NEXT.compareExchangeStrong(n, p)
+      b.next.atomic.compareAndSet(n, p)
     }
   }
 
@@ -94,7 +88,7 @@ object ConcurrentSkipListMap {
           var k: K = null.asInstanceOf[K]
           if ({ p = r.node; p } == null || { k = p.key; k } == null ||
               p.`val` == null) {
-            q.RIGHT.compareExchangeStrong(r, r.right)
+            q.right.atomic.compareAndSet(r, r.right)
             c = 0
           } else if ({ c = cpr(cmp, key, k); c } > 0)
             q = r
@@ -115,7 +109,7 @@ object ConcurrentSkipListMap {
             breakInner = true
           else {
             x.right = r
-            if (q.RIGHT.compareExchangeStrong(r, x))
+            if (q.right.atomic.compareAndSet(r, x))
               return true
             else
               retrying = true
@@ -1319,11 +1313,6 @@ class ConcurrentSkipListMap[K, V](
   @transient private var _entrySet: EntrySet[K, V] = _
   @transient private var _descendingMap: SubMap[K, V] = _
 
-  @alwaysinline private def HEAD: AtomicRef[Index[K, V]] =
-    fromRawPtr[Index[K, V]](classFieldRawPtr(this, "head")).atomic
-  @alwaysinline private def ADDER: AtomicRef[LongAdder] =
-    fromRawPtr[LongAdder](classFieldRawPtr(this, "adder")).atomic
-
   /* ----------------  Utilities -------------- */
 
   private[concurrent] def baseHead(): Node[K, V] = {
@@ -1338,7 +1327,7 @@ class ConcurrentSkipListMap[K, V](
       a = adder
       if (a == null) {
         a = new LongAdder()
-        if (!ADDER.compareExchangeStrong(null.asInstanceOf[LongAdder], a)) {
+        if (!adder.atomic.compareAndSet(null.asInstanceOf[LongAdder], a)) {
           a = null
         }
       }
@@ -1354,7 +1343,7 @@ class ConcurrentSkipListMap[K, V](
       a = adder
       if (a == null) {
         a = new LongAdder()
-        if (!ADDER.compareExchangeStrong(null.asInstanceOf[LongAdder], a)) {
+        if (!adder.atomic.compareAndSet(null.asInstanceOf[LongAdder], a)) {
           a = null
         }
       }
@@ -1380,7 +1369,7 @@ class ConcurrentSkipListMap[K, V](
           var k: K = null.asInstanceOf[K]
           if ({ p = r.node; p } == null || { k = p.key; k } == null ||
               p.`val` == null) // unlink index to deleted node
-            q.RIGHT.compareExchangeStrong(r, r.right)
+            q.right.atomic.compareAndSet(r, r.right)
           else if (cpr(cmp, key, k) > 0)
             q = r
           else
@@ -1450,7 +1439,7 @@ class ConcurrentSkipListMap[K, V](
                 v = p.`val`
                 v
               } == null)
-            q.RIGHT.compareExchangeStrong(r, r.right)
+            q.right.atomic.compareAndSet(r, r.right)
           else if ({ c = cpr(cmp, key, k); c } > 0)
             q = r
           else if (c == 0) {
@@ -1507,7 +1496,7 @@ class ConcurrentSkipListMap[K, V](
       if ({ h = head; h } == null) { // try to initialize
         var base: Node[K, V] = new Node[K, V](null.asInstanceOf[K], null.asInstanceOf[V], null)
         h = new Index[K, V](base, null, null)
-        b = if (HEAD.compareExchangeStrong(null.asInstanceOf[Index[K, V]], h)) base else null
+        b = if (head.atomic.compareAndSet(null.asInstanceOf[Index[K, V]], h)) base else null
       } else {
         var q: Index[K, V] = h
         var r: Index[K, V] = null.asInstanceOf[Index[K, V]]
@@ -1521,7 +1510,7 @@ class ConcurrentSkipListMap[K, V](
             var k: K = null.asInstanceOf[K]
             if ({ p = r.node; p } == null || { k = p.key; k } == null ||
                 p.`val` == null)
-              q.RIGHT.compareExchangeStrong(r, r.right)
+              q.right.atomic.compareAndSet(r, r.right)
             else if (cpr(cmp, key, k) > 0)
               q = r
             else
@@ -1559,11 +1548,11 @@ class ConcurrentSkipListMap[K, V](
           } else if ({ c = cpr(cmp, key, k); c } > 0)
             b = n
           else if (c == 0 &&
-              (onlyIfAbsent || n.VAL.compareExchangeStrong(v.asInstanceOf[AnyRef], value.asInstanceOf[AnyRef])))
+              (onlyIfAbsent || n.casVal(v.asInstanceOf[AnyRef], value.asInstanceOf[AnyRef])))
             return v
 
           if (c < 0 &&
-              { p = new Node[K, V](key, value, n); b.NEXT.compareExchangeStrong(n, p) }) {
+              { p = new Node[K, V](key, value, n); b.next.atomic.compareAndSet(n, p) }) {
             z = p
             breakInsert = true
           }
@@ -1590,7 +1579,7 @@ class ConcurrentSkipListMap[K, V](
                 head == h) { // try to add new level
               var hx: Index[K, V] = new Index[K, V](z, x, null)
               var nh: Index[K, V] = new Index[K, V](h.node, h, hx)
-              HEAD.compareExchangeStrong(h, nh)
+              head.atomic.compareAndSet(h, nh)
             }
             if (z.`val` == null) // deleted while adding indices
               findPredecessor(key, cmp)
@@ -1633,7 +1622,7 @@ class ConcurrentSkipListMap[K, V](
           breakOuter = true
         else if (value != null && !value.asInstanceOf[AnyRef].equals(v.asInstanceOf[AnyRef]))
           breakOuter = true
-        else if (n.VAL.compareExchangeStrong(v.asInstanceOf[AnyRef], null.asInstanceOf[AnyRef])) {
+        else if (n.casVal(v.asInstanceOf[AnyRef], null.asInstanceOf[AnyRef])) {
           result = v
           unlinkNode(b, n)
           breakInner = true // loop to clean up
@@ -1660,9 +1649,9 @@ class ConcurrentSkipListMap[K, V](
           e = d.down
           e
         } != null && e.right == null &&
-        HEAD.compareExchangeStrong(h, d) &&
+        head.atomic.compareAndSet(h, d) &&
         h.right != null) // recheck
-      HEAD.compareExchangeStrong(d, h)
+      head.atomic.compareAndSet(d, h)
     // try to backout
   }
 
@@ -1703,7 +1692,7 @@ class ConcurrentSkipListMap[K, V](
     var v: V = null.asInstanceOf[V]
     if ({ b = baseHead(); b } != null) {
       while ({ n = b.next; n } != null) {
-        if ({ v = n.`val`; v } == null || n.VAL.compareExchangeStrong(
+        if ({ v = n.`val`; v } == null || n.casVal(
               v.asInstanceOf[AnyRef],
               null.asInstanceOf[AnyRef]
             )) {
@@ -1740,7 +1729,7 @@ class ConcurrentSkipListMap[K, V](
           while ({ r = q.right; r } != null) {
             var p: Node[K, V] = null.asInstanceOf[Node[K, V]]
             if ({ p = r.node; p } == null || p.`val` == null)
-              q.RIGHT.compareExchangeStrong(r, r.right)
+              q.right.atomic.compareAndSet(r, r.right)
             else
               q = r
           }
@@ -1802,7 +1791,7 @@ class ConcurrentSkipListMap[K, V](
           var breakRight = false
           while (!breakRight && { r = q.right; r } != null) {
             if ({ p = r.node; p } == null || p.`val` == null)
-              q.RIGHT.compareExchangeStrong(r, r.right)
+              q.right.atomic.compareAndSet(r, r.right)
             else if (p.next != null)
               q = r // continue only if a successor
             else
@@ -1832,7 +1821,7 @@ class ConcurrentSkipListMap[K, V](
               unlinkNode(b, n)
             else if (n.next != null)
               b = n
-            else if (n.VAL.compareExchangeStrong(v.asInstanceOf[AnyRef], null.asInstanceOf[AnyRef])) {
+            else if (n.casVal(v.asInstanceOf[AnyRef], null.asInstanceOf[AnyRef])) {
               unlinkNode(b, n)
               tryReduceLevel()
               findPredecessor(k, _comparator) // clean index
@@ -2125,9 +2114,9 @@ class ConcurrentSkipListMap[K, V](
     var breakOuter = false
     while (!breakOuter && { h = head; h } != null) {
       if ({ r = h.right; r } != null) // remove indices
-        h.RIGHT.compareExchangeStrong(r, null.asInstanceOf[Index[K, V]])
+        h.right.atomic.compareAndSet(r, null.asInstanceOf[Index[K, V]])
       else if ({ d = h.down; d } != null) // remove levels
-        HEAD.compareExchangeStrong(h, d)
+        head.atomic.compareAndSet(h, d)
       else {
         var count: Long = 0L
         if ({ b = h.node; b } != null) { // remove nodes
@@ -2135,7 +2124,7 @@ class ConcurrentSkipListMap[K, V](
           var v: V = null.asInstanceOf[V]
           while ({ n = b.next; n } != null) {
             if ({ v = n.`val`; v } != null &&
-                n.VAL.compareExchangeStrong(v.asInstanceOf[AnyRef], null.asInstanceOf[AnyRef])) {
+                n.casVal(v.asInstanceOf[AnyRef], null.asInstanceOf[AnyRef])) {
               count -= 1
               v = null.asInstanceOf[V]
             }
@@ -2172,7 +2161,7 @@ class ConcurrentSkipListMap[K, V](
       if ({ v = n.`val`; v } != null) {
         var r: V = remappingFunction.apply(key, v)
         if (r != null) {
-          if (n.VAL.compareExchangeStrong(v.asInstanceOf[AnyRef], r.asInstanceOf[AnyRef]))
+          if (n.casVal(v.asInstanceOf[AnyRef], r.asInstanceOf[AnyRef]))
             return r
         } else if (doRemove(key, v) != null)
           return null.asInstanceOf[V]
@@ -2195,7 +2184,7 @@ class ConcurrentSkipListMap[K, V](
           return r
       } else if ({ v = n.`val`; v } != null) {
         if ({ r = remappingFunction.apply(key, v); r } != null) {
-          if (n.VAL.compareExchangeStrong(v.asInstanceOf[AnyRef], r.asInstanceOf[AnyRef]))
+          if (n.casVal(v.asInstanceOf[AnyRef], r.asInstanceOf[AnyRef]))
             return r
         } else if (doRemove(key, v) != null)
           return null.asInstanceOf[V]
@@ -2216,7 +2205,7 @@ class ConcurrentSkipListMap[K, V](
           return value
       } else if ({ v = n.`val`; v } != null) {
         if ({ r = remappingFunction.apply(v, value); r } != null) {
-          if (n.VAL.compareExchangeStrong(v.asInstanceOf[AnyRef], r.asInstanceOf[AnyRef]))
+          if (n.casVal(v.asInstanceOf[AnyRef], r.asInstanceOf[AnyRef]))
             return r
         } else if (doRemove(key, v) != null)
           return null.asInstanceOf[V]
@@ -2365,7 +2354,7 @@ class ConcurrentSkipListMap[K, V](
       if ({ v = n.`val`; v } != null) {
         if (!oldValue.asInstanceOf[AnyRef].equals(v.asInstanceOf[AnyRef]))
           return false
-        if (n.VAL.compareExchangeStrong(v.asInstanceOf[AnyRef], newValue.asInstanceOf[AnyRef]))
+        if (n.casVal(v.asInstanceOf[AnyRef], newValue.asInstanceOf[AnyRef]))
           return true
       }
     }
@@ -2381,7 +2370,7 @@ class ConcurrentSkipListMap[K, V](
       if ({ n = findNode(key); n } == null)
         return null.asInstanceOf[V]
       if ({ v = n.`val`; v } != null &&
-          n.VAL.compareExchangeStrong(v.asInstanceOf[AnyRef], value.asInstanceOf[AnyRef]))
+          n.casVal(v.asInstanceOf[AnyRef], value.asInstanceOf[AnyRef]))
         return v
     }
     null.asInstanceOf[V] // unreachable
@@ -2599,7 +2588,7 @@ class ConcurrentSkipListMap[K, V](
         while (!breakInner && ({ v = n.`val`; v } != null)) {
           var r: V = function.apply(n.key, v)
           if (r == null) throw new NullPointerException();
-          if (n.VAL.compareExchangeStrong(v.asInstanceOf[AnyRef], r.asInstanceOf[AnyRef]))
+          if (n.casVal(v.asInstanceOf[AnyRef], r.asInstanceOf[AnyRef]))
             breakInner = true // break
         }
         b = n

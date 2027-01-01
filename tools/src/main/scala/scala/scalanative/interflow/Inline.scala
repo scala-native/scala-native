@@ -1,6 +1,9 @@
 package scala.scalanative
 package interflow
 
+import scala.collection.mutable
+
+import scala.scalanative.codegen.VectorPassing
 import scala.scalanative.linker._
 import scala.scalanative.nir.Defn.Define.DebugInfo
 import scala.scalanative.util.unreachable
@@ -67,6 +70,13 @@ private[interflow] trait Inline { self: Interflow =>
         def hasHandlers = defn.hasUnwind && mode == build.Mode.Debug
         // See [[Frame]]
         def stackallocWithHandlers = !mergeProcessor.frame.admits(defn)
+        def lacksTargetFeatures = !mergeProcessor.frame.hasFeaturesOf(defn)
+        // The caller would pass vectors differently than the callee. When the
+        // call itself passes vectors, it can only be inlined
+        def changesVectorPassing =
+          mergeProcessor.frame.hasMoreFeaturesThan(defn) &&
+            !VectorPassing.dependsOnFeatures(defn.ty) &&
+            callsPassingVectors(defn)
         // Throw helpers are cold, inlining them only bloats the caller
         def isCold = defn.ty match {
           case nir.Type.Function(_, nir.Type.Nothing) =>
@@ -91,7 +101,8 @@ private[interflow] trait Inline { self: Interflow =>
         lazy val shallNot = {
           def hardLimits =
             isRecursive || isDenylisted || noInline || isExtern ||
-              hasHandlers || stackallocWithHandlers
+              hasHandlers || stackallocWithHandlers || lacksTargetFeatures ||
+              changesVectorPassing
           def softLimits =
             calleeTooBig || callerTooBig || inlineDepthLimitExceeded || isCold
           // With handlers, merging keeps a state per throwing instruction
@@ -120,6 +131,10 @@ private[interflow] trait Inline { self: Interflow =>
               if (hasHandlers) logger("* has unwind")
               if (stackallocWithHandlers)
                 logger("* brings stack allocations and handlers together")
+              if (lacksTargetFeatures)
+                logger("* needs target features that the caller lacks")
+              if (changesVectorPassing)
+                logger("* has calls that pass vectors, the caller can't")
               if (inlineDepthLimitExceeded)
                 logger("* inline depth limit exceeded")
               if (isCold) logger("* never returns")
@@ -133,6 +148,64 @@ private[interflow] trait Inline { self: Interflow =>
 
         shall && !shallNot
       }
+  }
+
+  /** Whether a method, when inlined, leaves calls that pass vectors in a way
+   *  that depends on the features of the caller.
+   */
+  private def callsPassingVectors(defn: nir.Defn.Define)(implicit
+      analysis: ReachabilityAnalysis.Result
+  ): Boolean = {
+    // Methods found to leave no such calls. A method on a cycle is never one
+    // of them: reaching it again ends the search
+    val inlinable = mutable.Set.empty[nir.Global]
+    def hasCalls(defn: nir.Defn.Define, inlined: Set[nir.Global]): Boolean =
+      defn.insts.exists {
+        case nir.Inst.Let(_, call: nir.Op.Call, _) =>
+          VectorPassing.dependsOnFeatures(call) &&
+            (mode != build.Mode.Debug ||
+            staysCalled(call.ptr, defn, inlined + defn.name))
+        case _ => false
+      }
+    // Only debug builds inline into the body of a callee after it is inlined
+    def staysCalled(
+        ptr: nir.Val,
+        caller: nir.Defn.Define,
+        inlined: Set[nir.Global]
+    ): Boolean =
+      calledMethod(ptr, caller).flatMap(maybeOriginal).forall { callee =>
+        // Assumes that lambdas passed to the callee, not known yet, are the same
+        def isRecursive = inlined.contains(callee.name) ||
+          inliningBacktrace.contains(callee.name)
+        // The limits of `shallInline` that apply to such methods in debug
+        // builds. Constructors are inlined too, but only within limits on the
+        // size of the caller, not known yet
+        def stays = callee.attrs.inlineHint != nir.Attr.AlwaysInline ||
+          callee.hasUnwind || isDenylisted(callee.name) || isRecursive ||
+          hasCalls(callee, inlined)
+        if (inlinable.contains(callee.name)) false
+        else if (stays) true
+        else {
+          inlinable += callee.name
+          false
+        }
+      }
+    hasCalls(defn, Set.empty)
+  }
+
+  /** The only method that a call in a not yet optimized method can reach. */
+  private def calledMethod(ptr: nir.Val, caller: nir.Defn.Define)(implicit
+      analysis: ReachabilityAnalysis.Result
+  ): Option[nir.Global.Member] = ptr match {
+    case nir.Val.Global(name: nir.Global.Member, _) => Some(name)
+    case nir.Val.Local(id, _)                       =>
+      caller.insts
+        .collectFirst {
+          case nir.Inst.Let(`id`, nir.Op.Method(obj, sig), _) => (obj.ty, sig)
+        }
+        .collect { case (ScopeRef(scope), sig) => analysis.targets(scope, sig) }
+        .collect { case targets if targets.size == 1 => targets.head }
+    case _ => None
   }
 
   /** Whether a method throws, out of it, an exception read from a field or a
@@ -218,16 +291,52 @@ private[interflow] trait Inline { self: Interflow =>
     }
   }
 
-  def `inline`(name: nir.Global.Member, args: Seq[nir.Val])(implicit
+  /** The code of a constructor of a throwable, positioned at its call: stack
+   *  traces are captured in there, but start at the caller.
+   */
+  private def positionedAt(
+      callPosition: nir.SourcePosition,
+      defn: nir.Defn.Define
+  ): nir.Defn.Define = {
+    implicit val pos: nir.SourcePosition = callPosition
+    defn.copy(
+      insts = defn.insts.map {
+        case inst: nir.Inst.Let         => inst.copy()(pos, inst.scopeId)
+        case inst: nir.Inst.Label       => inst.copy()
+        case inst: nir.Inst.Ret         => inst.copy()
+        case inst: nir.Inst.Jump        => inst.copy()
+        case inst: nir.Inst.If          => inst.copy()
+        case inst: nir.Inst.Switch      => inst.copy()
+        case inst: nir.Inst.Throw       => inst.copy()
+        case inst: nir.Inst.Unreachable => inst.copy()
+        case inst                       => inst
+      },
+      debugInfo = defn.debugInfo.copy(
+        lexicalScopes =
+          defn.debugInfo.lexicalScopes.map(_.copy(srcPosition = pos))
+      )
+    )
+  }
+
+  def `inline`(
+      name: nir.Global.Member,
+      args: Seq[nir.Val],
+      callPosition: nir.SourcePosition
+  )(implicit
       state: State,
       analysis: ReachabilityAnalysis.Result,
       parentScopeId: nir.ScopeId
   ): nir.Val =
     in(s"inlining ${name.show}") {
-      val defn = mode match {
+      val original = mode match {
         case build.Mode.Debug      => getOriginal(name)
         case _: build.Mode.Release => getDone(name)
       }
+      def isThrowable = Sub.is(nir.Type.Ref(name.owner), nir.Rt.Throwable)
+      val defn =
+        if (preserveDebugInfo && name.sig.isCtor && isThrowable)
+          positionedAt(callPosition, original)
+        else original
       val nir.Type.Function(_, origRetTy) = defn.ty
 
       implicit val srcPosition: nir.SourcePosition = defn.pos
@@ -359,18 +468,18 @@ private[interflow] trait Inline { self: Interflow =>
           .foreach(names => endState.virtualNames.addMissing(names))
 
         // Adapt result of inlined call
-        // Replace the calle scopeId with the scopeId of caller function, to represent that result of this call is available in parent
+        // Replace the callee position and scopeId with these of the call, to represent that result of this call is available in parent
         res match {
           case nir.Val.Local(id, _) =>
-            emit.updateLetInst(id)(i => i.copy()(i.pos, parentScopeId))
+            emit.updateLetInst(id)(_.copy()(callPosition, parentScopeId))
           case nir.Val.Virtual(addr) =>
             endState.heap(addr) = endState.deref(addr) match {
               case inst: EscapedInstance =>
-                inst.copy()(inst.srcPosition, parentScopeId)
+                inst.copy()(callPosition, parentScopeId)
               case inst: DelayedInstance =>
-                inst.copy()(inst.srcPosition, parentScopeId)
+                inst.copy()(callPosition, parentScopeId)
               case inst: VirtualInstance =>
-                inst.copy()(inst.srcPosition, parentScopeId)
+                inst.copy()(callPosition, parentScopeId)
             }
           case _ => ()
         }

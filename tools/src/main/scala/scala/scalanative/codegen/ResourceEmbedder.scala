@@ -1,22 +1,11 @@
 package scala.scalanative
 package codegen
 
-import java.io.{File, IOException}
-import java.nio.ByteBuffer
-import java.nio.file.FileVisitResult._
-import java.nio.file.Files._
-import java.nio.file.attribute.BasicFileAttributes
-import java.nio.file.{
-  FileSystems, FileVisitResult, Files, Path, PathMatcher, Paths,
-  SimpleFileVisitor
-}
-import java.util.EnumSet
+import java.io.{ByteArrayOutputStream, File}
+import java.nio.file.{Files, Path, PathMatcher}
+import java.util.Arrays
 
-import scala.annotation.tailrec
-import scala.collection.mutable
-import scala.collection.mutable.ArrayBuffer
-
-import scala.scalanative.build.Config
+import scala.scalanative.build.{BuildException, Config, ResourceMergeStrategy}
 import scala.scalanative.io.VirtualDirectory
 import scala.scalanative.util.Scope
 
@@ -26,11 +15,30 @@ private[scalanative] object ResourceEmbedder {
       accessPath: Path,
       pathName: String,
       classpathDirectory: VirtualDirectory
-  )
+  ) {
+    def content: Array[Byte] = classpathDirectory.read(accessPath).array()
+
+    val absolutePath: Path = accessPath.getFileSystem().getPath(pathName)
+    val relativePath: Path =
+      accessPath.getFileSystem().getPath(pathName.stripPrefix("/"))
+  }
+
+  /** Matches files of a single classpath entry. Only patterns starting with `/`
+   *  are matched against the path with its leading slash.
+   */
+  private class Matcher(val pattern: String, directory: VirtualDirectory) {
+    private val matcher: PathMatcher = directory.pathMatcher(s"glob:$pattern")
+
+    def matches(file: ClasspathFile): Boolean =
+      matcher.matches(
+        if (pattern.startsWith("/")) file.absolutePath else file.relativePath
+      )
+  }
+
+  private case class EmbeddedResource(pathName: String, content: Array[Byte])
 
   def apply(config: Config): Seq[nir.Defn.Var] = Scope { implicit scope =>
-    val classpath = config.classPath
-    def toGlob(pattern: String) = s"glob:$pattern"
+    val classpath = config.classPath.distinct
 
     // Internal patterns which should be always excluded and never logged
     val internalExclusionPatterns =
@@ -46,13 +54,12 @@ private[scalanative] object ResourceEmbedder {
         "/**.class",
         "/**.nir",
         "/**.tasty"
-      ).map(toGlob)
+      )
 
-    val includePatterns =
-      config.compilerConfig.resourceIncludePatterns.map(toGlob)
+    val includePatterns = config.compilerConfig.resourceIncludePatterns
     // explicitly enabled pattern overwrites exclude pattern
     val excludePatterns = {
-      (config.compilerConfig.resourceExcludePatterns).map(toGlob) ++
+      config.compilerConfig.resourceExcludePatterns ++
         internalExclusionPatterns
     }.diff(includePatterns)
 
@@ -61,16 +68,6 @@ private[scalanative] object ResourceEmbedder {
     val notInIncludePatterns =
       s"Not matched by any include pattern: [${includePatterns.map(pat => s"'$pat'").mkString(", ")}]"
     case class IgnoreReason(reason: String, shouldLog: Boolean = true)
-    case class Matcher(
-        matcher: PathMatcher,
-        pattern: String,
-        usesAbsoluteResourcePath: Boolean
-    ) {
-      def matches(absolutePath: Path, relativePath: Path): Boolean =
-        matcher.matches(
-          if (usesAbsoluteResourcePath) absolutePath else relativePath
-        )
-    }
 
     /** If the return value is defined, the given path should be ignored. If
      *  it's None, the path should be included.
@@ -78,13 +75,13 @@ private[scalanative] object ResourceEmbedder {
     def shouldIgnore(
         includeMatchers: Seq[Matcher],
         excludeMatchers: Seq[Matcher]
-    )(absolutePath: Path, relativePath: Path): Option[IgnoreReason] =
+    )(file: ClasspathFile): Option[IgnoreReason] =
       includeMatchers
-        .find(_.matches(absolutePath, relativePath))
+        .find(_.matches(file))
         .map(_.pattern)
         .map { includePattern =>
           excludeMatchers
-            .find(_.matches(absolutePath, relativePath))
+            .find(_.matches(file))
             .map(_.pattern)
             .map(excludePattern =>
               IgnoreReason(
@@ -97,8 +94,8 @@ private[scalanative] object ResourceEmbedder {
           Some(
             IgnoreReason(
               notInIncludePatterns,
-              shouldLog = !(isSourceFile(relativePath) || excludeMatchers
-                .find(_.matches(absolutePath, relativePath))
+              shouldLog = !(isSourceFile(file.accessPath) || excludeMatchers
+                .find(_.matches(file))
                 .exists(matcher =>
                   internalExclusionPatterns.contains(matcher.pattern)
                 ))
@@ -111,16 +108,8 @@ private[scalanative] object ResourceEmbedder {
         var ignoredFiles = 0
         val selectedFiles = classpath.flatMap { classpath =>
           val virtualDir = VirtualDirectory.real(classpath)
-          def makeMatcher(pattern: String) =
-            Matcher(
-              matcher = virtualDir.pathMatcher(pattern),
-              pattern = pattern,
-              usesAbsoluteResourcePath = pattern.startsWith("glob:/")
-            )
-          val includeMatchers = includePatterns.map(makeMatcher)
-          val excludeMatchers = excludePatterns.map(makeMatcher)
-          val applyPathMatchers =
-            shouldIgnore(includeMatchers, excludeMatchers)(_, _)
+          val includeMatchers = includePatterns.map(new Matcher(_, virtualDir))
+          val excludeMatchers = excludePatterns.map(new Matcher(_, virtualDir))
           virtualDir.files
             .flatMap { path =>
               // Use the same path separator on all OSs
@@ -132,18 +121,8 @@ private[scalanative] object ResourceEmbedder {
                   (pathString, path)
                 }
 
-              val absoluteResourcePath = path
-                .getFileSystem()
-                .getPath(pathName)
-              // Match relative glob patterns such as "*.conf" against resource
-              // paths without a leading slash.
-              val relativeResourcePath = path
-                .getFileSystem()
-                .getPath(pathString.stripPrefix("/"))
-              applyPathMatchers(
-                absoluteResourcePath,
-                relativeResourcePath
-              ) match {
+              val file = ClasspathFile(path, pathName, virtualDir)
+              shouldIgnore(includeMatchers, excludeMatchers)(file) match {
                 case Some(IgnoreReason(reason, shouldLog)) =>
                   if (shouldLog) {
                     config.logger.debug(s"Did not embed: $pathName - $reason")
@@ -153,7 +132,7 @@ private[scalanative] object ResourceEmbedder {
                 case None =>
                   if (isSourceFile((path))) None
                   else if (Files.isDirectory(correctedPath)) None
-                  else Some(ClasspathFile(path, pathName, virtualDir))
+                  else Some(file)
               }
             }
         }
@@ -165,32 +144,16 @@ private[scalanative] object ResourceEmbedder {
         selectedFiles
       } else Seq.empty
 
-    def filterEqualPathNames(
-        path: List[ClasspathFile]
-    ): List[ClasspathFile] = {
-      path
-        .foldLeft((Set.empty[String], List.empty[ClasspathFile])) {
-          case ((visited, filtered), (file @ ClasspathFile(_, pathName, _)))
-              if !visited.contains(pathName) =>
-            (visited + pathName, file :: filtered)
-          case (state, _) => state
-        }
-        ._2
+    val embedded = mergeDuplicates(config, foundFiles)
+
+    val pathValues = embedded.map { resource =>
+      val encodedPath = resource.pathName.getBytes().map(nir.Val.Byte(_))
+      nir.Val.ArrayValue(nir.Type.Byte, encodedPath.toSeq)
     }
 
-    val embeddedFiles = filterEqualPathNames(foundFiles.toList)
-
-    val pathValues = embeddedFiles.map {
-      case ClasspathFile(accessPath, pathName, virtDir) =>
-        val encodedPath = pathName.toString.getBytes().map(nir.Val.Byte(_))
-        nir.Val.ArrayValue(nir.Type.Byte, encodedPath.toSeq)
-    }
-
-    val contentValues = embeddedFiles.map {
-      case ClasspathFile(accessPath, pathName, virtDir) =>
-        val fileBuffer = virtDir.read(accessPath)
-        val encodedContent = fileBuffer.array().map(nir.Val.Byte(_))
-        nir.Val.ArrayValue(nir.Type.Byte, encodedContent.toSeq)
+    val contentValues = embedded.map { resource =>
+      val encodedContent = resource.content.map(nir.Val.Byte(_))
+      nir.Val.ArrayValue(nir.Type.Byte, encodedContent.toSeq)
     }
 
     def generateArrayVar(name: String, arrayValue: nir.Val.ArrayValue) = {
@@ -252,11 +215,79 @@ private[scalanative] object ResourceEmbedder {
         )
       )
 
-    embeddedFiles.foreach { classpathFile =>
-      config.logger.info("Embedded resource: " + classpathFile.pathName)
+    embedded.foreach { resource =>
+      config.logger.info("Embedded resource: " + resource.pathName)
     }
 
     generated
+  }
+
+  /** Applies the merge strategies to files with the same path. The copies left
+   *  of a path are next to each other, in classpath order.
+   */
+  private def mergeDuplicates(
+      config: Config,
+      files: Seq[ClasspathFile]
+  ): Seq[EmbeddedResource] = {
+    val rules = config.compilerConfig.resourceMergeStrategies
+    val copiesOf = files.groupBy(_.pathName)
+    val conflicts = Seq.newBuilder[String]
+
+    val merged = files.map(_.pathName).distinct.flatMap { pathName =>
+      val contents = copiesOf(pathName) match {
+        case Seq(file) => Seq(file.content)
+        case copies    =>
+          val strategy = rules
+            .collectFirst {
+              case (pattern, strategy)
+                  if new Matcher(pattern, copies.head.classpathDirectory)
+                    .matches(copies.head) =>
+                strategy
+            }
+            .getOrElse(ResourceMergeStrategy.default)
+          def sources =
+            copies.map(_.classpathDirectory.path).mkString("[", ", ", "]")
+          config.logger.info(
+            s"Found ${copies.size} copies of resource $pathName, using merge strategy '$strategy': $sources"
+          )
+          strategy match {
+            case ResourceMergeStrategy.KeepAll =>
+              copies.map(_.content)
+            case ResourceMergeStrategy.First =>
+              Seq(copies.head.content)
+            case ResourceMergeStrategy.Last =>
+              Seq(copies.last.content)
+            case ResourceMergeStrategy.Concat =>
+              Seq(concatLines(copies.map(_.content)))
+            case ResourceMergeStrategy.Deduplicate =>
+              val content = copies.head.content
+              if (!copies.tail.forall(f => Arrays.equals(content, f.content)))
+                conflicts += s"$pathName: $sources"
+              Seq(content)
+          }
+      }
+      contents.map(EmbeddedResource(pathName, _))
+    }
+
+    val failed = conflicts.result()
+    if (failed.nonEmpty)
+      throw new BuildException(
+        s"""|Found resources with the same path but different content:
+            |${failed.mkString(" - ", "\n - ", "")}
+            |Select how to merge them using `NativeConfig.withResourceMergeStrategies`""".stripMargin
+      )
+    merged
+  }
+
+  private def concatLines(contents: Seq[Array[Byte]]): Array[Byte] = {
+    val out = new ByteArrayOutputStream()
+    var endsLine = true
+    contents.filter(_.nonEmpty).foreach { content =>
+      if (!endsLine) out.write('\n')
+      out.write(content, 0, content.length)
+      endsLine = content.last == '\n'
+    }
+    out.toByteArray()
   }
 
   private val sourceExtensions =

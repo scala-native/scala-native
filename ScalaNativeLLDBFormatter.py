@@ -230,6 +230,12 @@ class _Demangler(object):
             size = self.read_number()
             self.accept('_')
             return 'CArray[%s, %d]' % (elem, size)
+        if ch == 'V':
+            self.pos += 1
+            lane = self.read_type()
+            lanes = self.read_number()
+            self.accept('_')
+            return '<%d x %s>' % (lanes, lane)
         if ch == 'S':
             self.pos += 1
             return 'CStruct[%s]' % ', '.join(self.read_types())
@@ -750,7 +756,8 @@ class Runtime(object):
         self.array_layout = layout = Layout()
         layout.length = self.header_size
         layout.stride = self.header_size + 4
-        layout.size = self.header_size + 8
+        # Elements are 8-byte aligned
+        layout.size = (self.header_size + 8 + 7) & ~7
         array_header = self.find_type(ARRAY_HEADER)
         if array_header is not None:
             self._offsets(array_header, layout, {'length': 'length', 'stride': 'stride'})

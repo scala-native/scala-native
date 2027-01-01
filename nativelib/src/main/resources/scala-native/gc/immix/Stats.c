@@ -10,8 +10,6 @@
 #include <stdio.h>
 #include <inttypes.h>
 
-void Stats_writeToFile(Stats *stats);
-
 bool Stats_Init(Stats *stats, const char *statsFile) {
     stats->outFile = fopen(statsFile, "w");
     if (stats->outFile == NULL) {
@@ -20,48 +18,20 @@ bool Stats_Init(Stats *stats, const char *statsFile) {
     }
     fprintf(stats->outFile,
             "mark_time_ns,nullify_time_ns,sweep_time_ns,sync_time_ns\n");
-    stats->collections = 0;
+    fflush(stats->outFile);
+    mutex_init(&stats->lock);
     return true;
 }
 
 void Stats_RecordCollection(Stats *stats, uint64_t request_ns,
                             uint64_t start_ns, uint64_t nullify_start_ns,
                             uint64_t sweep_start_ns, uint64_t end_ns) {
-    uint64_t index = stats->collections % STATS_MEASUREMENTS;
-    stats->sync_time_ns[index] = start_ns - request_ns;
-    stats->mark_time_ns[index] = nullify_start_ns - start_ns;
-    stats->nullify_time_ns[index] = sweep_start_ns - nullify_start_ns;
-    stats->sweep_time_ns[index] = end_ns - sweep_start_ns;
-    stats->collections += 1;
-    if (stats->collections % STATS_MEASUREMENTS == 0) {
-        Stats_writeToFile(stats);
-    }
-}
-
-void Stats_writeToFile(Stats *stats) {
-    uint64_t collections = stats->collections;
-    uint64_t remainder = collections % STATS_MEASUREMENTS;
-    if (remainder == 0) {
-        remainder = STATS_MEASUREMENTS;
-    }
-    FILE *outFile = stats->outFile;
-    for (uint64_t i = 0; i < remainder; i++) {
-        fprintf(outFile, "%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 "\n",
-                stats->mark_time_ns[i], stats->nullify_time_ns[i],
-                stats->sweep_time_ns[i], stats->sync_time_ns[i]);
-    }
-    fflush(outFile);
-}
-
-void Stats_OnExit(Stats *stats) {
-    if (stats != NULL) {
-        uint64_t remainder = stats->collections % STATS_MEASUREMENTS;
-        if (remainder > 0) {
-            // there were some measurements not written in the last full batch.
-            Stats_writeToFile(stats);
-        }
-        fclose(stats->outFile);
-    }
+    mutex_lock(&stats->lock);
+    fprintf(stats->outFile, "%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 "\n",
+            nullify_start_ns - start_ns, sweep_start_ns - nullify_start_ns,
+            end_ns - sweep_start_ns, start_ns - request_ns);
+    fflush(stats->outFile);
+    mutex_unlock(&stats->lock);
 }
 
 #endif

@@ -3,6 +3,7 @@ package scala.scalanative.runtime
 import java.util.concurrent.ConcurrentHashMap
 
 import scala.scalanative.annotation.alwaysinline
+import scala.scalanative.concurrent.atomic.MemoryOrder
 import scala.scalanative.meta.LinktimeInfo.isMultithreadingEnabled
 import scala.scalanative.runtime.Intrinsics._
 
@@ -60,10 +61,10 @@ object ArrayClasses {
     // Pairs with the acquire load in ArrayClassCache.of: threads that read the
     // class from the cache see it initialized
     val classPtr = castObjectToRawPtr(arrayClass)
-    ffi.stdatomic.atomic_store_intptr(
+    Intrinsics.atomicStore(
       ArrayClassCache.entry(slot),
       classPtr,
-      ffi.stdatomic.memory_order.memory_order_release
+      MemoryOrder.Release
     )
     classPtr
   }
@@ -155,9 +156,9 @@ object ArrayClasses {
   // Other threads can still be in `create`, which sets the component last
   private def isInitialized(rtti: RawPtr): Boolean =
     castRawPtrToLong(
-      ffi.stdatomic.atomic_load_intptr(
+      Intrinsics.atomicLoadRawPtr(
         _Class.componentTypeField(rtti),
-        ffi.stdatomic.memory_order.memory_order_acquire
+        MemoryOrder.Acquire
       )
     ) != 0L
 
@@ -206,10 +207,10 @@ object ArrayClasses {
       (dims << _Class.Flags.ArrayDimensionsShift)
     cls.name = name
     // Last, see isInitialized
-    ffi.stdatomic.atomic_store_intptr(
+    Intrinsics.atomicStore(
       _Class.componentTypeField(rawptr),
       castObjectToRawPtr(component),
-      ffi.stdatomic.memory_order.memory_order_release
+      MemoryOrder.Release
     )
     cls.asInstanceOf[Class[_]]
   }

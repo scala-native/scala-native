@@ -113,8 +113,8 @@ private[interflow] object UnwindSite {
    */
   def mayThrow(op: nir.Op): Boolean = op match {
     case _: nir.Op.Load | _: nir.Op.Store | _: nir.Op.Fence | _: nir.Op.Var |
-        _: nir.Op.Varload | _: nir.Op.Varstore | _: nir.Op.AlignmentOf |
-        _: nir.Op.Stackalloc =>
+        _: nir.Op.Atomic | _: nir.Op.Varload | _: nir.Op.Varstore |
+        _: nir.Op.AlignmentOf | _: nir.Op.Stackalloc =>
       false
     // Throw only the NullPointerException of their null guard
     case nir.Op.Fieldload(_, obj, _)     => isNullable(obj)
@@ -127,7 +127,7 @@ private[interflow] object UnwindSite {
       isNullable(obj)
     // An LLVM intrinsic cannot be invoked with an unwind destination
     case nir.Op.Call(_, nir.Val.Global(nir.Global.Member(_, sig), _), _)
-        if isLLVMIntrinsic(sig) =>
+        if sig.isLLVMIntrinsic =>
       false
     case _ =>
       !op.isPure
@@ -257,16 +257,5 @@ private[interflow] object UnwindSite {
   private def isNullable(value: nir.Val): Boolean = value.ty match {
     case ty: nir.Type.RefKind => ty.isNullable
     case _                    => true
-  }
-
-  /* An extern signature is mangled as `C`, the length of its name and the
-   * name. It is tested as it is, for every extern call in a try region:
-   * unmangling parses the signature and is not cached.
-   */
-  private def isLLVMIntrinsic(sig: nir.Sig): Boolean = sig.isExtern && {
-    val mangled = sig.mangle
-    var idx = 1
-    while (idx < mangled.length && mangled.charAt(idx).isDigit) idx += 1
-    mangled.startsWith("llvm.", idx)
   }
 }

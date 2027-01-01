@@ -8,13 +8,12 @@ import scala.annotation.nowarn
 
 import scala.scalanative.annotation.alwaysinline
 import scala.scalanative.concurrent.NativeExecutionContext
+import scala.scalanative.concurrent.atomic._
 import scala.scalanative.meta.LinktimeInfo.{
   isLinux, isMultithreadingEnabled, isWindows
 }
 import scala.scalanative.runtime.GC.{ThreadRoutineArg, ThreadStartRoutine}
 import scala.scalanative.runtime.Intrinsics._
-import scala.scalanative.runtime.ffi.stdatomic.atomic_thread_fence
-import scala.scalanative.runtime.ffi.stdatomic.memory_order._
 import scala.scalanative.unsafe._
 
 trait NativeThread {
@@ -25,6 +24,10 @@ trait NativeThread {
   def stackSize: Int
   def companion: NativeThread.Companion
   protected def isExternalThread: Boolean = false
+
+  /** The OS thread belongs to the host, which can end it at any time. */
+  protected final def isHostThread: scala.Boolean =
+    isExternalThread || (isLibrary && isMainThread)
 
   /** Overridden with the final `Thread.threadId()`, which nativelib cannot use:
    *  it also compiles with JDKs older than 19. `getId` can be overridden.
@@ -148,7 +151,7 @@ trait NativeThread {
    */
   final def setName(name: String): Unit = {
     val isCurrent = NativeThread.currentNativeThread eq this
-    // The main thread has no handle, on Linux its name is the process name
+    // The main thread has no handle on Windows, and names the process on Linux
     def canBeNamed =
       if (isLinux) !isMainThread
       else isCurrent || !isMainThread
@@ -275,6 +278,10 @@ object NativeThread {
   }
 
   private def MainThreadId = 0L
+
+  // Set before any other thread starts
+  private[runtime] var isLibrary: scala.Boolean = false
+
   private final val MaxDurationMillis = Long.MaxValue / 1000000L
 
   def calculateStackSize(
@@ -356,9 +363,13 @@ object NativeThread {
 
   def onSpinWait(): Unit = LLVMIntrinsics.`llvm.donothing`
 
-  @inline def holdsLock(obj: Object): Boolean = if (isMultithreadingEnabled) {
-    getMonitor(obj.asInstanceOf[_Object]).isLockedBy(currentThread)
-  } else false
+  /** Always false without multithreading, where monitors are elided. */
+  @inline def holdsLock(obj: Object): Boolean = {
+    if (obj == null) throwNullPointer()
+    if (isMultithreadingEnabled)
+      getMonitor(obj.asInstanceOf[_Object]).isLockedBy(currentThread)
+    else false
+  }
 
   def threadRoutineArgs(thread: NativeThread): ThreadRoutineArg = thread
 
@@ -426,7 +437,7 @@ object NativeThread {
     nativeThread.bindGCThreadHandle()
 
     nativeThread.state = State.Running
-    atomic_thread_fence(memory_order_seq_cst)
+    Fence.thread()
     TLS.currentThreadInfo().isInitialized = true
     try {
       // Ensure Java Thread already assigned the Native Thread instance

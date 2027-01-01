@@ -9,9 +9,7 @@ import java.util.concurrent.ConcurrentHashMap
 import scala.language.implicitConversions
 
 import scala.scalanative.annotation._
-import scala.scalanative.runtime.resource.{
-  EmbeddedResourceHelper, EmbeddedResourceInputStream
-}
+import scala.scalanative.runtime.resource.EmbeddedResourceHelper
 import scala.scalanative.runtime.{Array => RuntimeArray, _}
 import scala.scalanative.unsafe._
 
@@ -23,8 +21,10 @@ private[runtime] final class _Class[A] {
   // var lockWord: Object | Long = _ // implicitly, optional
   // Layout defined by codegen.CommonMemoryLayouts.{Rtti, ClassRtti}
   var flags: Int = _ // see _Class.Flags
-  var interfacesCount: Int = _
-  var interfaces: RawPtr = _ // Ptr[_Class[_]], all implemented traits
+  var interfacesCount: Int = _ // direct ones only
+  // Ptr[_Class[_]], direct interfaces. In traits followed by the inherited ones
+  // and a null.
+  var interfaces: RawPtr = _
   var name: String = _
 
   // Warning! Fields below are populated if !isInterface()
@@ -222,19 +222,7 @@ private[runtime] final class _Class[A] {
           }
         }
 
-      val path =
-        Paths.get(absoluteName).normalize().toString().replace("\\", "/")
-
-      val absolutePath =
-        if (!path.isEmpty() && path(0) != '/') "/" + path
-        else path
-
-      EmbeddedResourceHelper.resourceFileIdMap
-        .get(absolutePath)
-        .map { fileIndex =>
-          new EmbeddedResourceInputStream(fileIndex)
-        }
-        .orNull
+      EmbeddedResourceHelper.open(absoluteName, copy = 0)
     }
   }
 }
@@ -412,16 +400,15 @@ private[runtime] object _Class {
     false
   }
 
-  // `interfaces` lists every trait implemented by `left`
+  // `interfaces` of a trait lists every trait it extends, up to a null
   private def checkHasTrait(left: _Class[_], right: _Class[_]): Boolean = {
-    val interfaces = left.interfaces
-    var idx = 0
-    while (idx < left.interfacesCount) {
-      val interfacePtr = Intrinsics.elemRawPtr(interfaces, PtrSize * idx)
-      if (Intrinsics.loadObject(interfacePtr) eq right) return true
-      idx += 1
+    var next = left.interfaces
+    var interface = Intrinsics.loadObject(next)
+    while ((interface ne right) && (interface ne null)) {
+      next = Intrinsics.elemRawPtr(next, PtrSize)
+      interface = Intrinsics.loadObject(next)
     }
-    false
+    interface ne null
   }
 
   def forName(name: String): Class[_] = LinkedClasses.forName(name)
@@ -523,7 +510,11 @@ private[runtime] object LinkedClasses {
   }
 
   // The class list section holds a pointer to the RTTI of every class and
-  // trait, the RTTI of a type is its java.lang.Class instance
+  // trait, the RTTI of a type is its java.lang.Class instance.
+  // Not instrumented by ASan, it reads the redzones between the globals of the
+  // section (see nir.Rt.LinkedClassesFind); neither inlined into instrumented
+  // callers nor copied under another name
+  @noinline @nospecialize
   private def find(className: String): Class[_] = {
     val ptrSize = _Class.PtrSize
     val section = StaticRoots.classListSection()

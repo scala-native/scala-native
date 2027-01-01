@@ -4,7 +4,7 @@ import dotty.tools._
 import dotty.tools.dotc._
 import dotty.tools.dotc.ast.tpd._
 import dotty.tools.dotc.plugins.PluginPhase
-import dotty.tools.dotc.transform.SeqLiterals
+import dotty.tools.dotc.transform.{SeqLiterals, ValueClasses}
 
 import scala.scalanative.nscplugin.CompilerCompat.SymUtils.{
   isScalaStatic, isVolatile, setter
@@ -21,7 +21,10 @@ object PostInlineNativeInterop {
     new dotc.util.Property.Key[Map[dotc.core.Types.Type, dotc.ast.tpd.Tree]]
 }
 
-class PostInlineNativeInterop extends PluginPhase with VarHandleInterop {
+class PostInlineNativeInterop
+    extends PluginPhase
+    with VarHandleInterop
+    with AtomicInterop {
 
   import core.Constants._
   import core.Contexts._
@@ -98,8 +101,8 @@ class PostInlineNativeInterop extends PluginPhase with VarHandleInterop {
       val inliner = new TreeMap {
         override def transform(tree: Tree)(using Context): Tree = {
           val transformed = super.transform(tree)
-          if (CompilerCompat.Inlines.needsInlining(transformed))
-            CompilerCompat.Inlines.inlineCall(transformed)
+          if (inlines.Inlines.needsInlining(transformed))
+            inlines.Inlines.inlineCall(transformed)
           else transformed
         }
       }
@@ -112,10 +115,19 @@ class PostInlineNativeInterop extends PluginPhase with VarHandleInterop {
     }
   }
 
+  override def prepareForUnit(tree: Tree)(using Context): Context = {
+    new AtomicEscapeCheck().traverse(tree)
+    ctx
+  }
+
+  override def transformSelect(tree: Select)(using Context): Tree =
+    if (!isAtomicVariable(tree) || inlines.Inlines.inInlineMethod) tree
+    else rewriteAtomicVariable(tree)
+
   override def transformApply(tree: Apply)(using Context): Tree = {
     // Inline definitions are also visited when compiling their defining library.
     // Resolve their layout only after expansion at a call site.
-    if (CompilerCompat.Inlines.inInlineMethod) return tree
+    if (inlines.Inlines.inInlineMethod) return tree
     val defnNir = this.defnNir
     if (tree.fun.symbol == defnNir.IntrinsicsInternal_withLayoutTag)
       return tree.args(1)
@@ -166,6 +178,10 @@ class PostInlineNativeInterop extends PluginPhase with VarHandleInterop {
           factory = defnNir.AtomicFieldUpdater_createReferenceFieldUpdater,
           expectedPrimitiveType = None
         )
+
+      case app @ Apply(TypeApply(fun, tArgs), args)
+          if fun.symbol.exists && fun.symbol.owner == defnNir.GenericSimdIntrinsicsClass =>
+        rewriteSimdIntrinsic(app, fun.symbol, tArgs.map(_.tpe), args)
 
       case app @ Apply(TypeApply(fun, tArgs), List(lambda))
           if defnNir.CFuncPtr_fromScalaFunction.contains(fun.symbol) =>
@@ -253,13 +269,137 @@ class PostInlineNativeInterop extends PluginPhase with VarHandleInterop {
           .foreach { varArg =>
             varArg.pushAttachment(
               NirDefinitions.VarArgType,
-              varArg.typeOpt.widenDealias
+              dealiasTypeMapper(varArg.typeOpt.widenDealias)
             )
           }
         tree
 
       case _ => tree
 
+  }
+
+  override def transformDefDef(tree: DefDef)(using Context): Tree = {
+    checkVectorShape(tree)
+    tree
+  }
+
+  override def transformValDef(tree: ValDef)(using Context): Tree = {
+    checkVectorShape(tree)
+    tree
+  }
+
+  /** Reports vectors that would be represented by an object. Some versions of
+   *  the compiler accept shapes that are not supported.
+   */
+  private def checkVectorShape(tree: ValOrDefDef)(using Context): Unit = {
+    val tpe = tree.tpt.tpe
+    if (defnNir.hasUnknownShape(tpe) &&
+        !tree.symbol.ownersIterator.exists(_.is(Inline)))
+      report.error(SimdOps.Messages.unknownShape(tpe.show), tree.srcPos)
+  }
+
+  /** Replaces a call of an operation on vectors of any shape with the method of
+   *  `runtime.SimdIntrinsics` or `runtime.SimdFunctions` for the shape known
+   *  after inlining. Types are not erased yet, so neither vectors nor lanes are
+   *  passed as objects.
+   */
+  private def rewriteSimdIntrinsic(
+      app: Apply,
+      sym: Symbol,
+      tArgs: List[Type],
+      args: List[Tree]
+  )(using Context): Tree = {
+    val classes = tArgs.map(defnNir.simdClass)
+    tArgs.zip(classes).collectFirst {
+      case (tpe, None) if defnNir.isSimdType(tpe) => tpe
+    } match {
+      case Some(tpe) =>
+        report.error(SimdOps.Messages.unknownShape(tpe.show), app.srcPos)
+        app
+      case None => selectSimdIntrinsic(app, sym, classes, args)
+    }
+  }
+
+  /** @param classes
+   *    value class of each type argument, if it is a vector
+   */
+  private def selectSimdIntrinsic(
+      app: Apply,
+      sym: Symbol,
+      classes: List[Option[ClassSymbol]],
+      args: List[Tree]
+  )(using Context): Tree = {
+    def shape(cls: ClassSymbol) =
+      cls.name.toString.stripPrefix(SimdOps.BoxedPrefix)
+    def variadic(tree: Tree): List[Tree] = strip(tree) match {
+      case SeqLiteral(elems, _) => elems
+      case _                    => tree :: Nil
+    }
+
+    val op = sym.name.toString
+    val known = classes.flatten
+    val MethodTpe(_, paramTypes, _) = sym.info.resultType: @unchecked
+    // Arguments, underlying values of the ones that are vectors
+    val operands = args.zip(paramTypes).flatMap {
+      case (arg, tpe: TypeParamRef) =>
+        classes(tpe.paramNum) match {
+          case Some(cls) =>
+            val underlying = ValueClasses.valueClassUnbox(cls)
+            arg.asInstance(cls.typeRef).select(underlying) :: Nil
+          case None => arg :: Nil
+        }
+      case (arg, tpe) if tpe.isRepeatedParam => variadic(arg)
+      case (arg, _)                          => arg :: Nil
+    }
+    def isRaw(tpe: Type) =
+      defnNir.RawSimdTypes.contains(tpe.widenDealias.typeSymbol)
+    // Functions come first, they use intrinsics where these are good enough
+    def find(name: String): Option[Symbol] =
+      List(defnNir.SimdFunctionsClass, defnNir.SimdIntrinsicsClass)
+        .flatMap(_.info.decl(termName(name)).alternatives)
+        .map(_.symbol)
+        .find(_.info.firstParamTypes.zip(operands).forall { (param, arg) =>
+          !isRaw(arg.tpe) ||
+          param.typeSymbol == arg.tpe.widenDealias.typeSymbol
+        })
+
+    if (op == "reinterpret" && known.distinct.size == 1)
+      args.head.asInstance(app.tpe)
+    else
+      // Operations that types of parameters do not tell apart have the shape of
+      // the result in their names
+      find(op).orElse(
+        known.lastOption.flatMap(cls => find(op + shape(cls)))
+      ) match {
+        case Some(target)
+            if target.info.firstParamTypes.size == operands.size =>
+          val adapted =
+            operands.zip(target.info.firstParamTypes).map { (arg, param) =>
+              if (arg.tpe <:< param) arg
+              else arg.asInstance(param)
+            }
+          val result = ref(target).appliedToTermArgs(adapted).withSpan(app.span)
+          defnNir.SimdClassOf.get(result.tpe.widenDealias.typeSymbol) match {
+            case Some(cls) =>
+              New(cls.typeRef, result :: Nil)
+                .withSpan(app.span)
+                .asInstance(app.tpe)
+            case None => result.asInstance(app.tpe)
+          }
+        case Some(target) =>
+          val lanes = target.info.firstParamTypes.count(_ =:= defn.IntType)
+          report.error(
+            SimdOps.Messages.wrongNumberOfLanes(shape(known.head), lanes),
+            app.srcPos
+          )
+          app
+        case None =>
+          report.error(
+            SimdOps.Messages.unsupportedOperation(op, known.map(shape)),
+            app.srcPos
+          )
+          app
+      }
   }
 
   /* Rewrites generic java.util.concurrent.atomic.Atomic*FieldUpdater.newUpdater to call to use intrinsic implementaiton:
@@ -421,7 +561,7 @@ class PostInlineNativeInterop extends PluginPhase with VarHandleInterop {
   }
 
   override def transformTypeApply(tree: TypeApply)(using Context): Tree = {
-    if (CompilerCompat.Inlines.inInlineMethod) return tree
+    if (inlines.Inlines.inInlineMethod) return tree
     val TypeApply(fun, tArgs) = tree
     val defnNir = this.defnNir
     def dealiasTypeMapper = DealiasTypeMapper()

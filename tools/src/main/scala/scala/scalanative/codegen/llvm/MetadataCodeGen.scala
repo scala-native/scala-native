@@ -284,7 +284,9 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
   def toDILocation(pos: nir.SourcePosition, scopeId: nir.ScopeId): ir.DebugLocId = {
     val loc = functionBuilder.reserveDebugLoc()
     val scope = defnScopes.toDIScope(scopeId)
-    functionBuilder.debugLocAt(loc, toDILine(pos.line), toDIColumn(pos.column), scope)
+    // Line 0: not in the source, e.g. a shared block throwing exceptions of the runtime
+    if (pos.isEmpty) functionBuilder.debugLocAt(loc, 0, 0, scope)
+    else functionBuilder.debugLocAt(loc, toDILine(pos.line), toDIColumn(pos.column), scope)
   }
 
   // Types
@@ -515,7 +517,7 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
         )
         objectHeader +:
           MemoryLayout(layout.tys).tys.zipWithIndex
-            .drop(meta.layouts.ObjectHeader.layout.tys.size)
+            .slice(LengthIdx, StrideIdx + 1)
             .map {
               case (MemoryLayout.PositionedType(ty, offset), idx) =>
                 val name = idx match {
@@ -539,6 +541,20 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
   private def generateMetadataType(ty: nir.Type): ir.MetadataRef = {
     import nir.Type._
     implicit def analysis: ReachabilityAnalysis.Result = meta.analysis
+    def arrayType(elemTy: nir.Type, count: Int, flags: ir.DIFlags) =
+      compositeType(
+        ir.DW.TAG_array_type,
+        building = ty,
+        baseType = toMetadataType(elemTy),
+        size = sizeInBits(MemoryLayout.sizeOf(ty)),
+        flags = flags
+      )(_ =>
+        Seq(
+          moduleBuilder.metadata.unique(
+            ir.MetadataNode.DISubrange(count = count.toLong, lowerBound = 0L)
+          )
+        )
+      )
     val generated = ty match {
       case nir.Type.Unit    => toMetadataType(nir.Rt.BoxedUnit)
       case StructValue(tys) =>
@@ -562,19 +578,8 @@ private[codegen] trait MetadataCodeGen { self: AbstractCodeGen =>
           }
         }
 
-      case ArrayValue(elemTy, n) =>
-        compositeType(
-          ir.DW.TAG_array_type,
-          building = ty,
-          baseType = toMetadataType(elemTy),
-          size = sizeInBits(MemoryLayout.sizeOf(ty))
-        )(_ =>
-          Seq(
-            moduleBuilder.metadata.unique(
-              ir.MetadataNode.DISubrange(count = n.toLong, lowerBound = 0L)
-            )
-          )
-        )
+      case ArrayValue(elemTy, n) => arrayType(elemTy, n, ir.DIFlags.Zero)
+      case Vector(elemTy, n)     => arrayType(elemTy, n, ir.DIFlags.Vector)
 
       case ty: nir.Type.ValueKind => basicType(ty)
 

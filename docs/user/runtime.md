@@ -141,6 +141,15 @@ Default: 0.5
 Growth for `timeRatio` only happens while less than this fraction of the
 heap is free after a collection. Immix applies it to heaps above 128 MB.
 
+Immix and Commix also use it to give memory back to the operating system.
+`System.gc()` shrinks the heap to the size at which this fraction would be
+free, but not below its initial size. Other collections shrink it once the
+heap stayed more than halfway between this fraction and all of it free for
+several collections and at least a second, to the size at which that much
+would be free, and not below 128 MB. That wait doubles, up to a minute,
+each time the heap has to grow again soon after. With 1 the heap never
+shrinks, and grows for `timeRatio` however free it is.
+
 Environment variable: `GC_MAX_FREE_RATIO`
 
 Supported by: Immix, Commix
@@ -213,6 +222,10 @@ Default: the standard error stream
 File the statistics of each collection are written to. A relative path is
 resolved against the working directory of the running program. An empty
 environment variable disables the statistics set in the build.
+
+The program writes the statistics itself at the end of each collection, so it
+blocks when the file takes no more data, such as a pipe nobody reads. A forked
+child process does not write any statistics.
 
 Environment variable: `GC_STATS_FILE`
 

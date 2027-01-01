@@ -5,9 +5,17 @@ import scala.scalanative.unsigned.*
 
 @extern
 trait stdatomicExt { self: stdatomic.type =>
+  @deprecated(
+    "Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()",
+    since = "0.5.15"
+  )
   type _Atomic[T] = atomic[T]
 
   // C++ like std::atomic<T>
+  @deprecated(
+    "Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()",
+    since = "0.5.15"
+  )
   type atomic[T] = T match {
     case Boolean           => AtomicBool
     case Byte              => AtomicByte

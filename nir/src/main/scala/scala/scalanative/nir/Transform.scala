@@ -60,10 +60,17 @@ trait Transform {
   def onOp(op: Op): Op = op match {
     case Op.Call(ty, ptrv, argvs) =>
       Op.Call(onType(ty).narrow[Type.Function], onVal(ptrv), argvs.map(onVal))
-    case Op.Load(ty, ptrv, memoryOrder) =>
-      Op.Load(onType(ty), onVal(ptrv), memoryOrder)
-    case Op.Store(ty, ptrv, v, memoryOrder) =>
-      Op.Store(onType(ty), onVal(ptrv), onVal(v), memoryOrder)
+    case Op.Load(ty, ptrv, memoryOrder, access, alignment) =>
+      Op.Load(onType(ty), onVal(ptrv), memoryOrder, access, alignment)
+    case Op.Store(ty, ptrv, v, memoryOrder, access, alignment) =>
+      Op.Store(
+        onType(ty),
+        onVal(ptrv),
+        onVal(v),
+        memoryOrder,
+        access,
+        alignment
+      )
     case Op.Elem(ty, ptrv, indexvs) =>
       Op.Elem(onType(ty), onVal(ptrv), indexvs.map(onVal))
     case Op.Extract(aggrv, indexvs) =>
@@ -78,7 +85,32 @@ trait Transform {
       Op.Comp(comp, onType(ty), onVal(lv), onVal(rv))
     case Op.Conv(conv, ty, v) =>
       Op.Conv(conv, onType(ty), onVal(v))
-    case Op.Fence(_) => op
+    case Op.Fence(_)                   => op
+    case Op.AtomicLoad(ty, ptr, order) =>
+      Op.AtomicLoad(onType(ty), onVal(ptr), onVal(order))
+    case Op.AtomicStore(ty, ptr, value, order) =>
+      Op.AtomicStore(onType(ty), onVal(ptr), onVal(value), onVal(order))
+    case Op.AtomicUpdate(update, ty, ptr, value, order) =>
+      Op.AtomicUpdate(
+        update,
+        onType(ty),
+        onVal(ptr),
+        onVal(value),
+        onVal(order)
+      )
+    case Op.CmpXchg(ty, ptr, expected, desired, weak, success, failure) =>
+      Op.CmpXchg(
+        onType(ty),
+        onVal(ptr),
+        onVal(expected),
+        onVal(desired),
+        weak,
+        onVal(success),
+        onVal(failure)
+      )
+    case Op.AtomicFence(order, singleThread) =>
+      Op.AtomicFence(onVal(order), singleThread)
+    case op: Op.Vector => op.mapVals(onVal)
 
     case Op.Classalloc(n, zone) =>
       Op.Classalloc(n, zone.map(onVal))
@@ -136,6 +168,8 @@ trait Transform {
     case Val.StructValue(values)    => Val.StructValue(values.map(onVal))
     case Val.ArrayValue(ty, values) =>
       Val.ArrayValue(onType(ty), values.map(onVal))
+    case Val.VectorValue(ty, values) =>
+      Val.VectorValue(onType(ty), values.map(onVal))
     case v @ Val.Local(_, ty) => v.copy(valty = onType(ty))
     case Val.Global(n, ty)    => Val.Global(n, onType(ty))
     case Val.Const(v)         => Val.Const(onVal(v))
@@ -145,6 +179,8 @@ trait Transform {
   def onType(ty: Type): Type = ty match {
     case Type.ArrayValue(ty, n) =>
       Type.ArrayValue(onType(ty), n)
+    case Type.Vector(ty, n) =>
+      Type.Vector(onType(ty), n)
     case Type.Function(args, ty) =>
       Type.Function(args.map(onType), onType(ty))
     case Type.StructValue(tys) =>

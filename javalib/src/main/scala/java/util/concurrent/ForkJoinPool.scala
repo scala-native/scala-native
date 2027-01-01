@@ -25,10 +25,7 @@ import java.util.function.Predicate
 import java.util.{ArrayList, Collection, Collections, List, concurrent}
 
 import scala.scalanative.annotation._
-import scala.scalanative.libc.stdatomic.memory_order._
-import scala.scalanative.libc.stdatomic.{AtomicInt, AtomicLongLong, AtomicRef}
-import scala.scalanative.runtime.{Intrinsics, ObjectArray, fromRawPtr}
-import scala.scalanative.unsafe._
+import scala.scalanative.concurrent.atomic._
 
 import ForkJoinPool._
 
@@ -62,42 +59,23 @@ class ForkJoinPool private (
   @volatile private[concurrent] var delayScheduler: ForkJoinDelayScheduler = _
   @volatile private var cancelDelayedOnShutdown: Boolean = false
 
-  // Support for atomic operations
-
-  @alwaysinline private def ctlAtomic = new AtomicLongLong(
-    fromRawPtr(Intrinsics.classFieldRawPtr(this, "ctl"))
-  )
-  @alwaysinline private def runStateAtomic = new AtomicInt(
-    fromRawPtr(Intrinsics.classFieldRawPtr(this, "runState"))
-  )
-  @alwaysinline private def threadIdsAtomic = new AtomicLongLong(
-    fromRawPtr(Intrinsics.classFieldRawPtr(this, "threadIds"))
-  )
-  @alwaysinline private def parallelismAtomic = new AtomicInt(
-    fromRawPtr(Intrinsics.classFieldRawPtr(this, "parallelism"))
-  )
-
   @alwaysinline
   private def compareAndSetCtl(c: Long, v: Long): Boolean =
-    ctlAtomic.compareExchangeStrong(c, v)
+    ctl.atomic.compareAndSet(c, v)
   @alwaysinline
-  private def compareAndExchangeCtl(c: Long, v: Long): Long = {
-    val expected = stackalloc[Long]()
-    !expected = c
-    ctlAtomic.compareExchangeStrong(expected, v)
-    !expected
-  }
+  private def compareAndExchangeCtl(c: Long, v: Long): Long =
+    ctl.atomic.compareAndExchange(c, v)
   @alwaysinline
-  private def getAndAddCtl(v: Long): Long = ctlAtomic.fetchAdd(v)
+  private def getAndAddCtl(v: Long): Long = ctl.atomic.fetchAdd(v)
   @alwaysinline
-  private def getAndBitwiseOrRunState(v: Int): Int = runStateAtomic.fetchOr(v)
+  private def getAndBitwiseOrRunState(v: Int): Int = runState.atomic.fetchOr(v)
   @alwaysinline
-  private def incrementThreadIds(): Long = threadIdsAtomic.fetchAdd(1L)
+  private def incrementThreadIds(): Long = threadIds.atomic.fetchAdd(1L)
   @alwaysinline
-  private def getAndSetParallelism(v: Int): Int = parallelismAtomic.exchange(v)
+  private def getAndSetParallelism(v: Int): Int = parallelism.atomic.exchange(v)
   @alwaysinline
   private def getParallelismOpaque(): Int =
-    parallelismAtomic.load(memory_order_relaxed)
+    parallelism.atomic.load(MemoryOrder.Relaxed)
 
   // Creating, registering, and deregistering workers
 
@@ -1815,28 +1793,17 @@ object ForkJoinPool {
   private final val INACTIVE = 1 << 31; // phase bit when idle
 
   private[concurrent] object WorkQueue {
-    // Support for atomic operations
-    import scala.scalanative.libc.stdatomic.memory_order._
+    // The type of the results does not matter
     @alwaysinline
-    private def arraySlotAtomicAccess[T <: AnyRef](
-        a: Array[T],
-        i: Int
-    ): AtomicRef[T] = {
-      val nativeArray = a.asInstanceOf[ObjectArray]
-      val elemRef =
-        nativeArray
-          .at(i)
-          .asInstanceOf[Ptr[T]]
-      new AtomicRef[T](elemRef)
-    }
+    private def slots(a: Array[ForkJoinTask[_]]): Array[ForkJoinTask[AnyRef]] =
+      a.asInstanceOf[Array[ForkJoinTask[AnyRef]]]
 
     @alwaysinline
     private[concurrent] def getAndClearSlot(
         a: Array[ForkJoinTask[_]],
         i: Int
     ): ForkJoinTask[_] =
-      arraySlotAtomicAccess(a, i)
-        .exchange(null: ForkJoinTask[_])
+      slots(a)(i).atomic.exchange(null)
 
     @alwaysinline
     private[concurrent] def casSlotToNull(
@@ -1844,8 +1811,8 @@ object ForkJoinPool {
         i: Int,
         c: ForkJoinTask[_]
     ): Boolean =
-      arraySlotAtomicAccess(a, i)
-        .compareExchangeStrong(c, null: ForkJoinTask[_])
+      slots(a)(i).atomic
+        .compareAndSet(c.asInstanceOf[ForkJoinTask[AnyRef]], null)
   }
 
   final class WorkQueue private (
@@ -1871,22 +1838,12 @@ object ForkJoinPool {
       this.top = 1
     }
 
-    @alwaysinline def baseAtomic = new AtomicInt(
-      fromRawPtr[Int](Intrinsics.classFieldRawPtr(this, "base"))
-    )
-    @alwaysinline def phaseAtomic = new AtomicInt(
-      fromRawPtr[Int](Intrinsics.classFieldRawPtr(this, "phase"))
-    )
-    @alwaysinline def accessAtomic = new AtomicInt(
-      fromRawPtr[Int](Intrinsics.classFieldRawPtr(this, "access"))
-    )
-
     @alwaysinline final def forcePhaseActive(): Unit =
-      phaseAtomic.fetchAnd(0x7fffffff)
+      phase.atomic.fetchAnd(0x7fffffff)
     @alwaysinline final def getAndSetAccess(v: Int): Int =
-      accessAtomic.exchange(v)
+      access.atomic.exchange(v)
     @alwaysinline final def releaseAccess(): Unit =
-      accessAtomic.store(0)
+      access.atomic.store(0)
 
     final def getPoolIndex(): Int =
       (config & 0xffff) >>> 1 // ignore odd/even tag bit

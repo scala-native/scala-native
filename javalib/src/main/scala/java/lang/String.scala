@@ -15,9 +15,9 @@ import scala.annotation.{switch, tailrec}
 
 import scalanative.annotation.alwaysinline
 import scalanative.libc.string.memchr
-import scalanative.meta.LinktimeInfo
 import scalanative.runtime.{
-  Array => RuntimeArray, Intrinsics, RawPtr, ffi, fromRawPtr, toRawPtr
+  Array => RuntimeArray, Intrinsics, RawMemory, RawPtr, ffi, fromRawPtr,
+  toRawPtr
 }
 import scalanative.unsafe._
 import scalanative.unsigned._
@@ -369,9 +369,7 @@ final class _String()
     if (coder == that.coder) {
       val a = raw(o1)
       val b = that.raw(o2)
-      val bytes = len.toLong << coder
-      if (bytes <= 32) _String.shortEquals(a, b, bytes.toInt)
-      else ffi.memcmp(a, b, Intrinsics.castLongToRawSize(bytes)) == 0
+      RawMemory.bytesEqual(a, b, len.toLong << coder)
     } else mixedEquals(o1, that, o2, len)
 
   def compareToIgnoreCase(str: _String): Int = {
@@ -597,7 +595,7 @@ final class _String()
         if (count > 0) _String.copyRaw(value, offset, bytes, 0, count, LATIN1)
         return bytes
       }
-    }
+    } else if (encoding eq StandardCharsets.UTF_8) return utf16ToUtf8()
     val chars =
       if (coder == UTF16) CharBuffer.wrap(utf16Chars, offset, count)
       else CharBuffer.wrap(toCharArray())
@@ -632,6 +630,63 @@ final class _String()
       }
       j += 1
       i += 1
+    }
+    bytes
+  }
+
+  // UTF-8: a surrogate that is not part of a pair becomes '?'
+  private def utf16ToUtf8(): Array[scala.Byte] = {
+    import Intrinsics._
+    val count = this.count // spares a load of the field for each char
+    val src = utf16Raw(offset)
+    val length = StringCoding.utf8Length(fromRawPtr(src), count.toCSize)
+    if (length > Int.MaxValue)
+      throw new OutOfMemoryError("Required array size too large")
+    val size = length.toInt
+    val bytes = new Array[scala.Byte](size)
+    val dst = RuntimeArray.unsafeElemRawPtr(bytes, 0, LATIN1)
+    @alwaysinline def char(i: Int) = loadChar(_String.charPtr(src, i))
+    @alwaysinline def put(j: Int, b: Int) =
+      storeByte(elemRawPtr(dst, j), b.toByte)
+    // A continuation byte with the low 6 bits of `b`
+    @alwaysinline def cont(j: Int, b: Int) = put(j, 0x80 | (b & 0x3f))
+    var i = 0
+    var j = 0
+    // The chars take exactly `size` bytes, unless a racing StringBuilder that
+    // shares their array changes them after the count: then a char that no
+    // longer fits becomes '?', and the end is cut off or stays 0
+    while (i < count && j < size) {
+      val c = char(i)
+      val room = size - j
+      i += 1
+      if (c < 0x80) {
+        put(j, c)
+        j += 1
+      } else if (c < 0x800 && room >= 2) {
+        put(j, 0xc0 | (c >> 6))
+        cont(j + 1, c)
+        j += 2
+      } else if (!Character.isSurrogate(c) && room >= 3) {
+        put(j, 0xe0 | (c >> 12))
+        cont(j + 1, c >> 6)
+        cont(j + 2, c)
+        j += 3
+      } else {
+        // One load for the check and the use
+        val next = if (i < count) char(i) else '\u0000'
+        if (room >= 4 && Character.isSurrogatePair(c, next)) {
+          val cp = Character.toCodePoint(c, next)
+          put(j, 0xf0 | (cp >> 18))
+          cont(j + 1, cp >> 12)
+          cont(j + 2, cp >> 6)
+          cont(j + 3, cp)
+          i += 1
+          j += 4
+        } else {
+          put(j, '?')
+          j += 1
+        }
+      }
     }
     bytes
   }
@@ -895,7 +950,7 @@ final class _String()
       else {
         val at = latin1Raw(offset + i + 1)
         if (n == 1 || (_String.latin1At(at, 0) == _String.latin1At(needle, 1) &&
-            _String.bytesEqual(at, Intrinsics.elemRawPtr(needle, 1), n - 1)))
+            RawMemory.bytesEqual(at, Intrinsics.elemRawPtr(needle, 1), n - 1)))
           found = i
         else i += 1
       }
@@ -1853,11 +1908,12 @@ for (cp <- 0 to Character.MAX_CODE_POINT) {
   }
 
   private final val REGEX_METACHARACTERS = ".$()[{^?*+\\"
-  @inline private def isRegexMeta(c: Char) =
-    REGEX_METACHARACTERS.indexOf(c) >= 0
+  // Surrogates are left to the regex, which does not match a half of a pair
+  @inline private def isLiteral(c: Char) =
+    REGEX_METACHARACTERS.indexOf(c) < 0 && !Character.isSurrogate(c)
 
   // "\\" + c matches c literally, unless c is an ASCII letter or digit
-  // (a construct) or a surrogate (regex matches code points).
+  // (a construct) or a surrogate, as above.
   @inline private def isEscapedLiteral(c: Char) =
     !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
       (c >= '0' && c <= '9') || Character.isSurrogate(c))
@@ -1870,7 +1926,7 @@ for (cp <- 0 to Character.MAX_CODE_POINT) {
       Array("")
     } else {
       expr.length() match {
-        case 1 if !isRegexMeta(expr.charAt(0)) => fastSplit(expr.charAt(0), max)
+        case 1 if isLiteral(expr.charAt(0)) => fastSplit(expr.charAt(0), max)
         case 2 if expr.charAt(0) == '\\' && isEscapedLiteral(expr.charAt(1)) =>
           fastSplit(expr.charAt(1), max)
         case _ => Pattern.compile(expr).split(this, max)
@@ -2242,63 +2298,6 @@ object _String {
       while (i < len && latin1At(l, i) == loadChar(charPtr(u, i))) i += 1
       i
     }
-
-  // Whether the `n` bytes at `a` and `b` are equal
-  @alwaysinline private def bytesEqual(a: RawPtr, b: RawPtr, n: Int) =
-    if (n <= 32) shortEquals(a, b, n)
-    else ffi.memcmp(a, b, Intrinsics.castIntToRawSizeUnsigned(n)) == 0
-
-  @resolvedAtLinktime
-  private def cheapUnaligned: scala.Boolean =
-    LinktimeInfo.target.arch == "x86_64" ||
-      LinktimeInfo.target.arch == "aarch64"
-
-  @alwaysinline private def shortEquals(a: RawPtr, b: RawPtr, n: Int) = {
-    import Intrinsics._
-    if (cheapUnaligned) {
-      // Two overlapping compares from each end. LLVM expands a constant-size
-      // memcmp tested for equality into plain loads, valid at any alignment.
-      @alwaysinline def eq(i: Int, w: Int) = ffi.memcmp(
-        elemRawPtr(a, i),
-        elemRawPtr(b, i),
-        castIntToRawSizeUnsigned(w)
-      ) == 0
-      if (n > 16) eq(0, 16) && eq(n - 16, 16)
-      else if (n >= 8) eq(0, 8) && eq(n - 8, 8)
-      else if (n >= 4) eq(0, 4) && eq(n - 4, 4)
-      else if (n >= 2) eq(0, 2) && eq(n - 2, 2)
-      else n == 0 || loadByte(a) == loadByte(b)
-    }
-    // Word loads only at aligned addresses: LLVM assumes natural alignment
-    else if (((castRawPtrToLong(a) | castRawPtrToLong(b)) & 7L) == 0L) {
-      // Straight-line word compares: no loop, so no GC poll
-      @alwaysinline def x(i: Int) =
-        loadLong(elemRawPtr(a, i)) ^ loadLong(elemRawPtr(b, i))
-      var d = 0L
-      var i = 0
-      if (n >= 16) { d = x(0) | x(8); i = 16 }
-      if (n - i >= 16) { d |= x(i) | x(i + 8); i += 16 }
-      if (n - i >= 8) { d |= x(i); i += 8 }
-      if (n - i >= 4) {
-        d |= loadInt(elemRawPtr(a, i)) ^ loadInt(elemRawPtr(b, i))
-        i += 4
-      }
-      if (n - i >= 2) {
-        d |= loadShort(elemRawPtr(a, i)) ^ loadShort(elemRawPtr(b, i))
-        i += 2
-      }
-      if (n - i >= 1)
-        d |= loadByte(elemRawPtr(a, i)) ^ loadByte(elemRawPtr(b, i))
-      d == 0L
-    } else if (n <= 16) {
-      @alwaysinline def x(i: Int) =
-        loadByte(elemRawPtr(a, i)) ^ loadByte(elemRawPtr(b, i))
-      var i = 0
-      while (i <= n - 4 && (x(i) | x(i + 1) | x(i + 2) | x(i + 3)) == 0) i += 4
-      while (i < n && x(i) == 0) i += 1
-      i == n
-    } else ffi.memcmp(a, b, castIntToRawSizeUnsigned(n)) == 0
-  }
 
   // Index of the first of the `n` bytes at `src` equal to `b`, or `n`
   private def indexOfByte(src: RawPtr, b: Int, n: Int): Int = {
@@ -2764,6 +2763,9 @@ private[lang] object StringCoding {
 
   @name("scalanative_string_count_high")
   def countHigh(src: Ptr[scala.Byte], len: CSize): CSize = extern
+
+  @name("scalanative_string_utf8_length")
+  def utf8Length(src: Ptr[scala.Byte], len: CSize): scala.Long = extern
 
   @name("scalanative_string_latin1_mismatch_utf16")
   def latin1MismatchUtf16(

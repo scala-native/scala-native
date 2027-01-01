@@ -12,7 +12,7 @@ object Hello {
       elem.startsWith("Hello")
     }
     val expectedHello = List(
-      "Hello$.error(Hello.scala:8)",
+      "Hello$.error(Hello.scala:9)",
       "Hello$.g(Hello.scala:6)",
       "Hello$.f(Hello.scala:4)",
       "Hello$.main(Hello.scala:2)",

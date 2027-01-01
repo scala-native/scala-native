@@ -8,13 +8,14 @@ object DeleteOnExit {
   private val toDeleteSet: mutable.Set[String] = mutable.Set.empty
 
   lazy val setupShutdownHook = Runtime.getRuntime().addShutdownHook {
-    val t = new Thread(() => {
-      Zone.acquire { implicit z =>
-        toDeleteSet.foreach(f => ffi.remove(toCString(f)))
+    Thread
+      .ofPlatform()
+      .name("shutdown-hook:delete-on-exit")
+      .unstarted { () =>
+        Zone.acquire { implicit z =>
+          toDeleteSet.foreach(f => ffi.remove(toCString(f)))
+        }
       }
-    })
-    t.setName("shutdown-hook:delete-on-exit")
-    t
   }
   def addFile(name: String) = toDeleteSet.synchronized {
     toDeleteSet.add(name)

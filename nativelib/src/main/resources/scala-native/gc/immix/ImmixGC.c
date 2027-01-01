@@ -23,7 +23,21 @@
 #include "nativeThreadTLS.h"
 #include <assert.h>
 
-void scalanative_afterexit() { Stats_OnExit(heap.stats); }
+#ifndef _WIN32
+// No write is in progress during a fork, the exit of the child would repeat it
+static void lockStatsBeforeFork(void) {
+    if (heap.stats != NULL)
+        mutex_lock(&heap.stats->lock);
+}
+
+static void unlockStatsAfterFork(void) {
+    if (heap.stats != NULL)
+        mutex_unlock(&heap.stats->lock);
+}
+
+// The file belongs to the parent
+static void disableStatsAfterFork(void) { heap.stats = NULL; }
+#endif
 
 NOINLINE void scalanative_GC_init() {
     GC_Log_Init();
@@ -38,16 +52,22 @@ NOINLINE void scalanative_GC_init() {
     MutatorThreads_init();
     ThreadInfo threadStack;
     if (!scalanative_detectExternalThreadStack(&threadStack))
-        threadStack.stackBottom = alignToNextPage(&threadStack);
+        // See shared/Asan.h
+        threadStack.stackBottom = alignToNextPage(__builtin_frame_address(0));
     if (!MutatorThread_init((word_t **)threadStack.stackBottom))
         abort();
     customRoots = GC_Roots_Init();
     if (customRoots == NULL)
         abort();
-    atexit(scalanative_afterexit);
+#ifndef _WIN32
+    if (heap.stats != NULL &&
+        pthread_atfork(lockStatsBeforeFork, unlockStatsAfterFork,
+                       disableStatsAfterFork) != 0)
+        abort();
+#endif
 }
 
-INLINE void *scalanative_GC_alloc_small(Rtti *info, size_t size) {
+GC_ALLOC_INLINE void *scalanative_GC_alloc_small(Rtti *info, size_t size) {
     size = MathUtils_RoundToNextMultiple(size, ALLOCATION_ALIGNMENT);
 
     Object *alloc = (Object *)Allocator_AllocInline(
@@ -56,6 +76,6 @@ INLINE void *scalanative_GC_alloc_small(Rtti *info, size_t size) {
     return (void *)alloc;
 }
 
-INLINE void scalanative_GC_collect() { Heap_Collect(&heap, &stack, false); }
+void scalanative_GC_collect() { Heap_Collect(&heap, &stack, false); }
 
 #endif

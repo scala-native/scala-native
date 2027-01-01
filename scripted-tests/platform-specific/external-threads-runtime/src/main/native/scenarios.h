@@ -17,6 +17,7 @@ static const scenario scenarios[] = {
     {"EXIT-02", idle_exit},
     {"EXIT-03", abandoned_scopes},
     {"EXIT-05", deferred_retirement},
+    {"EXIT-06", priority_of_exited_threads},
     {"CALL-01", entry_wrappers},
     {"CALL-02", nested_state},
     {"CALL-03", exception_lifetime},

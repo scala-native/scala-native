@@ -1,0 +1,28 @@
+// format: off
+
+// BEWARE: This file is generated - direct edits will be lost.
+// Do not edit this it directly other than to remove
+// personally identifiable information in sourceLocation lines.
+// All direct edits to this file will be lost the next time it
+// is generated.
+//
+// See nativelib runtime/Arrays.scala.gyb for details.
+
+package scala.scalanative
+package runtime
+
+%{ from gyb_simd import * }%
+// What `simd.Simd` and `simd.Mask` are for the compiler. As values of any other
+// value class they are represented by the underlying type, and by an object only
+// when used as `Any`, as a type argument or an element of an array. Published code
+// refers to these classes, so they cannot be removed, although MiMa does not check
+// that because they are private.
+% shapes = [(V, n) for (V, _, _, _, n) in vectors] + [(V, n) for (V, _, _, n) in masks]
+% for (V, n) in shapes:
+%   lane = 'SimdIntrinsics.extract(rawValue, lane)'
+
+private[scalanative] final class Boxed${V}(val rawValue: Raw${V}) extends AnyVal {
+  override def toString(): String =
+    SimdSupport.show("${V}", ${n})(lane => ${'Intrinsics.unsignedOf(%s)' % lane if V.startswith('U') else lane})
+}
+% end

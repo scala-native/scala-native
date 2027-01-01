@@ -34,6 +34,11 @@ object Build {
    */
   def buildCached(
       config: Config
+  )(implicit scope: Scope, ec: ExecutionContext): Future[Path] =
+    BuildThreads.failOnFatalErrors(ec)(runCached(config)(scope, _))
+
+  private def runCached(
+      config: Config
   )(implicit scope: Scope, ec: ExecutionContext): Future[Path] = {
     val checksumPath = config.workDir.resolve("build-checksum")
 
@@ -44,7 +49,7 @@ object Build {
       )
       Future.successful(config.artifactPath)
     } else {
-      build(config).andThen {
+      run(config).andThen {
         case Success(_) =>
           // Need to re-calculate the checksum because the content of `output` have changed.
           IO.write(
@@ -74,9 +79,14 @@ object Build {
   @throws(classOf[BuildException])
   @throws(classOf[linker.LinkingException])
   def buildCachedAwait(config: Config)(implicit scope: Scope): Path = {
-    await { implicit ec: ExecutionContext =>
-      Build.buildCached(config)
-    }(logTrace = config.logger.trace(_))
+    val executor = Executors.newFixedThreadPool(
+      Runtime.getRuntime().availableProcessors(),
+      BuildThreads.newThread(_)
+    )
+    implicit val ec: ExecutionContext =
+      ExecutionContext.fromExecutor(executor, config.logger.trace(_))
+    try Await.result(buildCached(config), Duration.Inf)
+    finally executor.shutdown()
   }
 
   /** Run the complete Scala Native pipeline, LLVM optimizer and system linker,
@@ -125,6 +135,11 @@ object Build {
    *    [[Config#artifactPath]], the path to the resulting native binary.
    */
   def build(
+      config: Config
+  )(implicit scope: Scope, ec: ExecutionContext): Future[Path] =
+    BuildThreads.failOnFatalErrors(ec)(run(config)(scope, _))
+
+  private def run(
       config: Config
   )(implicit scope: Scope, ec: ExecutionContext): Future[Path] = {
     val initialConfig = config
@@ -364,34 +379,4 @@ object Build {
       path = config.workDir.resolve(userConfigHashFile),
       content = userConfigHash(config)
     )
-
-  private def await[T](
-      task: ExecutionContext => Future[T]
-  )(logTrace: Throwable => Unit): T = {
-    // Fatal errors, e.g. StackOverflowErrors are not propagated by Futures
-    // Use a helper promise to get notified about the underlying problem
-    val promise = Promise[T]()
-    val executor = Executors.newFixedThreadPool(
-      Runtime.getRuntime().availableProcessors(),
-      (task: Runnable) => {
-        val thread = BuildThreads.newThread(task)
-        val defaultExceptionHandler = thread.getUncaughtExceptionHandler()
-        thread.setUncaughtExceptionHandler { (thread: Thread, ex: Throwable) =>
-          promise.tryFailure(ex)
-          ex match {
-            case _: InterruptedException => logTrace(ex)
-            case _ => defaultExceptionHandler.uncaughtException(thread, ex)
-          }
-        }
-        thread
-      }
-    )
-    implicit val ec: ExecutionContext =
-      ExecutionContext.fromExecutor(executor, logTrace(_))
-
-    // Schedule the task and record completion
-    task(ec).onComplete(promise.complete)
-    try Await.result(promise.future, Duration.Inf)
-    finally executor.shutdown()
-  }
 }

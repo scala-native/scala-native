@@ -322,16 +322,13 @@ class ArrayClassTest {
 
   @Test def getInterfacesOfArrays(): Unit = {
     val expected =
-      Set[Class[_]](classOf[java.lang.Cloneable], classOf[Serializable])
+      List[Class[_]](classOf[java.lang.Cloneable], classOf[Serializable])
     for (cls <- Seq[Class[_]](
           classOf[Array[Int]],
           classOf[Array[String]],
           classOf[Array[Array[Elem]]]
-        )) {
-      val interfaces = cls.getInterfaces
-      assertEquals(cls.getName, 2, interfaces.length)
-      assertEquals(cls.getName, expected, interfaces.toSet)
-    }
+        ))
+      assertEquals(cls.getName, expected, cls.getInterfaces.toList)
   }
 
   private def assertAssignable(to: Class[_], from: Class[_]): Unit =

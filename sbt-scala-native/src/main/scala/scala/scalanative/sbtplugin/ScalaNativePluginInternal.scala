@@ -139,7 +139,7 @@ object ScalaNativePluginInternal {
     nativeWarnOldJVM := {
       val logger = streams.value.log
       checkJVMVersion(logger)
-    }: @annotation.nowarn,
+    }: @scala.annotation.nowarn,
     onComplete := {
       val prev: () => Unit = onComplete.value
       () => {
@@ -242,7 +242,8 @@ object ScalaNativePluginInternal {
    */
   def scalaNativeConfigSettings(testConfig: Boolean): Seq[Setting[?]] = Seq(
     auxiliaryClassFiles := Def.uncached {
-      auxiliaryClassFiles.value :+ NirAuxiliaryClassFiles
+      auxiliaryClassFiles.value :+
+        new NirAuxiliaryClassFiles(classDirectory.value.toPath())
     },
     compile / scalacOptions ++= {
       implicit val conv: FileConverter = Keys.fileConverter.value

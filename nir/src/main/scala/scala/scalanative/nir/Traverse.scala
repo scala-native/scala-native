@@ -58,10 +58,10 @@ trait Traverse {
       onType(ty)
       onVal(ptrv)
       argvs.foreach(onVal)
-    case Op.Load(ty, ptrv, sync) =>
+    case Op.Load(ty, ptrv, _, _, _) =>
       onType(ty)
       onVal(ptrv)
-    case Op.Store(ty, ptrv, v, sync) =>
+    case Op.Store(ty, ptrv, v, _, _, _) =>
       onType(ty)
       onVal(ptrv)
       onVal(v)
@@ -147,12 +147,20 @@ trait Traverse {
       onVal(arr)
     case Op.Fence(_) =>
       ()
+    case op: Op.Atomic =>
+      onType(op.ty)
+      op.vals.foreach(onVal)
+    case op: Op.Vector =>
+      op.vals.foreach(onVal)
   }
 
   def onVal(value: Val): Unit = value match {
     case Val.Zero(ty)               => onType(ty)
     case Val.StructValue(values)    => values.foreach(onVal)
     case Val.ArrayValue(ty, values) =>
+      onType(ty)
+      values.foreach(onVal)
+    case Val.VectorValue(ty, values) =>
       onType(ty)
       values.foreach(onVal)
     case Val.Local(_, ty)  => onType(ty)
@@ -163,6 +171,8 @@ trait Traverse {
 
   def onType(ty: Type): Unit = ty match {
     case Type.ArrayValue(ty, n) =>
+      onType(ty)
+    case Type.Vector(ty, n) =>
       onType(ty)
     case Type.Function(args, ty) =>
       args.foreach(onType)

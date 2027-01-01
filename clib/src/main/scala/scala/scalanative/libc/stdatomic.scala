@@ -669,6 +669,7 @@ object stdatomic extends stdatomicExt {
 
   // Helper wrappers
 
+  @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
   object AtomicBool{
     def apply(initialValue: Boolean)(implicit zone: Zone): AtomicBool = {
       val ref = new AtomicBool(zone.alloc(sizeOf[Boolean]).asInstanceOf[Ptr[stdatomic.atomic_bool]])
@@ -676,9 +677,12 @@ object stdatomic extends stdatomicExt {
       ref
     }
   }
+  @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
   implicit class PtrToAtomicBool(private val ptr: Ptr[stdatomic.atomic_bool]) extends AnyVal {
+    @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
     def atomic: AtomicBool = new AtomicBool(ptr)
   }
+  @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
   final class AtomicBool(private val underlying: Ptr[stdatomic.atomic_bool]) extends AnyVal {
     def init(value: Boolean): Unit = atomic_init(underlying, value)
 
@@ -746,6 +750,7 @@ object stdatomic extends stdatomicExt {
       atomic_compare_exchange_weak_explicit(underlying, expectedPtr, desired, memoryOrder, memoryOrder)
     }
   }
+  @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
   object AtomicByte{
     def apply(initialValue: Byte)(implicit zone: Zone): AtomicByte = {
       val ref = new AtomicByte(zone.alloc(sizeOf[Byte]).asInstanceOf[Ptr[stdatomic.atomic_char]])
@@ -753,9 +758,12 @@ object stdatomic extends stdatomicExt {
       ref
     }
   }
+  @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
   implicit class PtrToAtomicByte(private val ptr: Ptr[stdatomic.atomic_char]) extends AnyVal {
+    @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
     def atomic: AtomicByte = new AtomicByte(ptr)
   }
+  @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
   final class AtomicByte(private val underlying: Ptr[stdatomic.atomic_char]) extends AnyVal {
     def init(value: Byte): Unit = atomic_init(underlying, value)
 
@@ -823,6 +831,7 @@ object stdatomic extends stdatomicExt {
       atomic_compare_exchange_weak_explicit(underlying, expectedPtr, desired, memoryOrder, memoryOrder)
     }
   }
+  @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
   object AtomicUnsignedByte{
     def apply(initialValue: UByte)(implicit zone: Zone): AtomicUnsignedByte = {
       val ref = new AtomicUnsignedByte(zone.alloc(sizeOf[UByte]).asInstanceOf[Ptr[stdatomic.atomic_uchar]])
@@ -830,9 +839,12 @@ object stdatomic extends stdatomicExt {
       ref
     }
   }
+  @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
   implicit class PtrToAtomicUnsignedByte(private val ptr: Ptr[stdatomic.atomic_uchar]) extends AnyVal {
+    @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
     def atomic: AtomicUnsignedByte = new AtomicUnsignedByte(ptr)
   }
+  @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
   final class AtomicUnsignedByte(private val underlying: Ptr[stdatomic.atomic_uchar]) extends AnyVal {
     def init(value: UByte): Unit = atomic_init(underlying, value)
 
@@ -900,6 +912,7 @@ object stdatomic extends stdatomicExt {
       atomic_compare_exchange_weak_explicit(underlying, expectedPtr, desired, memoryOrder, memoryOrder)
     }
   }
+  @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
   object AtomicShort{
     def apply(initialValue: CShort)(implicit zone: Zone): AtomicShort = {
       val ref = new AtomicShort(zone.alloc(sizeOf[CShort]).asInstanceOf[Ptr[stdatomic.atomic_short]])
@@ -907,9 +920,12 @@ object stdatomic extends stdatomicExt {
       ref
     }
   }
+  @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
   implicit class PtrToAtomicShort(private val ptr: Ptr[stdatomic.atomic_short]) extends AnyVal {
+    @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
     def atomic: AtomicShort = new AtomicShort(ptr)
   }
+  @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
   final class AtomicShort(private val underlying: Ptr[stdatomic.atomic_short]) extends AnyVal {
     def init(value: CShort): Unit = atomic_init(underlying, value)
 
@@ -977,6 +993,7 @@ object stdatomic extends stdatomicExt {
       atomic_compare_exchange_weak_explicit(underlying, expectedPtr, desired, memoryOrder, memoryOrder)
     }
   }
+  @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
   object AtomicUnsignedShort{
     def apply(initialValue: CUnsignedShort)(implicit zone: Zone): AtomicUnsignedShort = {
       val ref = new AtomicUnsignedShort(zone.alloc(sizeOf[CUnsignedShort]).asInstanceOf[Ptr[stdatomic.atomic_ushort]])
@@ -984,9 +1001,12 @@ object stdatomic extends stdatomicExt {
       ref
     }
   }
+  @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
   implicit class PtrToAtomicUnsignedShort(private val ptr: Ptr[stdatomic.atomic_ushort]) extends AnyVal {
+    @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
     def atomic: AtomicUnsignedShort = new AtomicUnsignedShort(ptr)
   }
+  @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
   final class AtomicUnsignedShort(private val underlying: Ptr[stdatomic.atomic_ushort]) extends AnyVal {
     def init(value: CUnsignedShort): Unit = atomic_init(underlying, value)
 
@@ -1054,6 +1074,7 @@ object stdatomic extends stdatomicExt {
       atomic_compare_exchange_weak_explicit(underlying, expectedPtr, desired, memoryOrder, memoryOrder)
     }
   }
+  @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
   object AtomicInt{
     def apply(initialValue: CInt)(implicit zone: Zone): AtomicInt = {
       val ref = new AtomicInt(zone.alloc(sizeOf[CInt]).asInstanceOf[Ptr[stdatomic.atomic_int]])
@@ -1061,9 +1082,12 @@ object stdatomic extends stdatomicExt {
       ref
     }
   }
+  @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
   implicit class PtrToAtomicInt(private val ptr: Ptr[stdatomic.atomic_int]) extends AnyVal {
+    @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
     def atomic: AtomicInt = new AtomicInt(ptr)
   }
+  @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
   final class AtomicInt(private val underlying: Ptr[stdatomic.atomic_int]) extends AnyVal {
     def init(value: CInt): Unit = atomic_init(underlying, value)
 
@@ -1131,6 +1155,7 @@ object stdatomic extends stdatomicExt {
       atomic_compare_exchange_weak_explicit(underlying, expectedPtr, desired, memoryOrder, memoryOrder)
     }
   }
+  @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
   object AtomicUnsignedInt{
     def apply(initialValue: CUnsignedInt)(implicit zone: Zone): AtomicUnsignedInt = {
       val ref = new AtomicUnsignedInt(zone.alloc(sizeOf[CUnsignedInt]).asInstanceOf[Ptr[stdatomic.atomic_uint]])
@@ -1138,9 +1163,12 @@ object stdatomic extends stdatomicExt {
       ref
     }
   }
+  @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
   implicit class PtrToAtomicUnsignedInt(private val ptr: Ptr[stdatomic.atomic_uint]) extends AnyVal {
+    @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
     def atomic: AtomicUnsignedInt = new AtomicUnsignedInt(ptr)
   }
+  @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
   final class AtomicUnsignedInt(private val underlying: Ptr[stdatomic.atomic_uint]) extends AnyVal {
     def init(value: CUnsignedInt): Unit = atomic_init(underlying, value)
 
@@ -1208,6 +1236,7 @@ object stdatomic extends stdatomicExt {
       atomic_compare_exchange_weak_explicit(underlying, expectedPtr, desired, memoryOrder, memoryOrder)
     }
   }
+  @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
   object AtomicLong{
     def apply(initialValue: CLong)(implicit zone: Zone): AtomicLong = {
       val ref = new AtomicLong(zone.alloc(sizeOf[CLong]).asInstanceOf[Ptr[stdatomic.atomic_long]])
@@ -1215,9 +1244,12 @@ object stdatomic extends stdatomicExt {
       ref
     }
   }
+  @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
   implicit class PtrToAtomicLong(private val ptr: Ptr[stdatomic.atomic_long]) extends AnyVal {
+    @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
     def atomic: AtomicLong = new AtomicLong(ptr)
   }
+  @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
   final class AtomicLong(private val underlying: Ptr[stdatomic.atomic_long]) extends AnyVal {
     def init(value: CLong): Unit = atomic_init(underlying, value)
 
@@ -1285,6 +1317,7 @@ object stdatomic extends stdatomicExt {
       atomic_compare_exchange_weak_explicit(underlying, expectedPtr, desired, memoryOrder, memoryOrder)
     }
   }
+  @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
   object AtomicUnsignedLong{
     def apply(initialValue: CUnsignedLong)(implicit zone: Zone): AtomicUnsignedLong = {
       val ref = new AtomicUnsignedLong(zone.alloc(sizeOf[CUnsignedLong]).asInstanceOf[Ptr[stdatomic.atomic_ulong]])
@@ -1292,9 +1325,12 @@ object stdatomic extends stdatomicExt {
       ref
     }
   }
+  @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
   implicit class PtrToAtomicUnsignedLong(private val ptr: Ptr[stdatomic.atomic_ulong]) extends AnyVal {
+    @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
     def atomic: AtomicUnsignedLong = new AtomicUnsignedLong(ptr)
   }
+  @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
   final class AtomicUnsignedLong(private val underlying: Ptr[stdatomic.atomic_ulong]) extends AnyVal {
     def init(value: CUnsignedLong): Unit = atomic_init(underlying, value)
 
@@ -1362,6 +1398,7 @@ object stdatomic extends stdatomicExt {
       atomic_compare_exchange_weak_explicit(underlying, expectedPtr, desired, memoryOrder, memoryOrder)
     }
   }
+  @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
   object AtomicLongLong{
     def apply(initialValue: CLongLong)(implicit zone: Zone): AtomicLongLong = {
       val ref = new AtomicLongLong(zone.alloc(sizeOf[CLongLong]).asInstanceOf[Ptr[stdatomic.atomic_llong]])
@@ -1369,9 +1406,12 @@ object stdatomic extends stdatomicExt {
       ref
     }
   }
+  @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
   implicit class PtrToAtomicLongLong(private val ptr: Ptr[stdatomic.atomic_llong]) extends AnyVal {
+    @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
     def atomic: AtomicLongLong = new AtomicLongLong(ptr)
   }
+  @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
   final class AtomicLongLong(private val underlying: Ptr[stdatomic.atomic_llong]) extends AnyVal {
     def init(value: CLongLong): Unit = atomic_init(underlying, value)
 
@@ -1439,6 +1479,7 @@ object stdatomic extends stdatomicExt {
       atomic_compare_exchange_weak_explicit(underlying, expectedPtr, desired, memoryOrder, memoryOrder)
     }
   }
+  @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
   object AtomicUnsignedLongLong{
     def apply(initialValue: CUnsignedLongLong)(implicit zone: Zone): AtomicUnsignedLongLong = {
       val ref = new AtomicUnsignedLongLong(zone.alloc(sizeOf[CUnsignedLongLong]).asInstanceOf[Ptr[stdatomic.atomic_ullong]])
@@ -1446,9 +1487,12 @@ object stdatomic extends stdatomicExt {
       ref
     }
   }
+  @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
   implicit class PtrToAtomicUnsignedLongLong(private val ptr: Ptr[stdatomic.atomic_ullong]) extends AnyVal {
+    @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
     def atomic: AtomicUnsignedLongLong = new AtomicUnsignedLongLong(ptr)
   }
+  @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
   final class AtomicUnsignedLongLong(private val underlying: Ptr[stdatomic.atomic_ullong]) extends AnyVal {
     def init(value: CUnsignedLongLong): Unit = atomic_init(underlying, value)
 
@@ -1517,6 +1561,7 @@ object stdatomic extends stdatomicExt {
     }
   }
   
+  @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
   object AtomicPtr{
     def apply[T](initialValue: Ptr[T])(implicit zone: Zone): AtomicPtr[T] = {
       val ref = new AtomicPtr(zone.alloc(sizeOf[Ptr[T]]).asInstanceOf[Ptr[stdatomic.atomic_ptr[T]]])
@@ -1524,9 +1569,12 @@ object stdatomic extends stdatomicExt {
       ref
     }
   }
+  @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
   implicit class PtrToAtomicPtr[T](private val ptr: Ptr[stdatomic.atomic_ptr[T]]) extends AnyVal {
+    @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
     def atomic: AtomicPtr[T] = new AtomicPtr[T](ptr)
   }
+  @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
   final class AtomicPtr[T](private val underlying: Ptr[stdatomic.atomic_ptr[T]]) extends AnyVal {
     def init(value: Ptr[T]): Unit = atomic_init(underlying, value)
 
@@ -1591,9 +1639,12 @@ object stdatomic extends stdatomicExt {
     }
   }
 
+  @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
   implicit class PtrToAtomicRef[T <: AnyRef](private val ptr: Ptr[T]) extends AnyVal {
+    @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
     def atomic: AtomicRef[T] = new AtomicRef[T](ptr)
   }
+  @deprecated("Use the operations of scala.scalanative.concurrent.atomic, e.g. (!ptr).atomic.load()", since = "0.5.15")
   final class AtomicRef[T <: AnyRef](private val underlying: Ptr[T]) extends AnyVal {
     def init(value: T): Unit = atomic_init(underlying, value)
 

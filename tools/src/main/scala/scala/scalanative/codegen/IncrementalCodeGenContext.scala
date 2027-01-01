@@ -10,6 +10,7 @@ import scala.collection.mutable
 import scala.language.implicitConversions
 import scala.util.Try
 import scala.util.control.NonFatal
+import scala.util.hashing.MurmurHash3
 
 import scala.scalanative.build.{Build, IO}
 
@@ -43,7 +44,12 @@ private[codegen] class IncrementalCodeGenContext(
   }
 
   def addEntry(packageName: String, defns: Seq[nir.Defn]): Unit = {
-    val hash = defns.foldLeft(seed + layoutsKey(defns))(_ + _.hashCode())
+    val hash = defns.foldLeft(seed + layoutsKey(defns)) { (key, defn) =>
+      val defnHash = defn.hashCode()
+      key + (
+        if (generatesDebugMetadata) positionsKey(defn, defnHash) else defnHash
+      )
+    }
     val prevHash = pack2hashPrev.get(packageName)
     package2hash.put(packageName, hash)
     if (prevHash.forall(_ != hash)) {
@@ -77,7 +83,7 @@ private[codegen] class IncrementalCodeGenContext(
   }
 
   // As MetadataCodeGen.generateDebugMetadata
-  private val describesClasses =
+  private val generatesDebugMetadata =
     meta.config.sourceLevelDebuggingConfig.enabled
 
   /** Key of what code generation reads of a class or trait itself, shared by
@@ -91,7 +97,7 @@ private[codegen] class IncrementalCodeGenContext(
         case cls: linker.Class =>
           val layout = meta.layout.get(cls)
           var key = (cls.name, layout.map(_.size)).##.toLong
-          if (describesClasses) {
+          if (generatesDebugMetadata) {
             key += (
               cls.position,
               cls.parent.map(_.name),
@@ -99,7 +105,7 @@ private[codegen] class IncrementalCodeGenContext(
             ).##
             // Offsets too, aligned fields are reordered by their group
             layout.foreach { layout =>
-              layout.entries.zip(layout.layout.fieldOffsets(meta)).foreach {
+              layout.entries.zip(layout.layout.fieldOffsets).foreach {
                 case (field, offset) =>
                   key += (field.name, field.ty, field.position, offset).##
               }
@@ -110,6 +116,44 @@ private[codegen] class IncrementalCodeGenContext(
           (trt.name, trt.position, trt.traits.map(_.name)).##.toLong
       }
     )
+
+  /** Key of `defn` with what the debug metadata describes of its instructions:
+   *  it is not part of their equality. Mixed with the hash of `defn`, as the
+   *  keys of definitions are summed: positions they swap would cancel out.
+   */
+  private def positionsKey(defn: nir.Defn, defnHash: Int): Int = {
+    // Most are in the file of the previous one
+    var source: nir.SourceFile = null
+    var sourceHash = 0
+    var key = defnHash
+    var count = 0
+    def mix(value: Int): Unit = {
+      key = MurmurHash3.mix(key, value)
+      count += 1
+    }
+    def add(pos: nir.SourcePosition): Unit = {
+      if (pos.source ne source) {
+        source = pos.source
+        sourceHash = source.##
+      }
+      mix(sourceHash)
+      mix(pos.line)
+      mix(pos.column)
+    }
+    add(defn.pos)
+    defn match {
+      case defn: nir.Defn.Define =>
+        defn.insts.foreach { inst =>
+          add(inst.pos)
+          inst match {
+            case let: nir.Inst.Let => mix(let.scopeId.id)
+            case _                 => ()
+          }
+        }
+      case _ => ()
+    }
+    MurmurHash3.finalizeHash(key, count)
+  }
 
   /** Key of the class layouts that code emitted for `defns` reads besides them:
    *  the size of each referenced class, see
@@ -134,7 +178,7 @@ private[codegen] class IncrementalCodeGenContext(
           onScope(ty.className)
           // Arrays are sized as the array class, only debug metadata
           // describes their components
-          if (describesClasses) super.onType(ty)
+          if (generatesDebugMetadata) super.onType(ty)
         case _ =>
           super.onType(ty)
       }
@@ -143,7 +187,7 @@ private[codegen] class IncrementalCodeGenContext(
         if (seen.add(name)) meta.analysis.infos.get(name).foreach {
           case cls: linker.Class =>
             key += ownKey(cls)
-            if (describesClasses) {
+            if (generatesDebugMetadata) {
               meta.layout
                 .get(cls)
                 .foreach(_.entries.foreach { field =>
@@ -152,7 +196,7 @@ private[codegen] class IncrementalCodeGenContext(
               cls.parent.foreach(parent => onScope(parent.name))
               cls.traits.foreach(trt => onScope(trt.name))
             }
-          case trt: linker.Trait if describesClasses =>
+          case trt: linker.Trait if generatesDebugMetadata =>
             key += ownKey(trt)
             trt.traits.foreach(parent => onScope(parent.name))
           case _ => ()

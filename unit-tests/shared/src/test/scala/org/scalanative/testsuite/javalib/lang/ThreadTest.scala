@@ -10,6 +10,7 @@ package org.scalanative.testsuite.javalib.lang
 
 import java.lang._
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.locks.LockSupport
 import java.util.concurrent.{CountDownLatch, Executors, FutureTask, TimeUnit}
 
 import org.junit.Assert._
@@ -207,6 +208,31 @@ class ThreadTest {
     assertEquals(2, thread.getPriority())
   }
 
+  @Test def setPriorityOfCurrentThread(): Unit = {
+    val thread = Thread.currentThread()
+    val previous = thread.getPriority()
+    try {
+      thread.setPriority(Thread.MIN_PRIORITY)
+      assertEquals(Thread.MIN_PRIORITY, thread.getPriority())
+    } finally thread.setPriority(previous)
+    assertEquals(previous, thread.getPriority())
+  }
+
+  @Test def setPriorityDoesNotTakeMonitorOfThread(): Unit = {
+    assumeMultithreadingIsEnabled()
+
+    val target = new Thread(() => LockSupport.park(), "priority-target")
+    target.setDaemon(true)
+    target.start()
+    val setter = new Thread(() => target.setPriority(Thread.MIN_PRIORITY))
+    target.synchronized {
+      setter.start()
+      setter.join(10000)
+      assertFalse(setter.isAlive())
+    }
+    LockSupport.unpark(target)
+  }
+
   @Test def defaultThreadFactoryRespectsThreadGroupMaximum(): Unit = {
     assumeMultithreadingIsEnabled()
 
@@ -246,6 +272,36 @@ class ThreadTest {
       s"Slept for $elapsedNanos ns",
       elapsedNanos >= sleepForMillis * 1000000L
     )
+  }
+
+  // The OS may time the sleep with a clock adjusted by NTP, unlike nanoTime
+  @Test def repeatedSleepIsNeverShorterThanRequested(): Unit = {
+    if (isWindows) assumeNotJVMCompliant()
+    val sleepForMillis = 100
+    val shortest = (1 to 10).map { _ =>
+      val start = System.nanoTime()
+      Thread.sleep(sleepForMillis)
+      System.nanoTime() - start
+    }.min
+    assertTrue(
+      s"Shortest sleep took $shortest ns",
+      shortest >= sleepForMillis * 1000000L
+    )
+  }
+
+  @Test def sleepForMaxMillisDoesNotOverflow(): Unit = {
+    assumeMultithreadingIsEnabled()
+    val interrupted = new CountDownLatch(1)
+    val thread = new Thread(() =>
+      try Thread.sleep(scala.Long.MaxValue)
+      catch { case _: InterruptedException => interrupted.countDown() }
+    )
+    thread.start()
+    thread.join(100)
+    assertTrue("sleep returned early", thread.isAlive())
+    thread.interrupt()
+    assertTrue("not interrupted", interrupted.await(10, TimeUnit.SECONDS))
+    thread.join()
   }
 
   @Test def sleepShouldSuspendForAtLeastSpecifiedNanos(): Unit = {

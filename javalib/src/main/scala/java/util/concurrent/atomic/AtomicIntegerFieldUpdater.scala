@@ -8,8 +8,7 @@ package java.util.concurrent.atomic
 import java.util.function.{IntBinaryOperator, IntUnaryOperator}
 
 import scala.scalanative.annotation.alwaysinline
-import scala.scalanative.libc.stdatomic.AtomicInt
-import scala.scalanative.libc.stdatomic.memory_order.memory_order_release
+import scala.scalanative.concurrent.atomic._
 import scala.scalanative.unsafe.Ptr
 
 object AtomicIntegerFieldUpdater {
@@ -24,18 +23,18 @@ object AtomicIntegerFieldUpdater {
 
   final class Impl[T <: AnyRef](binding: AnyRef => Ptr[Int])
       extends AtomicIntegerFieldUpdater[T] {
-    @alwaysinline private def atomic(obj: T) = {
+    @alwaysinline private def pointer(obj: T): Ptr[Int] = {
       if (obj == null) throw new ClassCastException()
-      new AtomicInt(binding(obj))
+      binding(obj)
     }
     def compareAndSet(obj: T, expect: Int, update: Int) =
-      atomic(obj).compareExchangeStrong(expect, update)
+      (!pointer(obj)).atomic.compareAndSet(expect, update)
     def weakCompareAndSet(obj: T, expect: Int, update: Int) =
-      atomic(obj).compareExchangeWeak(expect, update)
-    def set(obj: T, value: Int): Unit = atomic(obj).store(value)
+      (!pointer(obj)).atomic.weakCompareAndSet(expect, update)
+    def set(obj: T, value: Int): Unit = (!pointer(obj)).atomic.store(value)
     def lazySet(obj: T, value: Int): Unit =
-      atomic(obj).store(value, memory_order_release)
-    def get(obj: T): Int = atomic(obj).load()
+      (!pointer(obj)).atomic.store(value, MemoryOrder.Release)
+    def get(obj: T): Int = (!pointer(obj)).atomic.load()
   }
 }
 

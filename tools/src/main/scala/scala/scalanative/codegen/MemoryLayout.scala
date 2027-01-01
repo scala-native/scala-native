@@ -44,10 +44,7 @@ private[codegen] final case class MemoryLayout(
   /** A list of offsets pointing to all inner reference types excluding object
    *  header from the start of the object address.
    */
-  def fieldOffsets(implicit meta: Metadata): Seq[Long] =
-    tys
-      .dropWhile(_.ty == meta.layouts.ObjectHeader.layout)
-      .map(_.offset)
+  def fieldOffsets: Seq[Long] = tys.drop(1).map(_.offset)
 }
 
 private[scalanative] object MemoryLayout {
@@ -68,6 +65,8 @@ private[scalanative] object MemoryLayout {
         sizeOf(ty) * n
       case nir.Type.StructValue(tys) =>
         MemoryLayout(tys).size
+      case nir.Type.Vector(ty, n) =>
+        sizeOf(ty) * n
       case _ =>
         unsupported(s"sizeof $ty")
     }
@@ -88,18 +87,33 @@ private[scalanative] object MemoryLayout {
         1
       case nir.Type.StructValue(tys) =>
         tys.map(alignmentOf).max
+      case _: nir.Type.Vector =>
+        val size = sizeOf(ty)
+        if (size == 16) platform.alignmentOf128BitVectors
+        else size
       case _ =>
         unsupported(s"alignment $ty")
     }
 
+  /** Alignment of fields, array elements and stack slots. Atomic operations
+   *  need 64-bit values to be 8-byte aligned, more than the i386 System V ABI
+   *  does.
+   */
+  def variableAlignmentOf(ty: nir.Type)(implicit platform: PlatformInfo): Long =
+    ty match {
+      case nir.Type.Long | nir.Type.Double => BYTES_IN_LONG
+      case nir.Type.ArrayValue(ty, _)      => variableAlignmentOf(ty)
+      case nir.Type.StructValue(tys)       =>
+        tys.foldLeft(1L)((max, ty) => max.max(variableAlignmentOf(ty)))
+      case _ => alignmentOf(ty)
+    }
+
   /** Alignment assumed by loads and stores, raw pointers to 64-bit values are
-   *  not guaranteed to be 8-byte aligned on 32-bit targets.
+   *  not guaranteed to be 8-byte aligned on 32-bit targets. Neither are vectors
+   *  aligned to their size: objects on the heap are aligned to a word.
    */
   def accessAlignmentOf(ty: nir.Type)(implicit platform: PlatformInfo): Long =
-    ty match {
-      case nir.Type.Long | nir.Type.Double => platform.sizeOfPtr
-      case _                               => alignmentOf(ty)
-    }
+    alignmentOf(ty).min(platform.sizeOfPtr)
 
   def align(offset: Long, alignment: Long): Long = {
     val padding = (alignment - offset % alignment) % alignment
@@ -126,7 +140,10 @@ private[scalanative] object MemoryLayout {
     MemoryLayout(align(offset, maxAlign), pos.toSeq)
   }
 
-  def ofAlignedFields(
+  /** The layout of an object, padded explicitly where LLVM would align a field
+   *  less than required.
+   */
+  def ofFields(
       fields: Seq[Field]
   )(implicit platform: PlatformInfo, meta: Metadata): MemoryLayout = {
     import meta.layouts.ObjectHeader
@@ -156,7 +173,9 @@ private[scalanative] object MemoryLayout {
     }
 
     def addField(ty: nir.Type, fieldAlignment: Option[Int] = None): Unit = {
-      val alignment = fieldAlignment.map(_.toLong).getOrElse(alignmentOf(ty))
+      val required = variableAlignmentOf(ty)
+      if (required > alignmentOf(ty)) addPadding(required.toInt)
+      val alignment = fieldAlignment.fold(required)(required.max(_))
       maxAlign = maxAlign.max(alignment)
 
       offset = align(offset, alignment)

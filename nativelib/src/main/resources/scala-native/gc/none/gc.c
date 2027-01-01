@@ -127,6 +127,13 @@ size_t scalanative_GC_get_free_heapsize() {
     return used < total ? total - used : 0;
 }
 
+void scalanative_GC_get_heap_usage(size_t *total, size_t *free) {
+    // Allocated first: it never exceeds what is mapped after
+    size_t used = TOTAL_ALLOCATED;
+    *total = scalanative_GC_get_total_heapsize();
+    *free = used < *total ? *total - used : 0;
+}
+
 // The heap grows by mapping new chunks for as long as the system allows it
 size_t scalanative_GC_get_heap_limit() { return SIZE_MAX; }
 

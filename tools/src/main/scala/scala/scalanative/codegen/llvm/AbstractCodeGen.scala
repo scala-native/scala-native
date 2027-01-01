@@ -5,10 +5,13 @@ import java.nio.file.{Path, Paths}
 
 import scala.collection.mutable
 
-import scala.scalanative.build.BuildTarget
+import scala.scalanative.build.{
+  BuildException, BuildTarget, TargetFunctionAttributes
+}
 import scala.scalanative.codegen.llvm.compat.os.OsCompat
 import scala.scalanative.codegen.{
-  ClassReference, GlobalSections, Lower, Metadata => CodeGenMetadata
+  AllocationFastPath, ClassReference, GlobalSections, Lower,
+  Metadata => CodeGenMetadata
 }
 import scala.scalanative.io.VirtualDirectory
 import scala.scalanative.nir.ControlFlow.{Block, Graph => CFG}
@@ -17,6 +20,8 @@ import scala.scalanative.util.{unreachable, unsupported}
 import scala.scalanative.{linker, nir}
 
 private[codegen] object AbstractCodeGen {
+  private val TbaaKindNames = Array("field ", "element ", "array length ")
+
   private final case class ConstantKey(
       value: nir.Val,
       section: Option[GlobalSections.Section]
@@ -34,7 +39,7 @@ private[codegen] abstract class AbstractCodeGen(
   import meta.{config, platform}
   import platform._
 
-  import AbstractCodeGen.ConstantKey
+  import AbstractCodeGen.{ConstantKey, TbaaKindNames}
 
   /** The target of the module, null if none. */
   protected def moduleTriple: String = targetTriple.orNull
@@ -101,18 +106,15 @@ private[codegen] abstract class AbstractCodeGen(
   // Globals defined by the file, in order
   private val definedGlobals = new ir.IntBuf(1024)
 
-  private def isGnu: Boolean = {
-    meta.buildConfig.compilerConfig.configuredOrDetectedTriple.env
-      .startsWith("gnu")
-  }
-
   final val os: OsCompat = {
     import scala.scalanative.codegen.llvm.compat.os._
     if (meta.platform.targetsWindows)
-      if (isGnu)
+      if (meta.buildConfig.targetsWindowsGnu)
         new WindowsGnuCompat(this)
+      else if (meta.buildConfig.usingWindowsLandingPads)
+        new WindowsLandingPadsCompat(this)
       else
-        new WindowsCompat(this)
+        new WindowsCxxCompat(this)
     else new UnixCompat(this)
   }
 
@@ -338,6 +340,12 @@ private[codegen] abstract class AbstractCodeGen(
         // Other compilation units use only the address. Hidden: do not load
         // it from the global offset table.
         declare(types.i8, ir.GlobalAttrs(visibility = ir.Visibility.Hidden))
+      case AllocationFastPath.CurrentMutatorThreadName
+          if platform.isMultithreadingEnabled =>
+        declare(
+          types.ptr,
+          ir.GlobalAttrs(threadLocal = ir.ThreadLocalMode.GeneralDynamic)
+        )
       case _ =>
         declare(llvmType(ty), ir.GlobalAttrs.default)
     }
@@ -362,13 +370,18 @@ private[codegen] abstract class AbstractCodeGen(
   private def functionAttrs(
       attrs: nir.Attrs,
       retty: nir.Type,
-      isDecl: Boolean
+      isDecl: Boolean,
+      noAddressSanitize: Boolean = false
   ): ir.AttributeListId = {
     val fn = mutable.ArrayBuffer.empty[ir.Attribute]
     def add(kind: ir.AttributeKind): Unit = fn += ir.Attribute.Enum(kind)
+    val sanitized = meta.sanitizesAddress && !isDecl
     attrs.opt match {
       case nir.Attr.NoOpt =>
         add(ir.AttributeKind.OptimizeNone)
+        add(ir.AttributeKind.NoInline)
+      // Inlined into an instrumented caller, it would be instrumented there
+      case _ if sanitized && noAddressSanitize =>
         add(ir.AttributeKind.NoInline)
       case _ =>
         attrs.inlineHint match {
@@ -378,14 +391,42 @@ private[codegen] abstract class AbstractCodeGen(
           case _                     => ()
         }
     }
-    // See Metadata.keepFramePointers
-    if (meta.keepFramePointers && !isDecl)
-      fn += ir.Attribute.Str("frame-pointer", "non-leaf")
+    if (!isDecl) fn ++= definitionAttrs(attrs.targetFeatures)
+    if (sanitized && !noAddressSanitize)
+      add(ir.AttributeKind.SanitizeAddress)
     moduleBuilder.attributes.list(
       fn = moduleBuilder.attributes.set(fn.toSeq: _*),
       ret = returnAttrs(retty)
     )
   }
+
+  /** Attributes of every function definition: frame pointers (see
+   *  Metadata.keepFramePointers) and target attributes.
+   */
+  private lazy val commonDefinitionAttrs: Seq[ir.Attribute] = {
+    val framePointer =
+      if (meta.keepFramePointers) Seq("frame-pointer" -> "non-leaf") else Nil
+    (framePointer ++ meta.targetFunctionAttributes).map {
+      case (k, v) => ir.Attribute.Str(k, v)
+    }
+  }
+
+  /** Attributes of a definition with target features of its own, already
+   *  resolved to names of LLVM, see build.TargetFeatures.
+   */
+  private def definitionAttrs(features: Seq[String]): Seq[ir.Attribute] =
+    if (features.isEmpty) commonDefinitionAttrs
+    else {
+      // The attribute replaces the default
+      val all = meta.buildConfig.defaultTargetFeatures ++ features.map("+" + _)
+      commonDefinitionAttrs.filter {
+        case ir.Attribute.Str(TargetFunctionAttributes.Features, _) => false
+        case _                                                      => true
+      } :+ ir.Attribute.Str(
+        TargetFunctionAttributes.Features,
+        all.mkString(",")
+      )
+    }
 
   /** `nonnull` and `dereferenceable` of a reference result. */
   private def returnAttrs(retty: nir.Type): ir.AttributeSetId = retty match {
@@ -440,6 +481,56 @@ private[codegen] abstract class AbstractCodeGen(
   private var nonNullNode = ir.MetadataRef.None
   private val dereferenceableNodes = new ir.LongIntMap()
 
+  /* Type-based alias analysis. A field or an array element is accessed only
+   * through its declared type, so accesses of a different kind, or of another
+   * LLVM type, cannot alias it. Raw accesses get no tag: LLVM assumes
+   * that they alias anything, as do the stores of the allocator.
+   */
+  private var tbaaRoot = ir.MetadataRef.None
+  // By (kind, LLVM type)
+  private val tbaaTags = new ir.LongIntMap()
+
+  /** The `!tbaa` metadata of a load or store. */
+  private def accessNodes(ty: nir.Type, access: nir.MemoryAccess): Unit = {
+    val kind = access match {
+      case nir.MemoryAccess.Raw          => return
+      case nir.MemoryAccess.Field        => 0
+      case nir.MemoryAccess.ArrayElement => 1
+      case nir.MemoryAccess.ArrayLength  => 2
+    }
+    val llty = llvmType(ty)
+    val key = (kind.toLong << 32) | (llty.raw & 0xffffffffL)
+    val known = tbaaTags.get(key)
+    val tag =
+      if (known != ir.LongIntMap.Absent) ir.MetadataRef(known)
+      else {
+        val md = moduleBuilder.metadata
+        if (tbaaRoot.isNone) tbaaRoot = md.tuple(md.str("Scala Native TBAA"))
+        val name = TbaaKindNames(kind) + types.show(llty)
+        val offset = md.value(ir.Value.const(constants.int(types.i64, 0)))
+        val node = md.tuple(md.str(name), tbaaRoot, offset)
+        val tag = md.tuple(node, node, offset)
+        tbaaTags(key) = tag.raw
+        tag
+      }
+    functionBuilder.attach(ir.MetadataKind.Tbaa, tag)
+  }
+
+  private var arrayLengthRange = ir.MetadataRef.None
+
+  /** `!range` of a loaded array length: [0, Int.MaxValue]. */
+  private def arrayLengthRangeNode(): Unit = {
+    if (arrayLengthRange.isNone) {
+      val md = moduleBuilder.metadata
+      // A half-open wrapping range: [0, Int.MinValue)
+      arrayLengthRange = md.tuple(
+        md.value(ir.Value.const(constants.int(types.i32, 0))),
+        md.value(ir.Value.const(constants.int(types.i32, Int.MinValue)))
+      )
+    }
+    functionBuilder.attach(ir.MetadataKind.Range, arrayLengthRange)
+  }
+
   private def loadedReferenceNodes(refty: nir.Type.RefKind): Unit = {
     val size = dereferenceableSize(refty)
     val nonnull = !refty.isNullable
@@ -478,7 +569,7 @@ private[codegen] abstract class AbstractCodeGen(
     case nir.Type.Size          => types.int(platform.sizeOfPtrBits)
     case nir.Type.Float         => types.float
     case nir.Type.Double        => types.double
-    case _: nir.Type.ArrayValue | _: nir.Type.StructValue |
+    case _: nir.Type.ArrayValue | _: nir.Type.StructValue | _: nir.Type.Vector |
         _: nir.Type.Function =>
       val known = typeCache.get(ty)
       if (known != null) ir.TypeId(known.intValue())
@@ -490,8 +581,9 @@ private[codegen] abstract class AbstractCodeGen(
               new ir.TypeIds(tys.map(llvmType(_).raw).toArray),
               false
             )
-          case f: nir.Type.Function => functionType(f)
-          case _                    => unreachable
+          case nir.Type.Vector(elem, n) => types.vector(n, llvmType(elem))
+          case f: nir.Type.Function     => functionType(f)
+          case _                        => unreachable
         }
         typeCache.put(ty, t.raw)
         t
@@ -689,6 +781,8 @@ private[codegen] abstract class AbstractCodeGen(
       ir.Value.const(moduleBuilder.aggregate(llvmType(v.ty), values(vs)))
     case nir.Val.ArrayValue(_, vs) =>
       ir.Value.const(moduleBuilder.aggregate(llvmType(v.ty), values(vs)))
+    case nir.Val.VectorValue(_, vs) =>
+      ir.Value.const(moduleBuilder.aggregate(llvmType(v.ty), values(vs)))
     case nir.Val.ByteString(bytes) =>
       val data = java.util.Arrays.copyOf(bytes, bytes.length + 1)
       ir.Value.const(constants.data(types.array(data.length, types.i8), data))
@@ -884,7 +978,7 @@ private[codegen] abstract class AbstractCodeGen(
           val section = meta.globalSections.forGlobal(name)
           // Of the type of the value, which may not be the declared one
           val init = value(rhs)
-          val sectionAlign = ir.Alignment(platform.sizeOfPtr)
+          val sectionAlign = storageAlignment(rhs.ty)
           val globalAttrs = section match {
             case Some(section) if section.anonymous =>
               ir.GlobalAttrs(
@@ -941,13 +1035,49 @@ private[codegen] abstract class AbstractCodeGen(
       moduleBuilder.place(id)
     }
 
+  /** The first call that passes vectors in a way that depends on features of
+   *  the caller.
+   */
+  private def findCallPassingVectors(
+      insts: Seq[nir.Inst]
+  ): Option[(nir.Op.Call, nir.SourcePosition)] =
+    insts.collectFirst {
+      case inst @ nir.Inst.Let(_, call: nir.Op.Call, _)
+          if VectorPassing.dependsOnFeatures(call) =>
+        (call, inst.pos)
+    }
+
+  /** Reports a method with target features of its own that would pass vectors
+   *  differently than the methods it calls or is called by.
+   */
+  private def checkVectorsInSignatures(
+      defn: nir.Defn,
+      sig: nir.Type.Function,
+      callPassingVectors: Option[(nir.Op.Call, nir.SourcePosition)]
+  ): Unit = {
+    def reject(problem: String) = throw new BuildException(
+      s"Method ${defn.name.show} uses target features " +
+        defn.attrs.targetFeatures.mkString(", ") +
+        s", so it can't $problem: the target architecture passes them differently depending on the enabled features"
+    )
+    if (VectorPassing.dependsOnFeatures(sig)) reject("take or return vectors")
+    callPassingVectors.foreach {
+      case (call, pos) =>
+        val callee = call.ptr match {
+          case nir.Val.Global(callee, _) => callee.show
+          case _                         => "a method"
+        }
+        reject(s"call $callee that takes or returns vectors, at ${pos.show}")
+    }
+  }
+
   private[codegen] def genFunctionDefn(
       defn: nir.Defn,
       insts: Seq[nir.Inst],
       fresh: nir.Fresh,
       debugInfo: DebugInfo
   ): ir.GlobalId = {
-    import defn.{name, attrs}
+    import defn.name
 
     val sig @ nir.Type.Function(argtys, retty) = defn match {
       case defn: nir.Defn.Declare => defn.ty
@@ -957,6 +1087,16 @@ private[codegen] abstract class AbstractCodeGen(
 
     val isDecl = insts.isEmpty
     val mn = mangled(name)
+    val callPassingVectors =
+      if (meta.usesTargetFeatures) findCallPassingVectors(insts)
+      else None
+    if (defn.attrs.targetFeatures.nonEmpty)
+      checkVectorsInSignatures(defn, sig, callPassingVectors)
+    // LLVM may inline it into a method with features, which would then make
+    // the call
+    val attrs =
+      if (callPassingVectors.isEmpty) defn.attrs
+      else defn.attrs.withInlineHint(nir.Attr.NoInline)
     val id = globalId(name.asInstanceOf[nir.Global.Member], mn)
     val dllStorage =
       // Generate export modifier only for extern (C-ABI compliant) signatures
@@ -971,7 +1111,15 @@ private[codegen] abstract class AbstractCodeGen(
         mn,
         functionType(sig),
         ir.CallingConv.C,
-        functionAttrs(attrs, retty, isDecl),
+        functionAttrs(
+          attrs,
+          retty,
+          isDecl,
+          noAddressSanitize =
+            // Reads the class list section as raw words, its redzones included
+            name == nir.Rt.LinkedClassesFind ||
+              (meta.sanitizesRelocatedFrames && StackMemoryEscapes(insts))
+        ),
         // Only with landing pads, or the unwinder calls it in every frame
         defn match {
           case defn: nir.Defn.Define if defn.hasUnwind => os.personality
@@ -1366,25 +1514,20 @@ private[codegen] abstract class AbstractCodeGen(
         genCall(result, callDef, unwind, inst.pos, inst.scopeId)
         dbgLocalValue(id, ty)(inst.pos, inst.scopeId)
 
-      case nir.Op.Load(ty, ptr, memoryOrder) =>
+      case nir.Op.Load(ty, ptr, memoryOrder, access, alignment) =>
         val atomicOrdering = this.atomicOrdering(memoryOrder)
         val isAtomic = atomicOrdering != ir.AtomicOrdering.NotAtomic
         val t = llvmType(ty)
         val p = value(ptr)
-        val align = ty match {
-          case nir.Type.Long | nir.Type.Double =>
-            ir.Alignment(MemoryLayout.accessAlignmentOf(ty).toInt)
-          case _ if isAtomic =>
-            ir.Alignment(MemoryLayout.accessAlignmentOf(ty).toInt)
-          case _ => ir.Alignment.Unspecified
-        }
         functionBuilder.load(
           t,
           p,
           result(),
-          align = align,
+          align = accessAlignment(ty, alignment),
           ordering = atomicOrdering
         )
+        accessNodes(ty, access)
+        if (access == nir.MemoryAccess.ArrayLength) arrayLengthRangeNode()
         if (!isAtomic) ty match {
           case refty: nir.Type.RefKind => loadedReferenceNodes(refty)
           case _                       => ()
@@ -1392,15 +1535,16 @@ private[codegen] abstract class AbstractCodeGen(
         genDbgLine(inst.pos, inst.scopeId)
         dbgLocalValue(id, ty)(inst.pos, inst.scopeId)
 
-      case nir.Op.Store(ty, ptr, v, memoryOrder) =>
+      case nir.Op.Store(ty, ptr, v, memoryOrder, access, alignment) =>
         val sv = value(v)
         val p = value(ptr)
         functionBuilder.store(
           sv,
           p,
-          align = ir.Alignment(MemoryLayout.accessAlignmentOf(ty).toInt),
+          align = accessAlignment(ty, alignment),
           ordering = atomicOrdering(memoryOrder)
         )
+        accessNodes(ty, access)
         genDbgLine(inst.pos, inst.scopeId)
 
       case nir.Op.Elem(ty, ptr, indexes) =>
@@ -1415,7 +1559,7 @@ private[codegen] abstract class AbstractCodeGen(
           t,
           result(),
           count = value(n),
-          align = ir.Alignment(platform.sizeOfPtr)
+          align = storageAlignment(ty)
         )
         dbgLocalVariable(inst.id, ty)(inst.pos, inst.scopeId)
 
@@ -1565,6 +1709,12 @@ private[codegen] abstract class AbstractCodeGen(
     case nir.Op.Insert(aggr, v, indexes) =>
       val a = value(aggr)
       functionBuilder.insertValue(a, value(v), indexes.toArray, result)
+    case nir.Op.VectorExtract(vec, idx) =>
+      functionBuilder.extractElement(value(vec), value(idx), result)
+    case nir.Op.VectorInsert(vec, v, idx) =>
+      functionBuilder.insertElement(value(vec), value(v), value(idx), result)
+    case nir.Op.VectorShuffle(l, r, mask) =>
+      functionBuilder.shuffleVector(value(l), value(r), mask.toArray, result)
     case nir.Op.Bin(opcode, ty, l, r) =>
       val bin = opcode match {
         case nir.Bin.Iadd => ir.BinaryOp.Add
@@ -1627,6 +1777,73 @@ private[codegen] abstract class AbstractCodeGen(
       )
     case nir.Op.Fence(memoryOrder) =>
       functionBuilder.fence(ordering(memoryOrder))
+    case op: nir.Op.AtomicLoad =>
+      functionBuilder.load(
+        llvmType(op.ty),
+        value(op.ptr),
+        result,
+        align = atomicAlignment(op.ty),
+        ordering = atomicOrdering(op.order)
+      )
+    case op: nir.Op.AtomicStore =>
+      functionBuilder.store(
+        value(op.value),
+        value(op.ptr),
+        align = atomicAlignment(op.ty),
+        ordering = atomicOrdering(op.order)
+      )
+    case op: nir.Op.AtomicUpdate =>
+      val update = op.update match {
+        case nir.AtomicUpdate.Exchange => ir.AtomicRMWOp.Xchg
+        case nir.AtomicUpdate.Add      => ir.AtomicRMWOp.Add
+        case nir.AtomicUpdate.Sub      => ir.AtomicRMWOp.Sub
+        case nir.AtomicUpdate.And      => ir.AtomicRMWOp.And
+        case nir.AtomicUpdate.Or       => ir.AtomicRMWOp.Or
+        case nir.AtomicUpdate.Xor      => ir.AtomicRMWOp.Xor
+      }
+      val align = atomicAlignment(op.ty)
+      val ordering = atomicOrdering(op.order)
+      val v = valueAs(op.value, llvmType(op.ty))
+      if (functionBuilder.typeOf(v) == types.ptr) {
+        // An exchange of pointers, on their addresses
+        val intTy = types.int(platform.sizeOfPtrBits)
+        val i =
+          functionBuilder.cast(ir.CastOp.PtrToInt, v, intTy, freshLocal(intTy))
+        val r = functionBuilder.atomicRMW(
+          update,
+          value(op.ptr),
+          i,
+          freshLocal(intTy),
+          align,
+          ordering
+        )
+        functionBuilder.cast(ir.CastOp.IntToPtr, r, types.ptr, result)
+      } else
+        functionBuilder.atomicRMW(
+          update,
+          value(op.ptr),
+          v,
+          result,
+          align,
+          ordering
+        )
+    case op: nir.Op.CmpXchg =>
+      val t = llvmType(op.ty)
+      functionBuilder.cmpXchg(
+        value(op.ptr),
+        valueAs(op.expected, t),
+        valueAs(op.desired, t),
+        result,
+        atomicAlignment(op.ty),
+        atomicOrdering(op.success),
+        atomicOrdering(op.failure),
+        weak = op.weak
+      )
+    case op: nir.Op.AtomicFence =>
+      val scope =
+        if (op.singleThread) ir.SyncScope.SingleThread
+        else ir.SyncScope.System
+      functionBuilder.fence(atomicOrdering(op.order), scope)
     case op =>
       unsupported(op)
   }
@@ -1638,6 +1855,34 @@ private[codegen] abstract class AbstractCodeGen(
     case Some(order) if isMultithreadingEnabled => ordering(order)
     case _                                      => ir.AtomicOrdering.NotAtomic
   }
+
+  /** The order of an atomic operation, a constant after lowering. */
+  private def atomicOrdering(order: nir.Val): ir.AtomicOrdering =
+    order match {
+      case nir.Val.Int(order) =>
+        nir.MemoryOrder
+          .fromValue(order)
+          .map(ordering)
+          .getOrElse(unsupported(order))
+      case _ => unsupported(order)
+    }
+
+  /** Alignment of stack slots and of globals placed in a section */
+  private def storageAlignment(ty: nir.Type): ir.Alignment =
+    ir.Alignment(
+      MemoryLayout.variableAlignmentOf(ty).toInt.max(platform.sizeOfPtr)
+    )
+
+  private def accessAlignment(
+      ty: nir.Type,
+      explicitly: Option[Int]
+  ): ir.Alignment =
+    ir.Alignment(
+      explicitly.getOrElse(MemoryLayout.accessAlignmentOf(ty).toInt)
+    )
+
+  private def atomicAlignment(ty: nir.Type): ir.Alignment =
+    ir.Alignment(MemoryLayout.sizeOf(ty).toInt)
 
   private def ordering(value: nir.MemoryOrder): ir.AtomicOrdering =
     value match {

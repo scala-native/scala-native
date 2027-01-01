@@ -38,6 +38,10 @@ private[runtime] object unwind {
       valp: RawPtr
   ): CInt = extern
 
+  /** Only on NetBSD, before the first stack walk */
+  @name("scalanative_unwind_end_main_stack")
+  def end_main_stack(argv: RawPtr): Unit = extern
+
   @name("scalanative_unw_reg_ip")
   def UNW_REG_IP: CInt = extern
 

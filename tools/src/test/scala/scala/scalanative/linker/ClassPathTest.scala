@@ -62,6 +62,9 @@ class ClassPathTest {
       throw new AssertionError(s"${name.show} not found in $path")
     )
 
+  private def contains(path: Path, name: nir.Global.Top): Boolean =
+    open(path)(_.load(name)).isDefined
+
   @Test def reusesClassesOfUnchangedJar(): Unit =
     withJar("class A; class B") { jar =>
       val first = load(jar, A)
@@ -79,7 +82,7 @@ class ClassPathTest {
       writeJar(jar, "class A { def after = 1 }")
       assertTrue(hasMethod("after"))
       assertFalse(hasMethod("before"))
-      assertFalse(open(jar)(_.contains(B)))
+      assertFalse(contains(jar, B))
     }
 
   // On Windows a jar can't be replaced while it is open
@@ -132,12 +135,12 @@ class ClassPathTest {
           )
           val link = first.resolveSibling("link.jar")
           Files.createSymbolicLink(link, first)
-          assertTrue(open(link)(_.contains(A)))
+          assertTrue(contains(link, A))
 
           Files.delete(link)
           Files.createSymbolicLink(link, second)
-          assertFalse(open(link)(_.contains(A)))
-          assertTrue(open(link)(_.contains(B)))
+          assertFalse(contains(link, A))
+          assertTrue(contains(link, B))
         }
       }
 
@@ -145,10 +148,10 @@ class ClassPathTest {
     withJar("class A") { jar =>
       val dir = jar.resolveSibling("classes")
       Files.createDirectory(dir)
-      open(dir)(cp => assertFalse(cp.contains(A)))
+      assertFalse(contains(dir, A))
       NIRCompiler.withSourceDir(Map("A.scala" -> "class A")) { sources =>
         NIRCompiler.getCompiler(dir).compile(sources)
       }
-      open(dir)(cp => assertTrue(cp.contains(A)))
+      assertTrue(contains(dir, A))
     }
 }

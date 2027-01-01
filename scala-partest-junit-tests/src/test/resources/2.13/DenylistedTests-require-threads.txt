@@ -1,0 +1,5 @@
+scala/collection/convert/JConcurrentMapWrapperTest.scala
+scala/collection/convert/MapWrapperTest.scala
+scala/collection/concurrent/TrieMapTest.scala
+scala/sys/process/ProcessBuilderTest.scala
+scala/sys/process/ProcessTest.scala

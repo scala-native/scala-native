@@ -60,11 +60,17 @@ object BinaryIncompatibilities {
     exclude[MissingClassProblem]("scala.scalanative.runtime.StringConstants"),
     exclude[MissingClassProblem]("scala.scalanative.runtime.StringConstants$"),
     exclude[MissingClassProblem]("scala.scalanative.runtime.rtti*"),
+    // Private runtime atomics, now atomic intrinsics
+    exclude[MissingClassProblem]("scala.scalanative.runtime.ffi$stdatomic*"),
     // Experimental API
     exclude[Problem]("scala.scalanative.memory.SafeZone*"),
     exclude[Problem]("scala.scalanative.runtime.SafeZoneAllocator*"),
     exclude[Problem]("scala.scalanative.runtime.Backtrace*"),
+    exclude[Problem]("scala.scalanative.runtime.dwarf.BinaryFile*"),
+    exclude[Problem]("scala.scalanative.runtime.dwarf.SeekableBufferedInputStream*"),
+    exclude[Problem]("scala.scalanative.runtime.dwarf.CommonParsers*"),
     exclude[Problem]("scala.scalanative.runtime.dwarf.DWARF*"),
+    exclude[Problem]("scala.scalanative.runtime.dwarf.ELF*"),
     exclude[Problem]("scala.scalanative.runtime.StackTraceElement*"),
     exclude[ReversedMissingMethodProblem]("scala.scalanative.runtime.NativeThread.companion"),
     exclude[ReversedMissingMethodProblem]("scala.scalanative.runtime.NativeThread.stackSize"),

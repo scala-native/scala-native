@@ -19,9 +19,6 @@ import scala.scalanative.util.Scope
 
 sealed trait ClassPath {
 
-  /** Check if given global is present in this classpath. */
-  private[scalanative] def contains(name: nir.Global): Boolean
-
   /** Load given global and info about its dependencies. */
   private[scalanative] def load(name: nir.Global.Top): Option[Seq[nir.Defn]]
 
@@ -100,7 +97,21 @@ object ClassPath {
       )
     }
 
-    val loaded = TrieMap.empty[nir.Global.Top, Seq[nir.Defn]]
+    private val loaded = TrieMap.empty[nir.Global.Top, Seq[nir.Defn]]
+
+    def loadedClass(name: nir.Global.Top): Option[Seq[nir.Defn]] =
+      loaded.get(name)
+
+    /** Add the definitions of a file: a class and its anonymous classes, which
+     *  have longer names. Another build that finds the class does not read the
+     *  file, so the anonymous classes have to be there before it.
+     */
+    def addLoaded(defns: Seq[nir.Defn]): Unit =
+      defns
+        .groupBy(_.name.top)
+        .toSeq
+        .sortBy { case (name, _) => -name.id.length }
+        .foreach { case (name, defns) => loaded.update(name, defns) }
 
     @volatile var entryPoints: Option[EntryPoints] = None
     @volatile var services: Option[Map[nir.Global.Top, Seq[nir.Global.Top]]] =
@@ -168,17 +179,19 @@ object ClassPath {
       contents: Contents,
       log: Logger
   ) extends ClassPath {
-    def contains(name: nir.Global) =
-      contents.nirFiles.contains(name.top)
-
     def load(name: nir.Global.Top): Option[Seq[nir.Defn]] =
-      contents.loaded.get(name).orElse {
-        contents.nirFiles.get(name).map { file =>
-          val defns = deserializeBinary(directory, file)
-          contents.loaded.put(name, defns)
-          defns
-        }
-      }
+      contents
+        .loadedClass(name)
+        // The file of the enclosing class takes precedence: one named after an
+        // anonymous class comes from an older compiler, and might be stale
+        .orElse(nir.LambdaDescriptor.enclosingClass(name).flatMap { enclosing =>
+          load(enclosing)
+          contents.loadedClass(name)
+        })
+        .orElse(contents.nirFiles.get(name).flatMap { file =>
+          contents.addLoaded(deserializeBinary(directory, file))
+          contents.loadedClass(name)
+        })
 
     lazy val classesWithEntryPoints: Iterable[nir.Global.Top] = {
       val entryPoints = contents.entryPoints.getOrElse {

@@ -6,10 +6,7 @@
 
 package java.util.concurrent.atomic
 
-import scala.scalanative.annotation.alwaysinline
-import scala.scalanative.libc.stdatomic.AtomicRef
-import scala.scalanative.libc.stdatomic.memory_order._
-import scala.scalanative.runtime.{Intrinsics, fromRawPtr}
+import scala.scalanative.concurrent.atomic._
 
 object AtomicMarkableReference {
   private[concurrent] case class MarkableReference[T <: AnyRef](
@@ -27,27 +24,19 @@ class AtomicMarkableReference[V <: AnyRef](
     this(MarkableReference(initialRef, initialMark))
   }
 
-  // Pointer to field containing underlying MarkableReference.
-  @alwaysinline
-  private[concurrent] def valueRef: AtomicRef[MarkableReference[V]] = {
-    new AtomicRef(
-      fromRawPtr(Intrinsics.classFieldRawPtr(this, "value"))
-    )
-  }
-
   /** Returns the current value of the reference.
    *
    *  @return
    *    the current value of the reference
    */
-  def getReference(): V = valueRef.load().reference
+  def getReference(): V = value.atomic.load().reference
 
   /** Returns the current value of the mark.
    *
    *  @return
    *    the current value of the mark
    */
-  def isMarked(): Boolean = valueRef.load().mark
+  def isMarked(): Boolean = value.atomic.load().mark
 
   /** Returns the current values of both the reference and the mark. Typical
    *  usage is {@code boolean[1] holder; ref = v.get(holder);}.
@@ -59,7 +48,7 @@ class AtomicMarkableReference[V <: AnyRef](
    *    the current value of the reference
    */
   def get(markHolder: Array[Boolean]): V = {
-    val current = valueRef.load()
+    val current = value.atomic.load()
     markHolder(0) = current.mark
     current.reference
   }
@@ -110,13 +99,13 @@ class AtomicMarkableReference[V <: AnyRef](
       expectedMark: Boolean,
       newMark: Boolean
   ): Boolean = {
-    val current = valueRef.load()
+    val current = value.atomic.load()
 
     (expectedReference eq current.reference) &&
       expectedMark == current.mark && {
         ((newReference eq current.reference) && newMark == current.mark) ||
-        valueRef
-          .compareExchangeStrong(
+        value.atomic
+          .compareAndSet(
             current,
             MarkableReference(newReference, newMark)
           )
@@ -131,9 +120,9 @@ class AtomicMarkableReference[V <: AnyRef](
    *    the new value for the mark
    */
   def set(newReference: V, newMark: Boolean): Unit = {
-    val current = valueRef.load()
+    val current = value.atomic.load()
     if ((newReference ne current.reference) || newMark != current.mark) {
-      valueRef.store(MarkableReference(newReference, newMark))
+      value.atomic.store(MarkableReference(newReference, newMark))
     }
   }
 
@@ -152,11 +141,11 @@ class AtomicMarkableReference[V <: AnyRef](
    *    {@code true} if successful
    */
   def attemptMark(expectedReference: V, newMark: Boolean): Boolean = {
-    val current = valueRef.load()
+    val current = value.atomic.load()
     (expectedReference eq current.reference) && {
       newMark == current.mark ||
-      valueRef
-        .compareExchangeStrong(
+      value.atomic
+        .compareAndSet(
           current,
           MarkableReference(expectedReference, newMark)
         )

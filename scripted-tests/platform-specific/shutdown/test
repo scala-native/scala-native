@@ -18,3 +18,9 @@ $ copy-file variants/SignalShutdown.scala src/main/scala/Main.scala
 $ copy-file variants/SignalShutdownSingle.scala src/main/scala/Main.scala
 > set nativeConfig ~= (_.withMultithreading(false))
 > runTestSignalShutdown
+
+$ copy-file variants/GCStats.scala src/main/scala/Main.scala
+> set nativeConfig ~= (_.withMultithreading(true).withGC(scala.scalanative.build.GC.immix).withGarbageCollectorConfig(_.withStatsEnabled(true)))
+> runTestGCStats
+> set nativeConfig ~= (_.withGC(scala.scalanative.build.GC.commix))
+> runTestGCStats

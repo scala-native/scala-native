@@ -1,6 +1,8 @@
-package scala.scalanative.nscplugin
+package scala.scalanative
+package nscplugin
 
 import dotty.tools.dotc.core
+import dotty.tools.dotc.core.Flags.Opaque
 import dotty.tools.dotc.util.Property.StickyKey
 import scala.annotation.{threadUnsafe => tu}
 
@@ -24,6 +26,7 @@ final class NirDefinitions()(using ctx: Context) {
   // Native library
   // Annotations
   @tu lazy val AlwaysInlineClass = requiredClass("scala.scalanative.annotation.alwaysinline")
+  @tu lazy val TargetFeaturesClass = requiredClass("scala.scalanative.annotation.targetFeatures")
   @tu lazy val NoOptimizeClass = requiredClass("scala.scalanative.annotation.nooptimize")
   @tu lazy val NoSpecializeClass = requiredClass("scala.scalanative.annotation.nospecialize")
 
@@ -66,6 +69,55 @@ final class NirDefinitions()(using ctx: Context) {
   @tu lazy val PtrClass = requiredClass("scala.scalanative.unsafe.Ptr")
   @tu lazy val RawPtrClass = requiredClass("scala.scalanative.runtime.RawPtr")
 
+  // SIMD vectors
+  @tu lazy val SimdIntrinsicsClass = requiredModule("scala.scalanative.runtime.SimdIntrinsics").moduleClass
+  @tu lazy val SimdFunctionsClass = requiredModule("scala.scalanative.runtime.SimdFunctions").moduleClass
+  @tu lazy val GenericSimdIntrinsicsClass =
+    requiredModule("scala.scalanative.runtime.GenericSimdIntrinsics").moduleClass
+
+  /** Value classes that opaque types `simd.Simd` and `simd.Mask` stand for. */
+  @tu lazy val SimdClasses: Map[Symbol, nir.Type.Vector] = SimdOps.Types.map { (name, ty) =>
+    requiredClass(s"scala.scalanative.runtime.${SimdOps.BoxedPrefix}$name") -> ty
+  }.toMap
+
+  /** Value class of a vector for its underlying type. Types of NIR cannot tell it: they are the same for signed and
+   *  unsigned lanes and for masks.
+   */
+  @tu lazy val SimdClassOf: Map[Symbol, ClassSymbol] = SimdOps.Types.map { (name, _) =>
+    requiredClass(s"scala.scalanative.runtime.${SimdOps.RawPrefix}$name") -> requiredClass(
+      s"scala.scalanative.runtime.${SimdOps.BoxedPrefix}$name"
+    )
+  }.toMap
+
+  /** Types underlying the value classes. Every compilation uses it, so it must not load the classes themselves. */
+  @tu lazy val RawSimdTypes: Map[Symbol, nir.Type.Vector] = SimdOps.Types.map { (name, ty) =>
+    requiredClass(s"scala.scalanative.runtime.${SimdOps.RawPrefix}$name") -> ty
+  }.toMap
+
+  /** Value class of `simd.Simd` or `simd.Mask` with the given arguments, unless their shape is unknown or not
+   *  supported. Needed only before erasure.
+   */
+  def simdClass(tpe: Type)(using Context): Option[ClassSymbol] =
+    if (!isSimdType(tpe)) None
+    else {
+      val erased = core.TypeErasure.erasure(tpe)(using ctx.withPhase(ctx.base.erasurePhase))
+      Option.when(SimdClasses.contains(erased.typeSymbol))(erased.typeSymbol.asClass)
+    }
+
+  /** Whether it is `simd.Simd` or `simd.Mask` that would be represented by an object. */
+  def hasUnknownShape(tpe: Type)(using Context): Boolean =
+    isSimdType(tpe) && simdClass(tpe).isEmpty
+
+  def isSimdType(tpe: Type)(using Context): Boolean = {
+    val sym = tpe.widenDealias.typeSymbol
+    sym.isOpaqueAlias && {
+      val name = sym.name.toString
+      name == "Simd" || name == "Mask"
+    } && sym.enclosingPackageClass.fullName.toString == "scala.scalanative.simd"
+  }
+
+  @tu lazy val ObjectsModuleClass = requiredModule("java.util.Objects").moduleClass
+
   private lazy val CFuncPtrNNames = (0 to 22).map("scala.scalanative.unsafe.CFuncPtr" + _)
   @tu lazy val CFuncPtrClass = requiredClass("scala.scalanative.unsafe.CFuncPtr")
   @tu lazy val CFuncPtrNClass = CFuncPtrNNames.map(requiredClass)
@@ -103,6 +155,7 @@ final class NirDefinitions()(using ctx: Context) {
   @tu lazy val RuntimePackageClass = requiredModule("scala.scalanative.runtime.package")
   @tu lazy val RuntimePackage_enterMonitor = RuntimePackageClass.requiredMethod("enterMonitor")
   @tu lazy val RuntimePackage_exitMonitor = RuntimePackageClass.requiredMethod("exitMonitor")
+  @tu lazy val RuntimePackage_throwInvocationTarget = RuntimePackageClass.requiredMethod("throwInvocationTarget")
   @tu lazy val RuntimePackage_fromRawSize = RuntimePackageClass.requiredMethod("fromRawSize")
   @tu lazy val RuntimePackage_fromRawUSize = RuntimePackageClass.requiredMethod("fromRawUSize")
   @tu lazy val RuntimePackage_fromRawPtr = RuntimePackageClass.requiredMethod("fromRawPtr")
@@ -154,6 +207,8 @@ final class NirDefinitions()(using ctx: Context) {
   @tu lazy val Intrinsics_storeRawPtr = IntrinsicsModule.requiredMethod("storeRawPtr")
   @tu lazy val Intrinsics_storeRawSize = IntrinsicsModule.requiredMethod("storeRawSize")
   @tu lazy val Intrinsics_storeObject = IntrinsicsModule.requiredMethod("storeObject")
+  def Intrinsics_alternatives(name: String): Seq[Symbol] =
+    IntrinsicsModule.alternatives(name)
   @tu lazy val Intrinsics_elemRawPtr = IntrinsicsModule.info
     .member(termName("elemRawPtr"))
     .alternatives
@@ -180,6 +235,29 @@ final class NirDefinitions()(using ctx: Context) {
     .ensuring(_.size == 2)
   @tu lazy val IntrinsicsInternal_stackalloc = IntrinsicsInternalModule.requiredMethod("stackalloc")
   @tu lazy val Intrinsics_classFieldRawPtr = IntrinsicsModule.requiredMethod("classFieldRawPtr")
+  @tu lazy val IntrinsicsInternal_fieldRawPtr = IntrinsicsInternalModule.alternatives("fieldRawPtr")
+
+  // scala.scalanative.concurrent.atomic
+  @tu lazy val AtomicModule = requiredModule("scala.scalanative.concurrent.atomic")
+  // AtomicInt and so on
+  @tu lazy val AtomicClasses: Set[Symbol] = locally {
+    // Not flattened yet
+    given Context = ctx.withPhase(ctx.base.typerPhase)
+    AtomicModule.moduleClass.info.decls.toList
+      .filter(_.isClass)
+      .map(_.info.member(termName("atomic")))
+      .filter(_.exists)
+      .map(_.info.finalResultType.typeSymbol)
+      .toSet
+  }
+
+  /** Also an opaque alias of an atomic */
+  def isAtomic(tpe: Type)(using Context): Boolean = tpe.widenDealias match {
+    case tpe: TypeProxy if tpe.typeSymbol.is(Opaque) => isAtomic(tpe.translucentSuperType)
+    case tpe                                         => AtomicClasses.contains(tpe.typeSymbol)
+  }
+  @tu lazy val Ptr_load = PtrClass.requiredMethod("unary_!")
+  @tu lazy val RuntimePackage_toRawPtr = RuntimePackageClass.requiredMethod("toRawPtr")
   @tu lazy val AtomicFieldUpdaterFactoryModule = requiredModule("scala.scalanative.runtime.AtomicFieldUpdater")
   @tu lazy val AtomicFieldUpdater_createIntegerFieldUpdater =
     AtomicFieldUpdaterFactoryModule.requiredMethod("createIntegerFieldUpdater")
@@ -316,6 +394,10 @@ final class NirDefinitions()(using ctx: Context) {
   @tu lazy val JavaUtilServiceLoader = requiredModule("java.util.ServiceLoader")
   @tu lazy val JavaUtilServiceLoaderLoad = JavaUtilServiceLoader.alternatives("load")
   @tu lazy val JavaUtilServiceLoaderLoadInstalled = JavaUtilServiceLoader.requiredMethod("loadInstalled")
+  @tu lazy val CpuFeaturesModule = requiredModule("scala.scalanative.meta.CpuFeatures")
+  @tu lazy val CpuFeatures_has = CpuFeaturesModule.requiredMethod("has")
+  @tu lazy val CpuFeatures_isDetected = CpuFeaturesModule.requiredMethod("isDetected")
+
   @tu lazy val LinktimeIntrinsics = JavaUtilServiceLoaderLoad ++ Seq(JavaUtilServiceLoaderLoadInstalled)
 
   @tu lazy val jlStringBuilderRef = requiredClass("java.lang.StringBuilder")

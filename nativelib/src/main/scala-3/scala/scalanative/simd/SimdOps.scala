@@ -1,0 +1,388 @@
+// format: off
+
+// BEWARE: This file is generated - direct edits will be lost.
+// Do not edit this it directly other than to remove
+// personally identifiable information in sourceLocation lines.
+// All direct edits to this file will be lost the next time it
+// is generated.
+//
+// See nativelib runtime/Arrays.scala.gyb for details.
+
+package scala.scalanative
+package simd
+
+import scala.compiletime.{constValue, erasedValue}
+
+import scala.scalanative.runtime.{GenericSimdIntrinsics => Intrinsics, SimdLanes, SimdSupport, toRawPtr}
+import scala.scalanative.unsafe.Ptr
+import scala.scalanative.unsigned.{UByte, UInt, ULong, UShort}
+
+import Simd._
+
+/** Operations on vectors. They are not a part of `object Simd` to see its types
+ *  as users do, otherwise every inlined operation would refer to the object.
+ */
+private[scalanative] trait SimdOps {
+  // Constructors have `N`, which can be only the number of arguments, to allow both
+  // `Simd[4, Int](1, 2, 3, 4)` and `Simd(1, 2, 3, 4)`. It is also the shape of the
+  // result, because the erasure of `Simd[4, T]` is not stable, see `Simd.Repr`.
+
+  /** A vector with the given values of lanes. */
+  inline def apply[N >: 2 <: 2, T <: Lane](v0: T, v1: T): Simd[N, T] =
+    inline erasedValue[T] match {
+      case _: UnsignedLane =>
+        Intrinsics.make[Simd[N, T], Bits[T]](SimdLanes.toBits[T](v0), SimdLanes.toBits[T](v1))
+      case _ =>
+        Intrinsics.make[Simd[N, T], T](v0, v1)
+    }
+
+  /** A vector with the given values of lanes. */
+  inline def apply[N >: 4 <: 4, T <: Lane](v0: T, v1: T, v2: T, v3: T): Simd[N, T] =
+    inline erasedValue[T] match {
+      case _: UnsignedLane =>
+        Intrinsics.make[Simd[N, T], Bits[T]](SimdLanes.toBits[T](v0), SimdLanes.toBits[T](v1), SimdLanes.toBits[T](v2), SimdLanes.toBits[T](v3))
+      case _ =>
+        Intrinsics.make[Simd[N, T], T](v0, v1, v2, v3)
+    }
+
+  /** A vector with the given values of lanes. */
+  inline def apply[N >: 8 <: 8, T <: Lane](v0: T, v1: T, v2: T, v3: T, v4: T, v5: T, v6: T, v7: T): Simd[N, T] =
+    inline erasedValue[T] match {
+      case _: UnsignedLane =>
+        Intrinsics.make[Simd[N, T], Bits[T]](SimdLanes.toBits[T](v0), SimdLanes.toBits[T](v1), SimdLanes.toBits[T](v2), SimdLanes.toBits[T](v3), SimdLanes.toBits[T](v4), SimdLanes.toBits[T](v5), SimdLanes.toBits[T](v6), SimdLanes.toBits[T](v7))
+      case _ =>
+        Intrinsics.make[Simd[N, T], T](v0, v1, v2, v3, v4, v5, v6, v7)
+    }
+
+  /** A vector with the given values of lanes. */
+  inline def apply[N >: 16 <: 16, T <: Lane](v0: T, v1: T, v2: T, v3: T, v4: T, v5: T, v6: T, v7: T, v8: T, v9: T, v10: T, v11: T, v12: T, v13: T, v14: T, v15: T): Simd[N, T] =
+    inline erasedValue[T] match {
+      case _: UnsignedLane =>
+        Intrinsics.make[Simd[N, T], Bits[T]](SimdLanes.toBits[T](v0), SimdLanes.toBits[T](v1), SimdLanes.toBits[T](v2), SimdLanes.toBits[T](v3), SimdLanes.toBits[T](v4), SimdLanes.toBits[T](v5), SimdLanes.toBits[T](v6), SimdLanes.toBits[T](v7), SimdLanes.toBits[T](v8), SimdLanes.toBits[T](v9), SimdLanes.toBits[T](v10), SimdLanes.toBits[T](v11), SimdLanes.toBits[T](v12), SimdLanes.toBits[T](v13), SimdLanes.toBits[T](v14), SimdLanes.toBits[T](v15))
+      case _ =>
+        Intrinsics.make[Simd[N, T], T](v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15)
+    }
+
+  /** A vector with the same value in all lanes. */
+  inline def splat[N <: Lanes, T <: Lane](value: T): Simd[N, T] =
+    Intrinsics.splat[Simd[N, T], Bits[T]](SimdLanes.toBits[T](value))
+
+  inline def zero[N <: Lanes, T <: Lane]: Simd[N, T] =
+    Intrinsics.zero[Simd[N, T]]()
+
+  /** Reads the lanes from memory. */
+  inline def load[N <: Lanes, T <: Lane](ptr: Ptr[T]): Simd[N, T] =
+    Intrinsics.load[Simd[N, T]](toRawPtr(ptr))
+
+  /** Reads the lanes from memory aligned to the size of the vector. */
+  inline def loadAligned[N <: Lanes, T <: Lane](ptr: Ptr[T]): Simd[N, T] =
+    Intrinsics.loadAligned[Simd[N, T]](toRawPtr(ptr))
+
+  /** Reads the lanes from elements of an array starting at `offset`. */
+  inline def load[N <: Lanes, T <: Lane](array: Array[Bits[T]], offset: Int): Simd[N, T] =
+    Intrinsics.load[Simd[N, T]](SimdLanes.elements[T](array, offset, constValue[N]))
+
+  extension [N <: Lanes, T <: Lane](vector: Simd[N, T]) {
+
+    /** The value of a lane. */
+    inline def apply(lane: Int): T = {
+      SimdSupport.checkLane(lane, constValue[N])
+      SimdLanes.fromBits[T](Intrinsics.extract[Simd[N, T], Bits[T]](vector, lane))
+    }
+
+    /** A vector with the value of one lane replaced. */
+    inline def updated(lane: Int, value: T): Simd[N, T] = {
+      SimdSupport.checkLane(lane, constValue[N])
+      Intrinsics.insert[Simd[N, T], Bits[T]](vector, SimdLanes.toBits[T](value), lane)
+    }
+
+    /** Selects `N` lanes of this vector (from 0 to `N - 1`) and of the other one
+     *  (from `N` to `2 * N - 1`). The arguments have to be constants.
+     */
+    inline def shuffle(that: Simd[N, T], inline lanes: Int*): Simd[N, T] =
+      Intrinsics.shuffle[Simd[N, T]](vector, that, lanes: _*)
+
+    /** The first half of lanes. */
+    inline def low: Simd[Half[N], T] =
+      Intrinsics.low[Simd[N, T], Simd[Half[N], T]](vector)
+
+    /** The second half of lanes. */
+    inline def high: Simd[Half[N], T] =
+      Intrinsics.high[Simd[N, T], Simd[Half[N], T]](vector)
+
+    /** Lanes of this vector followed by lanes of the other one. */
+    inline def concat(that: Simd[N, T]): Simd[Twice[N], T] =
+      Intrinsics.concat[Simd[N, T], Simd[Twice[N], T]](vector, that)
+
+    inline def +(that: Simd[N, T]): Simd[N, T] = Intrinsics.add[Simd[N, T]](vector, that)
+    inline def -(that: Simd[N, T]): Simd[N, T] = Intrinsics.sub[Simd[N, T]](vector, that)
+    inline def *(that: Simd[N, T]): Simd[N, T] = Intrinsics.mul[Simd[N, T]](vector, that)
+
+    /** The lesser of values of each lane, NaN if any of them is NaN. */
+    inline def min(that: Simd[N, T]): Simd[N, T] = Intrinsics.min[Simd[N, T]](vector, that)
+
+    /** The greater of values of each lane, NaN if any of them is NaN. */
+    inline def max(that: Simd[N, T]): Simd[N, T] = Intrinsics.max[Simd[N, T]](vector, that)
+
+    /** Sum of all lanes. Integers wrap around as any sum of `T`, floating point
+     *  values are added in any order.
+     */
+    inline def sum: T =
+      SimdLanes.fromBits[T](Intrinsics.sum[Simd[N, T], Bits[T]](vector))
+
+    /** The least value of all lanes, NaN if any of them is NaN. */
+    inline def reduceMin: T =
+      SimdLanes.fromBits[T](Intrinsics.reduceMin[Simd[N, T], Bits[T]](vector))
+
+    /** The greatest value of all lanes, NaN if any of them is NaN. */
+    inline def reduceMax: T =
+      SimdLanes.fromBits[T](Intrinsics.reduceMax[Simd[N, T], Bits[T]](vector))
+
+    // Comparisons of lanes
+    inline def ===(that: Simd[N, T]): Mask[N, MaskLane[T]] =
+      Intrinsics.cmpEq[Simd[N, T], Mask[N, MaskLane[T]]](vector, that)
+    inline def =!=(that: Simd[N, T]): Mask[N, MaskLane[T]] =
+      Intrinsics.cmpNe[Simd[N, T], Mask[N, MaskLane[T]]](vector, that)
+    inline def <(that: Simd[N, T]): Mask[N, MaskLane[T]] =
+      Intrinsics.cmpLt[Simd[N, T], Mask[N, MaskLane[T]]](vector, that)
+    inline def <=(that: Simd[N, T]): Mask[N, MaskLane[T]] =
+      Intrinsics.cmpLe[Simd[N, T], Mask[N, MaskLane[T]]](vector, that)
+    inline def >(that: Simd[N, T]): Mask[N, MaskLane[T]] =
+      Intrinsics.cmpGt[Simd[N, T], Mask[N, MaskLane[T]]](vector, that)
+    inline def >=(that: Simd[N, T]): Mask[N, MaskLane[T]] =
+      Intrinsics.cmpGe[Simd[N, T], Mask[N, MaskLane[T]]](vector, that)
+
+    /** Whether values of all lanes are equal, as `===` compares them. */
+    inline def sameLanes(that: Simd[N, T]): Boolean =
+      Intrinsics.all[Mask[N, MaskLane[T]]](
+        Intrinsics.cmpEq[Simd[N, T], Mask[N, MaskLane[T]]](vector, that)
+      )
+
+    /** Converts the value of each lane. Floating point values are rounded towards
+     *  zero, the ones out of range of an integer become the closest one and NaN
+     *  becomes 0. Integers are extended, or keep only their lowest bits.
+     */
+    inline def to[U <: Lane]: Simd[N, U] =
+      Intrinsics.convert[Simd[N, T], Simd[N, U]](vector)
+
+    /** Converts the value of each lane, see `to`. */
+    inline def toInt8x8: Simd[8, Byte] =
+      Intrinsics.convert[Simd[N, T], Simd[8, Byte]](vector)
+    /** Converts the value of each lane, see `to`. */
+    inline def toInt16x4: Simd[4, Short] =
+      Intrinsics.convert[Simd[N, T], Simd[4, Short]](vector)
+    /** Converts the value of each lane, see `to`. */
+    inline def toInt32x2: Simd[2, Int] =
+      Intrinsics.convert[Simd[N, T], Simd[2, Int]](vector)
+    /** Converts the value of each lane, see `to`. */
+    inline def toUInt8x8: Simd[8, UByte] =
+      Intrinsics.convert[Simd[N, T], Simd[8, UByte]](vector)
+    /** Converts the value of each lane, see `to`. */
+    inline def toUInt16x4: Simd[4, UShort] =
+      Intrinsics.convert[Simd[N, T], Simd[4, UShort]](vector)
+    /** Converts the value of each lane, see `to`. */
+    inline def toUInt32x2: Simd[2, UInt] =
+      Intrinsics.convert[Simd[N, T], Simd[2, UInt]](vector)
+    /** Converts the value of each lane, see `to`. */
+    inline def toFloat32x2: Simd[2, Float] =
+      Intrinsics.convert[Simd[N, T], Simd[2, Float]](vector)
+    /** Converts the value of each lane, see `to`. */
+    inline def toInt16x8: Simd[8, Short] =
+      Intrinsics.convert[Simd[N, T], Simd[8, Short]](vector)
+    /** Converts the value of each lane, see `to`. */
+    inline def toInt32x4: Simd[4, Int] =
+      Intrinsics.convert[Simd[N, T], Simd[4, Int]](vector)
+    /** Converts the value of each lane, see `to`. */
+    inline def toInt64x2: Simd[2, Long] =
+      Intrinsics.convert[Simd[N, T], Simd[2, Long]](vector)
+    /** Converts the value of each lane, see `to`. */
+    inline def toUInt16x8: Simd[8, UShort] =
+      Intrinsics.convert[Simd[N, T], Simd[8, UShort]](vector)
+    /** Converts the value of each lane, see `to`. */
+    inline def toUInt32x4: Simd[4, UInt] =
+      Intrinsics.convert[Simd[N, T], Simd[4, UInt]](vector)
+    /** Converts the value of each lane, see `to`. */
+    inline def toUInt64x2: Simd[2, ULong] =
+      Intrinsics.convert[Simd[N, T], Simd[2, ULong]](vector)
+    /** Converts the value of each lane, see `to`. */
+    inline def toFloat32x4: Simd[4, Float] =
+      Intrinsics.convert[Simd[N, T], Simd[4, Float]](vector)
+    /** Converts the value of each lane, see `to`. */
+    inline def toFloat64x2: Simd[2, Double] =
+      Intrinsics.convert[Simd[N, T], Simd[2, Double]](vector)
+
+    // The same bits as a vector of another type, lanes are ordered as in memory
+    inline def asInt8x8: Simd[8, Byte] =
+      Intrinsics.reinterpret[Simd[N, T], Simd[8, Byte]](vector)
+    inline def asInt16x4: Simd[4, Short] =
+      Intrinsics.reinterpret[Simd[N, T], Simd[4, Short]](vector)
+    inline def asInt32x2: Simd[2, Int] =
+      Intrinsics.reinterpret[Simd[N, T], Simd[2, Int]](vector)
+    inline def asUInt8x8: Simd[8, UByte] =
+      Intrinsics.reinterpret[Simd[N, T], Simd[8, UByte]](vector)
+    inline def asUInt16x4: Simd[4, UShort] =
+      Intrinsics.reinterpret[Simd[N, T], Simd[4, UShort]](vector)
+    inline def asUInt32x2: Simd[2, UInt] =
+      Intrinsics.reinterpret[Simd[N, T], Simd[2, UInt]](vector)
+    inline def asFloat32x2: Simd[2, Float] =
+      Intrinsics.reinterpret[Simd[N, T], Simd[2, Float]](vector)
+    inline def asInt8x16: Simd[16, Byte] =
+      Intrinsics.reinterpret[Simd[N, T], Simd[16, Byte]](vector)
+    inline def asInt16x8: Simd[8, Short] =
+      Intrinsics.reinterpret[Simd[N, T], Simd[8, Short]](vector)
+    inline def asInt32x4: Simd[4, Int] =
+      Intrinsics.reinterpret[Simd[N, T], Simd[4, Int]](vector)
+    inline def asInt64x2: Simd[2, Long] =
+      Intrinsics.reinterpret[Simd[N, T], Simd[2, Long]](vector)
+    inline def asUInt8x16: Simd[16, UByte] =
+      Intrinsics.reinterpret[Simd[N, T], Simd[16, UByte]](vector)
+    inline def asUInt16x8: Simd[8, UShort] =
+      Intrinsics.reinterpret[Simd[N, T], Simd[8, UShort]](vector)
+    inline def asUInt32x4: Simd[4, UInt] =
+      Intrinsics.reinterpret[Simd[N, T], Simd[4, UInt]](vector)
+    inline def asUInt64x2: Simd[2, ULong] =
+      Intrinsics.reinterpret[Simd[N, T], Simd[2, ULong]](vector)
+    inline def asFloat32x4: Simd[4, Float] =
+      Intrinsics.reinterpret[Simd[N, T], Simd[4, Float]](vector)
+    inline def asFloat64x2: Simd[2, Double] =
+      Intrinsics.reinterpret[Simd[N, T], Simd[2, Double]](vector)
+
+    /** Writes the lanes to memory. */
+    inline def store(ptr: Ptr[T]): Unit =
+      Intrinsics.store[Simd[N, T]](toRawPtr(ptr), vector)
+
+    /** Writes the lanes to memory aligned to the size of the vector. */
+    inline def storeAligned(ptr: Ptr[T]): Unit =
+      Intrinsics.storeAligned[Simd[N, T]](toRawPtr(ptr), vector)
+
+    /** Writes the lanes to elements of an array starting at `offset`. */
+    inline def store(array: Array[Bits[T]], offset: Int): Unit =
+      Intrinsics.store[Simd[N, T]](SimdLanes.elements[T](array, offset, constValue[N]), vector)
+  }
+
+  extension [N <: Lanes, T <: FloatingLane](vector: Simd[N, T]) {
+    inline def /(that: Simd[N, T]): Simd[N, T] = Intrinsics.div[Simd[N, T]](vector, that)
+
+    /** The square root of each lane. */
+    inline def sqrt: Simd[N, T] = Intrinsics.sqrt[Simd[N, T]](vector)
+
+    /** `this * factor + addend`, rounded once. It is slow on CPUs without such an
+     *  instruction, which x86-64 CPUs are assumed to be by default.
+     */
+    inline def fma(factor: Simd[N, T], addend: Simd[N, T]): Simd[N, T] =
+      Intrinsics.fma[Simd[N, T]](vector, factor, addend)
+  }
+
+  extension [N <: Lanes, T <: Byte | UByte](vector: Simd[N, T])
+    /** Selects a lane of this vector for each index, 0 if there is no such lane.
+     *  Unlike in `shuffle`, indices do not have to be constants.
+     */
+    inline def swizzle(indices: Simd[N, UByte]): Simd[N, T] =
+      Intrinsics.swizzle[Simd[N, T], Simd[N, UByte]](vector, indices)
+
+  extension [N <: Lanes, T <: SignedLane](vector: Simd[N, T]) {
+
+    /** The absolute value of each lane, the lowest integer is left unchanged. */
+    inline def abs: Simd[N, T] = Intrinsics.abs[Simd[N, T]](vector)
+
+    inline def unary_- : Simd[N, T] = inline erasedValue[T] match {
+      case _: FloatingLane =>
+        Intrinsics.mul[Simd[N, T]](vector, Intrinsics.splat[Simd[N, T], Bits[T]](SimdLanes.bitsOf[T](-1)))
+      case _ =>
+        Intrinsics.sub[Simd[N, T]](Intrinsics.zero[Simd[N, T]](), vector)
+    }
+  }
+
+  extension [N <: Lanes, T <: IntegerLane](vector: Simd[N, T]) {
+    inline def &(that: Simd[N, T]): Simd[N, T] = Intrinsics.and[Simd[N, T]](vector, that)
+    inline def |(that: Simd[N, T]): Simd[N, T] = Intrinsics.or[Simd[N, T]](vector, that)
+    inline def ^(that: Simd[N, T]): Simd[N, T] = Intrinsics.xor[Simd[N, T]](vector, that)
+
+    /** Adds lanes, results out of range of `T` become the closest value. */
+    inline def saturatingAdd(that: Simd[N, T]): Simd[N, T] =
+      Intrinsics.saturatingAdd[Simd[N, T]](vector, that)
+
+    /** Subtracts lanes, results out of range of `T` become the closest value. */
+    inline def saturatingSub(that: Simd[N, T]): Simd[N, T] =
+      Intrinsics.saturatingSub[Simd[N, T]](vector, that)
+
+    inline def unary_~ : Simd[N, T] =
+      Intrinsics.xor[Simd[N, T]](vector, Intrinsics.splat[Simd[N, T], Bits[T]](SimdLanes.bitsOf[T](-1)))
+
+    // Only the lowest bits of the shift are used, as many as to count bits of a
+    // lane: shifting by the width of a lane leaves the vector unchanged. `>>` of
+    // unsigned lanes is the same as `>>>`
+    inline def <<(bits: Int): Simd[N, T] =
+      Intrinsics.shl[Simd[N, T]](vector, Intrinsics.splat[Simd[N, T], Bits[T]](SimdLanes.bitsOf[T](bits)))
+    inline def >>(bits: Int): Simd[N, T] =
+      Intrinsics.shr[Simd[N, T]](vector, Intrinsics.splat[Simd[N, T], Bits[T]](SimdLanes.bitsOf[T](bits)))
+    inline def >>>(bits: Int): Simd[N, T] =
+      Intrinsics.ushr[Simd[N, T]](vector, Intrinsics.splat[Simd[N, T], Bits[T]](SimdLanes.bitsOf[T](bits)))
+  }
+}
+
+/** Operations on masks, see `SimdOps`. */
+private[scalanative] trait MaskOps {
+
+  /** A mask with the given lanes set. */
+  inline def apply[N >: 2 <: 2, T <: Lane](v0: Boolean, v1: Boolean): Mask[N, T] =
+    Intrinsics.make[Mask[N, T], Boolean](v0, v1)
+
+  /** A mask with the given lanes set. */
+  inline def apply[N >: 4 <: 4, T <: Lane](v0: Boolean, v1: Boolean, v2: Boolean, v3: Boolean): Mask[N, T] =
+    Intrinsics.make[Mask[N, T], Boolean](v0, v1, v2, v3)
+
+  /** A mask with the given lanes set. */
+  inline def apply[N >: 8 <: 8, T <: Lane](v0: Boolean, v1: Boolean, v2: Boolean, v3: Boolean, v4: Boolean, v5: Boolean, v6: Boolean, v7: Boolean): Mask[N, T] =
+    Intrinsics.make[Mask[N, T], Boolean](v0, v1, v2, v3, v4, v5, v6, v7)
+
+  /** A mask with the given lanes set. */
+  inline def apply[N >: 16 <: 16, T <: Lane](v0: Boolean, v1: Boolean, v2: Boolean, v3: Boolean, v4: Boolean, v5: Boolean, v6: Boolean, v7: Boolean, v8: Boolean, v9: Boolean, v10: Boolean, v11: Boolean, v12: Boolean, v13: Boolean, v14: Boolean, v15: Boolean): Mask[N, T] =
+    Intrinsics.make[Mask[N, T], Boolean](v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15)
+
+  extension [N <: Lanes, T <: Lane](mask: Mask[N, T]) {
+
+    /** Whether the lane is set. */
+    inline def apply(lane: Int): Boolean = {
+      SimdSupport.checkLane(lane, constValue[N])
+      Intrinsics.extract[Mask[N, T], Boolean](mask, lane)
+    }
+
+    /** Whether at least one lane is set. */
+    inline def any: Boolean = Intrinsics.any[Mask[N, T]](mask)
+
+    /** Whether all lanes are set. */
+    inline def all: Boolean = Intrinsics.all[Mask[N, T]](mask)
+
+    /** A number with a bit set for each set lane, the lowest one for lane 0. */
+    inline def toBitMask: Int = Intrinsics.toBitMask[Mask[N, T]](mask)
+
+    inline def &(that: Mask[N, T]): Mask[N, T] = Intrinsics.and[Mask[N, T]](mask, that)
+    inline def |(that: Mask[N, T]): Mask[N, T] = Intrinsics.or[Mask[N, T]](mask, that)
+    inline def ^(that: Mask[N, T]): Mask[N, T] = Intrinsics.xor[Mask[N, T]](mask, that)
+    inline def unary_! : Mask[N, T] = Intrinsics.not[Mask[N, T]](mask)
+
+    /** Takes lanes set in this mask from `ifSet`, the others from `ifUnset`. */
+    // The proof is inline, because otherwise code of users would create it
+    inline def select[U <: Lane](ifSet: Simd[N, U], ifUnset: Simd[N, U])(using inline isMask: MaskLane[U] =:= T): Simd[N, U] =
+      Intrinsics.select[Mask[N, T], Simd[N, U]](mask, ifSet, ifUnset)
+
+    /** A vector with all bits of set lanes set, and none of the others. */
+    inline def asSimd: Simd[N, T] = Intrinsics.reinterpret[Mask[N, T], Simd[N, T]](mask)
+
+    inline def asInt8x8: Simd[8, Byte] =
+      Intrinsics.reinterpret[Mask[N, T], Simd[8, Byte]](mask)
+    inline def asInt16x4: Simd[4, Short] =
+      Intrinsics.reinterpret[Mask[N, T], Simd[4, Short]](mask)
+    inline def asInt32x2: Simd[2, Int] =
+      Intrinsics.reinterpret[Mask[N, T], Simd[2, Int]](mask)
+    inline def asInt8x16: Simd[16, Byte] =
+      Intrinsics.reinterpret[Mask[N, T], Simd[16, Byte]](mask)
+    inline def asInt16x8: Simd[8, Short] =
+      Intrinsics.reinterpret[Mask[N, T], Simd[8, Short]](mask)
+    inline def asInt32x4: Simd[4, Int] =
+      Intrinsics.reinterpret[Mask[N, T], Simd[4, Int]](mask)
+    inline def asInt64x2: Simd[2, Long] =
+      Intrinsics.reinterpret[Mask[N, T], Simd[2, Long]](mask)
+  }
+}

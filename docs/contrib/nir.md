@@ -56,6 +56,20 @@ Here we can see a few distinctive features of the representation:
     unique names. During compilation they are lazily loaded until all
     reachable definitions have been discovered.
 
+### NIR files
+
+The compiler plugin stores the definitions of a class in a `.nir` file next to,
+and named like, its `.class` file, so that the linker and build tools can find it
+by the name of the class. Closures that cannot use [lambda](#lambda) get an
+anonymous class `Enclosing$$Lambda$N`. It has no JVM class, so it is stored in
+the file of `Enclosing`. The only files without a class of the same name are
+companions that Scala 3 emits just as NIR, and a few
+[renamed](https://github.com/scala-native/scala-native/blob/main/nscplugin/src/main/scala-3/scala/scalanative/nscplugin/NirGenName.scala)
+classes of the Java standard library.
+
+Scala Native 0.5.14 and older stored anonymous classes in separate files. The
+linker still reads them, unless the file of the enclosing class has the class.
+
 ## Definitions
 
 ### Var
@@ -209,6 +223,19 @@ types](http://llvm.org/docs/LangRef.html#floating-point-types).
 
 Corresponds to LLVM's [aggregate array
 type](http://llvm.org/docs/LangRef.html#array-type).
+
+### Vector
+
+``` text
+<N x $type>
+```
+
+A fixed number of values (lanes) of an integer, floating point or boolean type,
+which the CPU keeps in one register and processes at once. Corresponds to LLVM's
+[vector type](http://llvm.org/docs/LangRef.html#vector-type). Vectors hold no
+references, so the garbage collector never looks at them.
+
+Methods with vectors in their signature cannot be called by reflective calls.
 
 ### Function
 
@@ -367,20 +394,33 @@ Corresponds to LLVM's
 ### load
 
 ``` text
-load[$type] $ptr
+[atomic] load[$type] $ptr [$order] [$access] [align $n]
 ```
 
 Load value of given type from memory. Corresponds to LLVM's
-[load](http://llvm.org/docs/LangRef.html#load-instruction).
+[load](http://llvm.org/docs/LangRef.html#load-instruction). The optional
+operands are described at `store`.
 
 ### store
 
 ``` text
-store[$type] $ptr, $value
+[atomic] store[$type] $ptr, $value [$order] [$access] [align $n]
 ```
 
 Store value of given type to memory. Corresponds to LLVM's
 [store](http://llvm.org/docs/LangRef.html#store-instruction).
+
+`align $n` says that the address is aligned to `n` bytes. Without it the address
+has to be aligned as the type is, but at most to the size of a pointer. For
+example, 8 bytes are enough for a vector of 128 bits on 64-bit targets.
+
+`$order` is the memory order of an atomic access. `$access` says what the
+access reads or writes: `field` (a field of an object), `arrayelem` (an element
+of an array), `arraylength` (the length of an array, written only when the
+array is allocated). Without it the access is `raw`: any memory, through any
+type. Only the lowering of field and array operations emits the other kinds,
+and only `raw` accesses may read or write a location through a type other than
+its declared one. The access kind is not stored in NIR files.
 
 ### elem
 
@@ -458,6 +498,50 @@ Where `$conv` is one of the following: `trunc`, `zext`, `sext`,
 instructions](http://llvm.org/docs/LangRef.html#conversion-operations)
 with the same name.
 
+### atomics
+
+``` text
+atomicload[$type] $ptr order $order
+atomicstore[$type] $ptr, $value order $order
+atomicupdate $update[$type] $ptr, $value order $order
+cmpxchg[$type] $ptr, $expected, $desired order $success, $failure
+cmpxchg weak[$type] $ptr, $expected, $desired order $success, $failure
+atomicfence order $order
+signalfence order $order
+```
+
+Atomic operations, where `$update` is one of `exchange`, `add`, `sub`,
+`and`, `or`, `xor`. An `$order` is an `int` of
+`scala.scalanative.concurrent.atomic.MemoryOrder`, a constant one maps to the LLVM
+ordering, any other is switched on. `atomicupdate` yields the previous value,
+`cmpxchg` the previous value and whether it stored. Correspond to LLVM's
+[atomicrmw](http://llvm.org/docs/LangRef.html#atomicrmw-instruction),
+[cmpxchg](http://llvm.org/docs/LangRef.html#cmpxchg-instruction) and
+[fence](http://llvm.org/docs/LangRef.html#fence-instruction).
+
+### Operations on vectors
+
+`bin`, `comp` and `conv` accept vectors and work on each lane separately, only
+division and remainder of integers are not defined on them. The
+result of `comp` is a vector of booleans, the number of lanes stays the same in
+all conversions but `bitcast`, which only requires vectors of the same size.
+`fptosi` and `fptoui` of vectors convert values out of range to the closest
+integer, NaN to 0.
+
+``` text
+vectorextract $vector, $index
+vectorinsert $vector, $value, $index
+vectorshuffle $vector1, $vector2, <..$indexes>
+```
+
+Read a lane, copy a vector with one lane replaced, and select lanes of two
+vectors by constant indexes, where lanes of the second vector follow the lanes
+of the first one. The result is undefined when `$index` is not an index of a
+lane. Correspond to LLVM's
+[extractelement](http://llvm.org/docs/LangRef.html#extractelement-instruction),
+[insertelement](http://llvm.org/docs/LangRef.html#insertelement-instruction) and
+[shufflevector](http://llvm.org/docs/LangRef.html#shufflevector-instruction).
+
 ### sizeof
 
 ``` text
@@ -478,7 +562,7 @@ calling the constructor.
 ### lambda
 
 ``` text
-lambda[@$trait1, ..., @$traitN; "$samSig"; $captureTy1, ..., $captureTyK; "$bridgeSig1"; ...] @$impl($capture1, ..., $captureK)
+lambda[@$trait1, ..., @$traitN; "$samSig"; $captureTy1, ..., $captureTyK; "$bridgeSig1"; ...; reflective "$reflectiveSig"] @$impl($capture1, ..., $captureK)
 ```
 
 Creates an instance of a lambda (closure) implementing the single abstract
@@ -493,6 +577,11 @@ as the erased methods its SAM overrides or the specialized
 arguments are adapted to the SAM parameters and the SAM result to its result
 type, by boxing or unboxing primitives to their `java.lang` boxes or by
 casting references.
+
+The optional reflective signature has the precise parameter types of the
+lambda, e.g. `apply(String)Object` for a `String => Int`. Only reflective calls
+of structural types find this method. It is not a part of the lambda's shape
+and is linked only when the program calls its signature.
 
 Capture types are normalized: all reference types are passed as
 `java.lang.Object`. Lambdas of the same shape (interfaces, SAM and bridge
@@ -513,7 +602,8 @@ How lambdas are materialized depends on the build mode:
 -   Otherwise, in `debug` and `release-size` all lambdas of a shape share one
     subclass of it (`Shape$Fn`), whose SAM method calls `@$impl` through a
     function pointer stored in the lambda, which reduces the number of classes
-    and code size.
+    and code size. Lambdas whose reflective signature is called get a
+    dedicated subclass here as well.
 
 Optimizer treats lambdas like any other allocation: when a lambda does not
 escape, calls to its SAM method are devirtualized and the allocation is
@@ -627,6 +717,14 @@ array $ty {..$values}
 
 Corresponds to LLVM's array value.
 
+### Vector
+
+``` text
+vectorvalue $ty <..$values>
+```
+
+Corresponds to LLVM's vector value, all lanes have to be constants.
+
 ### Local
 
 ``` text
@@ -707,6 +805,21 @@ alwaysinline
 ```
 
 Optimiser must always inline given method.
+
+### Target features
+
+``` text
+target-features(..$names)
+```
+
+The method is compiled for CPUs that have the given features, in addition to the
+ones of the target. It is never inlined into methods that lack any of them.
+Corresponds to LLVM's `"target-features"` function attribute.
+
+Compiler plugins emit names with the architecture as a prefix, e.g.
+`"aarch64.sha2"` or `"x86.sse4.1"`. The linker replaces them with names of LLVM,
+and leaves out the features of other architectures and the ones that every CPU
+of the target has. A name without such a prefix is used on every architecture.
 
 ### Linking
 

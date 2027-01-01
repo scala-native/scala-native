@@ -1,4 +1,4 @@
-#ifndef SCALANATIVE_USING_CPP_EXCEPTIONS
+#if !defined(SCALANATIVE_USING_CPP_EXCEPTIONS) && !defined(_WIN32)
 
 #include <stdlib.h>
 #include <stdio.h>
@@ -25,7 +25,7 @@ __attribute__((used)) static void *const scalanative_unwind_api =
 /* Land in the first handler without _Unwind_RaiseException's cleanup phase
  * (throwToFirstHandler). Not on ARM EHABI, whose personality steps frames
  * itself, nor with shadow stacks, which the cleanup phase pops frame by frame
- * (_LIBUNWIND_USE_CET/GCS), nor on NetBSD, whose frames lack CFI (unwind.c).
+ * (_LIBUNWIND_USE_CET/GCS), nor on NetBSD, where it was not tested.
  */
 #if (defined(__unix__) || defined(__APPLE__)) && !defined(__arm__) &&          \
     !defined(__NetBSD__) && !(defined(__CET__) && defined(__SHSTK__)) &&       \
