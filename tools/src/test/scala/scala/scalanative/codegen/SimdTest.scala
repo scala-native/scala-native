@@ -403,12 +403,12 @@ class SimdTest extends CodeGenSpec {
   // implemented with intrinsics of LLVM
   @Test def operationsAreInlinedWithoutOptimizer(): Unit =
     for {
-      triple <- Seq(Linux, X86_64)
+      triple <- Seq(X86_64, Linux)
       mode <- Seq(Mode.debug, Mode.releaseFast)
     } {
       val ir = llvmIR(triple, mode, optimize = false) {
         """|object Test {
-           |  @noinline @targetFeatures(X86.avx2)
+           |  @noinline @targetFeatures(X86.avx2, AArch64.sha3)
            |  def featured(xs: Array[Int], fs: Array[Float]): Int = {
            |    val a = Int32x8.load(xs, 0)
            |    val b = (a.max(a << 1) + a).saturatingAdd(a)
@@ -425,7 +425,7 @@ class SimdTest extends CodeGenSpec {
       def callsWithVectors(name: String) =
         functionLines(ir, name).filter { line =>
           line.contains("call ") && line.contains("<8 x ") &&
-          !line.contains("@llvm.")
+          !line.contains("@\"llvm.")
         }
       assertEquals(
         s"$triple, $mode",
