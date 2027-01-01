@@ -30,7 +30,8 @@ import scala.scalanative.unsafe.{extern, name}
 private[java] final class VirtualThread(
     name: String,
     characteristics: Int,
-    private var task: Runnable | Null
+    private var task: Runnable | Null,
+    customScheduler: VirtualThreadScheduler | Null = null
 ) extends Thread(name, characteristics)
     with runtime.VirtualThread {
   import java.lang.VirtualThread.{Boundary, State}
@@ -42,17 +43,20 @@ private[java] final class VirtualThread(
   // Construction & scheduler inheritance
   // ---------------------------------------------------------------------------
 
-  /** Scheduler shared with the parent VT when this VT is created from another VT; otherwise the default from `Proxy` /
-   *  `DefaultVirtualThreadScheduler`.
+  /** The explicitly given scheduler, or the one shared with the parent VT when this VT is created from another VT;
+   *  otherwise the default from `Proxy` / `DefaultVirtualThreadScheduler`.
    */
-  val scheduler: VirtualThreadScheduler = Thread.currentThread() match {
-    case vt: VirtualThread => vt.scheduler
-    case _                 =>
-      Proxy.defaultVirtualThreadScheduler match {
-        case null      => DefaultVirtualThreadScheduler
-        case scheduler => scheduler
+  val scheduler: VirtualThreadScheduler =
+    if (customScheduler != null) customScheduler.nn
+    else
+      Thread.currentThread() match {
+        case vt: VirtualThread => vt.scheduler
+        case _                 =>
+          Proxy.defaultVirtualThreadScheduler match {
+            case null      => DefaultVirtualThreadScheduler
+            case scheduler => scheduler
+          }
       }
-  }
 
   // ---------------------------------------------------------------------------
   // Continuation boundary & resume publication

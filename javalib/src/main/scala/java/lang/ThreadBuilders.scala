@@ -5,6 +5,10 @@ import java.lang.invoke.{MethodHandles, VarHandle}
 import java.util.Objects
 import java.util.concurrent.ThreadFactory
 
+import scala.scalanative.runtime.{
+  VirtualThread => RuntimeVirtualThread, VirtualThreadScheduler
+}
+
 // ScalaNative specific
 object ThreadBuilders {
   private val BaseThreadFactory_COUNTER: VarHandle = MethodHandles
@@ -131,11 +135,17 @@ object ThreadBuilders {
 
   final class VirtualThreadBuilder
       extends BaseThreadBuilder[Builder.OfVirtual]
-      with Builder.OfVirtual {
+      with Builder.OfVirtual
+      with RuntimeVirtualThread.Builder {
+    private var scheduler: VirtualThreadScheduler = _
+
+    protected def doSetScheduler(scheduler: VirtualThreadScheduler): Unit =
+      this.scheduler = scheduler
 
     override def unstarted(task: Runnable): Thread = {
       Objects.requireNonNull(task)
-      val thread = new VirtualThread(nextThreadName(), characteristics, task)
+      val thread =
+        new VirtualThread(nextThreadName(), characteristics, task, scheduler)
       if (ueh != null) thread.setUncaughtExceptionHandler(ueh)
       thread
     }
@@ -147,7 +157,7 @@ object ThreadBuilders {
     }
 
     override def factory(): ThreadFactory =
-      new VirtualThreadFactory(name, counter, characteristics, ueh)
+      new VirtualThreadFactory(name, counter, characteristics, ueh, scheduler)
   }
 
   private abstract class BaseThreadFactory(
@@ -197,11 +207,13 @@ object ThreadBuilders {
       name: String,
       start: scala.Long,
       characteristics: Int,
-      ueh: Thread.UncaughtExceptionHandler
+      ueh: Thread.UncaughtExceptionHandler,
+      scheduler: VirtualThreadScheduler
   ) extends BaseThreadFactory(name, start) {
     override def newThread(task: Runnable): Thread = {
       Objects.requireNonNull(task)
-      val thread = new VirtualThread(nextThreadName(), characteristics, task)
+      val thread =
+        new VirtualThread(nextThreadName(), characteristics, task, scheduler)
       if (ueh != null) thread.setUncaughtExceptionHandler(ueh)
       thread
     }

@@ -5,7 +5,8 @@ import scala.scalanative.runtime.{UnsupportedFeature, VirtualThreadScheduler}
 private[java] final class VirtualThread(
     name: String,
     characteristics: Int,
-    task: Runnable
+    task: Runnable,
+    customScheduler: VirtualThreadScheduler = null
 ) extends Thread(name, characteristics) {
 
   // TODO: continuations-based thread implementation

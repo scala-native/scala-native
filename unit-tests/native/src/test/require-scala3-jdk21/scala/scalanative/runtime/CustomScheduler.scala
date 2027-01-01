@@ -8,16 +8,14 @@ import java.util.concurrent.{
 object CustomScheduler {
 
   /** An unstarted virtual thread using `scheduler`, inherited by the virtual
-   *  threads it creates. The default scheduler is global: tests must not change
-   *  it on their own, other tests can run at the same time.
+   *  threads it creates. Tests must not change the default scheduler, it is
+   *  shared with tests running at the same time.
    */
-  def unstarted(scheduler: VirtualThreadScheduler)(body: => Unit): Thread =
-    synchronized {
-      val previous = VirtualThread.defaultScheduler
-      VirtualThread.setDefaultScheduler(scheduler)
-      try Thread.ofVirtual().unstarted(() => body)
-      finally VirtualThread.setDefaultScheduler(previous)
-    }
+  def unstarted(scheduler: VirtualThreadScheduler)(body: => Unit): Thread = {
+    val builder = Thread.ofVirtual()
+    builder.asInstanceOf[VirtualThread.Builder].setScheduler(scheduler)
+    builder.unstarted(() => body)
+  }
 }
 
 /** Minimal FJP-based scheduler for tests that need to observe the carriers or

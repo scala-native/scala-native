@@ -79,4 +79,13 @@ object VirtualThread {
   def setDefaultScheduler(scheduler: VirtualThreadScheduler): Unit = {
     defaultScheduler = scheduler
   }
+
+  /** Implemented by the builder returned from `Thread.ofVirtual()`. */
+  trait Builder {
+
+    /** Runs the built threads on `scheduler` instead of the inherited one. */
+    private[runtime] def setScheduler(scheduler: VirtualThreadScheduler): Unit =
+      doSetScheduler(scheduler)
+    protected def doSetScheduler(scheduler: VirtualThreadScheduler): Unit
+  }
 }
