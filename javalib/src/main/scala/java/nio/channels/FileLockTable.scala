@@ -17,7 +17,7 @@ private[channels] object FileLockTable {
 
   // Registers a pending request, or throws if it overlaps another one.
   def add(lock: FileLockImpl): Unit = synchronized {
-    if (!lock.channel().isOpen()) throw new ClosedChannelException()
+    if (!lock.impl.isOpen()) throw new ClosedChannelException()
     var list = files.get(lock.key)
     if (list == null) {
       list = new ArrayList[FileLockImpl]()
@@ -34,7 +34,7 @@ private[channels] object FileLockTable {
 
   // Before an OS attempt; false once close() came first.
   def beginAttempt(lock: FileLockImpl): Boolean = synchronized {
-    val ok = lock.state == FileLockImpl.Pending && lock.channel().isOpen()
+    val ok = lock.state == FileLockImpl.Pending && lock.impl.isOpen()
     if (ok) lock.attempting = true
     ok
   }
@@ -48,7 +48,7 @@ private[channels] object FileLockTable {
         lock.attempting = false
         true
       } else {
-        val ok = lock.state == FileLockImpl.Pending && lock.channel().isOpen()
+        val ok = lock.state == FileLockImpl.Pending && lock.impl.isOpen()
         if (ok) {
           lock.state = FileLockImpl.Held
           lock.attempting = false
@@ -73,7 +73,7 @@ private[channels] object FileLockTable {
    * channel, where it stays held so release() can be retried.
    */
   def endRelease(lock: FileLockImpl, unlocked: Boolean): Unit = synchronized {
-    if (unlocked || !lock.channel().isOpen()) removeLocked(lock)
+    if (unlocked || !lock.impl.isOpen()) removeLocked(lock)
     else lock.state = FileLockImpl.Held
   }
 
@@ -90,7 +90,7 @@ private[channels] object FileLockTable {
         var i = 0
         while (i < list.size()) {
           val lock = list.get(i)
-          if (lock.channel() eq channel) {
+          if (lock.impl eq channel) {
             if (lock.state == FileLockImpl.Held) {
               lock.state = FileLockImpl.Releasing
               result.add(lock)

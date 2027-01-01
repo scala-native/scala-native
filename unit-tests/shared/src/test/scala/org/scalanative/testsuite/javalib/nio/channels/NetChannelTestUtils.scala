@@ -3,7 +3,8 @@ package org.scalanative.testsuite.javalib.nio.channels
 import java.net.{InetAddress, InetSocketAddress, ServerSocket, Socket}
 import java.nio.ByteBuffer
 import java.nio.channels._
-import java.util.concurrent.{CountDownLatch, TimeUnit}
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.{CountDownLatch, ThreadFactory, TimeUnit}
 
 import org.junit.Assert._
 
@@ -164,6 +165,16 @@ object NetChannelTestUtils {
       .take(Thread.enumerate(threads))
       .flatMap(t => s"${t.getName()}: ${t.getState()}" +: t.getStackTrace())
       .mkString("\n")
+  }
+
+  /** A factory of daemon threads named `prefix-N`. */
+  def daemons(prefix: String): ThreadFactory = {
+    val count = new AtomicInteger()
+    (r: Runnable) => {
+      val t = new Thread(r, s"$prefix-${count.incrementAndGet()}")
+      t.setDaemon(true)
+      t
+    }
   }
 
   def daemon(name: String)(body: => Unit): Thread =
