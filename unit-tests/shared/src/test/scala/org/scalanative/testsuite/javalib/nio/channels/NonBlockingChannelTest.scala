@@ -13,15 +13,6 @@ import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 class NonBlockingChannelTest {
   import NetChannelTestUtils._
 
-  /** Polls `cond` until it holds or Bound passes. */
-  private def eventually(what: String)(cond: => Boolean): Unit = {
-    val deadline = System.currentTimeMillis() + Bound
-    while (!cond) {
-      if (System.currentTimeMillis() > deadline) fail(s"timed out: $what")
-      Thread.sleep(5)
-    }
-  }
-
   @Test def newChannelsAreBlocking(): Unit = withServer { server =>
     assertTrue(server.isBlocking())
     val ch = SocketChannel.open()

@@ -15,7 +15,6 @@ import scala.scalanative.junit.utils.AssumesHelper
 object PipeVirtualThreadTest {
   @BeforeClass def checkRuntime(): Unit = {
     AssumesHelper.assumeSupportsVirtualThreads()
-    PipeTest.assumePipeSupported()
   }
 }
 
@@ -102,7 +101,6 @@ class PipeVirtualThreadTest {
   }
 
   @Test def closeRacingWithVirtualReadNeverHangs(): Unit = {
-    PipeTest.assumePipeSupported()
     var i = 0
     while (i < 500) {
       val p = Pipe.open()

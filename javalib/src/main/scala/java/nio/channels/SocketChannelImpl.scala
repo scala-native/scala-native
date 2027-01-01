@@ -14,7 +14,7 @@ import scala.scalanative.posix.sys.socket.{SHUT_RD, SHUT_WR}
 import scala.scalanative.runtime.ByteArray
 import scala.scalanative.runtime.io.EventQueue
 
-/* A TCP socket channel over the net core (scala.scalanative.nio.net).
+/* A TCP or UNIX socket channel over the net core (scala.scalanative.nio.net).
  *
  * Blocking operations run in blockingOp, so an interrupt or close() ends
  * them; NetFd releases a waiting thread. At most one read and one write run
@@ -23,8 +23,8 @@ import scala.scalanative.runtime.io.EventQueue
 private[channels] final class SocketChannelImpl private (
     provider: SelectorProvider,
     protected val nfd: NetFd,
-    protected val ipv6: Boolean,
-    acceptedFrom: InetSocketAddress
+    protected val family: Net.Family,
+    acceptedFrom: SocketAddress
 ) extends SocketChannel(provider)
     with NetChannelSupport
     with SelChImpl {
@@ -36,13 +36,13 @@ private[channels] final class SocketChannelImpl private (
 
   @volatile private var state: State =
     if (acceptedFrom != null) State.Connected else State.Unconnected
-  @volatile private var localAddr: InetSocketAddress =
-    if (acceptedFrom != null) Net.localAddress(nfd) else null
-  @volatile private var remoteAddr: InetSocketAddress = acceptedFrom
+  @volatile private var localAddr: SocketAddress =
+    if (acceptedFrom != null) Net.socketAddress(nfd) else null
+  @volatile private var remoteAddr: SocketAddress = acceptedFrom
   @volatile private var inputShut = false
 
   protected def options: java.util.Set[SocketOption[_]] =
-    NetOptions.streamOptions
+    if (unix) NetOptions.unixStreamOptions else NetOptions.streamOptions
 
   // NetworkChannel
 
@@ -53,8 +53,18 @@ private[channels] final class SocketChannelImpl private (
           ensureOpen()
           if (state == State.Pending) throw new ConnectionPendingException()
           if (localAddr != null) throw new AlreadyBoundException()
-          Net.bind(nfd, ipv6, Net.bindTarget(local, ipv6))
-          localAddr = Net.localAddress(nfd)
+          if (state == State.Connected) throw new AlreadyConnectedException()
+          // A UNIX socket may stay unnamed. No bind(2) then: on Linux binding
+          // just the family autobinds to an abstract name.
+          if (unix && (local == null || local == Net.unnamed))
+            localAddr = Net.unnamed
+          else {
+            val target =
+              if (unix) Net.checkUnixAddress(local)
+              else Net.bindTarget(local, ipv6)
+            Net.bind(nfd, family, target)
+            localAddr = Net.socketAddress(nfd)
+          }
         }
       }
     }
@@ -75,7 +85,7 @@ private[channels] final class SocketChannelImpl private (
 
   def isConnected(): Boolean = state == State.Connected && isOpen()
 
-  def isConnectionPending(): Boolean = state == State.Pending
+  def isConnectionPending(): Boolean = state == State.Pending && isOpen()
 
   /** Connected at some point, also after close (for the Socket adapter). */
   private[channels] def wasConnected: Boolean = state == State.Connected
@@ -94,7 +104,7 @@ private[channels] final class SocketChannelImpl private (
       timeoutMillis: Int,
       mustBlock: Boolean
   ): Boolean = {
-    val target = Net.connectTarget(Net.checkAddress(remote, ipv6))
+    val target = Net.connectTarget(Net.checkAddress(remote, family))
     ensureOpen()
     closeOnFailure {
       blockingOp(readLock) {
@@ -104,16 +114,14 @@ private[channels] final class SocketChannelImpl private (
             if (mustBlock) ensureBlocking()
             if (state == State.Connected) throw new AlreadyConnectedException()
             if (state == State.Pending) throw new ConnectionPendingException()
-          }
-          val blocking = mustBlock || isBlocking()
-          val deadline = Net.deadline(timeoutMillis)
-          var connected = Net.startConnect(nfd, ipv6, target)
-          locked(stateLock) {
             remoteAddr = target
             state = State.Pending
           }
-          if (!connected && blocking)
-            connected = Net.finishConnect(nfd, blocking = true, deadline)
+          val connected =
+            if (mustBlock || isBlocking()) {
+              Net.connect(nfd, family, target, Net.deadline(timeoutMillis))
+              true
+            } else Net.startConnect(nfd, family, target)
           if (connected) onConnected()
           // Its selectors may now arm the descriptor (see eventInterest).
           else SelectorImpl.refreshInterest(this)
@@ -146,7 +154,7 @@ private[channels] final class SocketChannelImpl private (
 
   private def onConnected(): Unit = {
     locked(stateLock) {
-      localAddr = Net.localAddress(nfd)
+      localAddr = Net.socketAddress(nfd)
       state = State.Connected
       useBlockingModeIfPlatform()
     }
@@ -202,6 +210,8 @@ private[channels] final class SocketChannelImpl private (
   @volatile private var adapter: Socket = null
 
   def socket(): Socket = {
+    if (unix)
+      throw new UnsupportedOperationException("Not supported by UNIX channels")
     var a = adapter
     if (a == null) locked(stateLock) {
       a = adapter
@@ -216,8 +226,11 @@ private[channels] final class SocketChannelImpl private (
   // For SocketAdapter (java.net view): state kept after close, and blocking
   // operations with the Socket's timeouts.
 
-  private[channels] def local: InetSocketAddress = localAddr
-  private[channels] def remote: InetSocketAddress = remoteAddr
+  // Adapters exist only for IP channels (see socket()).
+  private[channels] def local: InetSocketAddress =
+    localAddr.asInstanceOf[InetSocketAddress]
+  private[channels] def remote: InetSocketAddress =
+    remoteAddr.asInstanceOf[InetSocketAddress]
   private[channels] def isInputShut: Boolean = inputShut
   private[channels] def isOutputShut: Boolean = nfd.isOutputShut
 
@@ -460,19 +473,19 @@ private[channels] object SocketChannelImpl {
     final val Connected = 2
   }
 
-  def open(provider: SelectorProvider, ipv6: Boolean): SocketChannelImpl =
+  def open(provider: SelectorProvider, family: Net.Family): SocketChannelImpl =
     new SocketChannelImpl(
       provider,
-      new NetFd(Net.openStreamSocket(ipv6)),
-      ipv6,
+      new NetFd(Net.openStreamSocket(family)),
+      family,
       null
     )
 
   def accepted(
       provider: SelectorProvider,
       fd: Int,
-      ipv6: Boolean,
-      remote: InetSocketAddress
+      family: Net.Family,
+      remote: SocketAddress
   ): SocketChannelImpl =
-    new SocketChannelImpl(provider, new NetFd(fd), ipv6, remote)
+    new SocketChannelImpl(provider, new NetFd(fd), family, remote)
 }
