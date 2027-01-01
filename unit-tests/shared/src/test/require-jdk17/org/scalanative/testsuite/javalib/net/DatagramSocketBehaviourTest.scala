@@ -407,6 +407,23 @@ class DatagramSocketBehaviourTest {
     assertFalse(ds.isConnected())
   }
 
+  @Test def connectToPortZero(): Unit = withSockets(2) { ss =>
+    val zero = new InetSocketAddress(loopback, 0)
+    val Array(a, b) = ss
+    a.connect(b.getLocalSocketAddress())
+    assertThrows(classOf[SocketException], a.connect(zero))
+    assertTrue("peer kept", a.isConnected())
+    assertEquals(b.getLocalPort(), a.getPort())
+    val unbound = new DatagramSocket(null: SocketAddress)
+    try {
+      assertThrows(classOf[SocketException], unbound.connect(zero))
+      assertFalse(unbound.isBound())
+    } finally unbound.close()
+    val impl = new ImplSocket(new RecordingImpl)
+    try assertThrows(classOf[SocketException], impl.connect(zero))
+    finally impl.close()
+  }
+
   @Test def connectBindsImplicitly(): Unit = withSockets(1) { ss =>
     val ds = new DatagramSocket(null: SocketAddress)
     try {

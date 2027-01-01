@@ -142,6 +142,9 @@ private[channels] final class DatagramSocketAdapter(
    */
   private def connectTo(isa: InetSocketAddress): Unit =
     if (ch.isOpen()) mapped(onChannel { c =>
+      // Before the disconnect, to keep the peer.
+      if (isa.getPort == 0)
+        throw new SocketException("Can't connect to port 0")
       if (c.isConnected()) c.disconnect()
       c.socketConnect(isa, channelRules)
     })

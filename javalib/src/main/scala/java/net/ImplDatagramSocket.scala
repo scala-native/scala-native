@@ -87,6 +87,8 @@ private[net] final class ImplDatagramSocket(impl: DatagramSocketImpl)
   /* Connecting a closed socket does nothing, as on the JVM. */
   private def connectTo(isa: InetSocketAddress): Unit =
     if (!closed) {
+      if (isa.getPort == 0)
+        throw new SocketException("Can't connect to port 0")
       ensureBound()
       locked {
         if (closed) throw new SocketException("Socket is closed")
