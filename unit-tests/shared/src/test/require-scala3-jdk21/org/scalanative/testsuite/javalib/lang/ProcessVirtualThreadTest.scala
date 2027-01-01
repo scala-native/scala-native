@@ -29,17 +29,20 @@ object ProcessVirtualThreadTest {
       )
   }
 
-  import ProcessPipeTest.{Blocked, Bound}
+  import ProcessPipeTest.Blocked
 
-  final val SettleMillis = 300L
-
-  final class VBlocked(body: => Any)
-      extends Blocked("virtual thread", r => Thread.ofVirtual().start(r))(body)
+  // The JVM may block a virtual thread's carrier in a pipe read or write.
+  final class VBlocked(body: => Any, parks: Boolean = !executingInJVM)
+      extends Blocked(
+        "virtual thread",
+        r => Thread.ofVirtual().start(r),
+        parks
+      )(body)
 }
 
 class ProcessVirtualThreadTest {
   import ProcessVirtualThreadTest._
-  import ProcessPipeTest.Bound
+  import ProcessPipeTest.{Bound, LongSleep, SettleMillis}
 
   private var procs: List[Process] = Nil
 
@@ -73,26 +76,24 @@ class ProcessVirtualThreadTest {
   }
 
   @Test def closeReleasesVirtualReader(): Unit = {
-    val p = start("sleep", "20")
+    val p = start("sleep", LongSleep)
     val in = p.getInputStream()
     val reader = new VBlocked(in.read())
-    Thread.sleep(SettleMillis)
-    assertFalse(reader.isDone)
+    reader.awaitBlocked()
     in.close()
     assertEquals(Right(-1), reader.await())
   }
 
   @Test def destroyReleasesVirtualReaderAndWriter(): Unit = {
-    val p = start("sleep", "20")
+    val p = start("sleep", LongSleep)
     val reader = new VBlocked(p.getErrorStream().read())
     val writer = new VBlocked({
       val out = p.getOutputStream()
       out.write(new Array[Byte](4 * 1024 * 1024))
       out.flush()
     })
-    Thread.sleep(SettleMillis)
-    assertFalse(reader.isDone)
-    assertFalse(writer.isDone)
+    reader.awaitBlocked()
+    writer.awaitBlocked()
     p.destroy()
     assertEquals(Right(-1), reader.await())
     writer.await() match {
@@ -123,7 +124,7 @@ class ProcessVirtualThreadTest {
       val b = in.read()
       (b, Thread.currentThread().isInterrupted())
     })
-    Thread.sleep(SettleMillis)
+    reader.awaitBlocked()
     reader.thread.interrupt()
     Thread.sleep(SettleMillis)
     assertFalse("an interrupt ended the read", reader.isDone)
@@ -136,11 +137,11 @@ class ProcessVirtualThreadTest {
   @Test def waitForAndOnExitInVirtualThreads(): Unit = {
     val n = 20
     val ps = (1 to n).map(_ => start("cat"))
-    val waited = ps.map(p => new VBlocked(p.waitFor()))
-    val exited =
-      ps.map(p => new VBlocked(p.onExit().get(Bound, TimeUnit.MILLISECONDS)))
-    Thread.sleep(SettleMillis)
-    assertFalse(waited.exists(_.isDone))
+    val waited = ps.map(p => new VBlocked(p.waitFor(), parks = true))
+    val exited = ps.map { p =>
+      new VBlocked(p.onExit().get(Bound, TimeUnit.MILLISECONDS), parks = true)
+    }
+    (waited ++ exited).foreach(_.awaitBlocked())
     ps.foreach(_.getOutputStream().close()) // cat exits at end of input
     waited.foreach(w => assertEquals(Right(0), w.await()))
     exited.zip(ps).foreach { case (e, p) => assertEquals(Right(p), e.await()) }
@@ -148,9 +149,13 @@ class ProcessVirtualThreadTest {
 
   @Test def outputSurvivesExitWhileAVirtualReaderWaits(): Unit = {
     val sh = if (isWindows) "sh" else ProcessUtils.shellCommand
-    val p = start(sh, "-c", "sleep 1; printf done")
+    val p = start(sh, "-c", "read line; printf done")
     val reader =
       new VBlocked(new String(p.getInputStream().readAllBytes(), UTF_8))
+    reader.awaitBlocked()
+    val out = p.getOutputStream()
+    out.write('\n')
+    out.flush()
     assertEquals(Right("done"), reader.await())
     assertTrue(p.waitFor(Bound, TimeUnit.MILLISECONDS))
   }

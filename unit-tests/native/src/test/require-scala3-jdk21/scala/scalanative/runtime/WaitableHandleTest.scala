@@ -8,6 +8,7 @@ import org.junit.Assert._
 import org.junit.Assume._
 import org.junit.Test
 
+import scala.scalanative.junit.utils.AssumesHelper
 import scala.scalanative.meta.LinktimeInfo.isWindows
 import scala.scalanative.nio.net.{Net, NetFd}
 import scala.scalanative.runtime.io.ReadyCallback
@@ -22,6 +23,7 @@ class WaitableHandleTest {
    */
   @Test def releasedHandleValueServesASocket(): Unit = {
     assumeTrue("Windows waitable objects", isWindows)
+    AssumesHelper.assumeSupportsVirtualThreads()
     // A link-time branch: the Windows calls stay out of other platforms' links.
     if (isWindows) releasedHandleValueServesASocketOnWindows()
   }

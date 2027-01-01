@@ -2,8 +2,8 @@ package org.scalanative.testsuite.javalib.lang
 
 import java.io._
 import java.nio.charset.StandardCharsets.UTF_8
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.{CountDownLatch, TimeUnit}
 
 import org.junit.Assert._
 import org.junit.Assume._
@@ -30,18 +30,43 @@ object ProcessPipeTest {
   final val SettleMillis = 300L
 
   /** Runs `body` on a thread from `start` (a platform daemon by default); the
-   *  outcome is either its result or the exception it threw.
+   *  outcome is either its result or the exception it threw. `parks` tells that
+   *  a blocked `body` shows as a waiting thread state.
    */
-  class Blocked(name: String, start: Runnable => Thread = daemon)(
-      body: => Any
-  ) {
+  class Blocked(
+      name: String,
+      start: Runnable => Thread = daemon,
+      parks: Boolean = false
+  )(body: => Any) {
+    private val started = new CountDownLatch(1)
     private val outcome = new AtomicReference[Either[Throwable, Any]]()
-    val thread: Thread = start(() =>
+    val thread: Thread = start { () =>
+      started.countDown()
       outcome.set(
         try Right(body)
         catch { case t: Throwable => Left(t) }
       )
-    )
+    }
+
+    /** Waits until `body` is blocked. A thread inside a blocking system call
+     *  looks runnable, so without `parks` it gets some time after its start.
+     */
+    def awaitBlocked(): Unit = {
+      assertTrue(started.await(Bound, TimeUnit.MILLISECONDS))
+      if (!parks) Thread.sleep(SettleMillis)
+      else {
+        val deadline = System.nanoTime() + Bound * 1000000L
+        while (!isWaiting && !isDone && System.nanoTime() - deadline < 0)
+          Thread.sleep(1)
+        assertTrue(s"$name is ${thread.getState()}", isDone || isWaiting)
+      }
+      assertFalse(s"$name did not block: ${outcome.get()}", isDone)
+    }
+
+    private def isWaiting: Boolean = thread.getState() match {
+      case Thread.State.WAITING | Thread.State.TIMED_WAITING => true
+      case _                                                 => false
+    }
 
     def isDone: Boolean = outcome.get() != null
 
@@ -62,6 +87,9 @@ object ProcessPipeTest {
 
   def sh(script: String): ProcessBuilder =
     new ProcessBuilder(ProcessUtils.shellCommand, "-c", script)
+
+  // Outlives Bound, so a blocked reader does not see its natural exit.
+  final val LongSleep = "60"
 }
 
 class ProcessPipeTest {
@@ -86,50 +114,62 @@ class ProcessPipeTest {
   }
 
   @Test def closeReleasesBlockedReader(): Unit = {
-    val p = start(new ProcessBuilder("sleep", "20"))
+    val p = start(new ProcessBuilder("sleep", LongSleep))
     val in = p.getInputStream()
     val reader = new Blocked("reader")(in.read())
-    Thread.sleep(SettleMillis)
-    assertFalse("read returned before close", reader.isDone)
+    reader.awaitBlocked()
     in.close()
     assertEquals(Right(-1), reader.await())
     assertThrows(classOf[IOException], in.read())
     in.close() // closing again is harmless
   }
 
-  @Test def destroyReleasesReaderWhileAGrandchildHoldsThePipe(): Unit = {
-    // The background sleep keeps the write end open after `sh` is gone, so
-    // only closing the stream can release the reader.
-    val p = start(sh("sleep 5 & sleep 5"))
-    val in = p.getInputStream()
-    val reader = new Blocked("reader")(in.read())
-    Thread.sleep(SettleMillis)
-    assertFalse("read returned before destroy", reader.isDone)
-    p.destroy()
-    assertEquals(Right(-1), reader.await())
-    assertThrows(classOf[IOException], in.read())
+  /** Destroys a child while a thread reads its `stream`. A grandchild keeps the
+   *  write end open, so only closing the stream can release the reader.
+   */
+  private def destroyReleasesReader(
+      stream: Process => InputStream
+  )(destroy: Process => Unit): Unit = {
+    val p = start(sh(s"sleep $LongSleep & echo $$!; exec sleep $LongSleep"))
+    val pid = readLine(p.getInputStream())
+    var held = false
+    try {
+      val in = stream(p)
+      val reader = new Blocked("reader")(in.read())
+      reader.awaitBlocked()
+      destroy(p)
+      assertEquals(Right(-1), reader.await())
+      assertThrows(classOf[IOException], in.read())
+    } finally held = new ProcessBuilder("kill", pid).start().waitFor() == 0
+    assertTrue("the grandchild was gone before the reader returned", held)
   }
 
-  @Test def destroyForciblyReleasesErrorStreamReader(): Unit = {
-    val p = start(sh("sleep 5 & sleep 5"))
-    val err = p.getErrorStream()
-    val reader = new Blocked("reader")(err.read())
-    Thread.sleep(SettleMillis)
-    assertFalse("read returned before destroy", reader.isDone)
-    p.destroyForcibly()
-    assertEquals(Right(-1), reader.await())
+  // Unbuffered: leaves the rest to the test.
+  private def readLine(in: InputStream): String = {
+    val line = new StringBuilder()
+    var c = in.read()
+    while (c != -1 && c != '\n') {
+      line.append(c.toChar)
+      c = in.read()
+    }
+    line.toString
   }
+
+  @Test def destroyReleasesReaderWhileAGrandchildHoldsThePipe(): Unit =
+    destroyReleasesReader(_.getInputStream())(_.destroy())
+
+  @Test def destroyForciblyReleasesErrorStreamReader(): Unit =
+    destroyReleasesReader(_.getErrorStream())(_.destroyForcibly())
 
   @Test def destroyReleasesBlockedWriter(): Unit = {
     // `sleep` never reads its stdin, so the write fills the pipe and blocks.
-    val p = start(new ProcessBuilder("sleep", "20"))
+    val p = start(new ProcessBuilder("sleep", LongSleep))
     val out = p.getOutputStream()
     val writer = new Blocked("writer")({
       out.write(new Array[Byte](4 * 1024 * 1024))
       out.flush()
     })
-    Thread.sleep(SettleMillis)
-    assertFalse("a 4 MiB write fit into the pipe", writer.isDone)
+    writer.awaitBlocked()
     p.destroy()
     assertIOException(writer.await())
   }
@@ -178,13 +218,16 @@ class ProcessPipeTest {
       out.close()
     })
     val got = new ByteArrayOutputStream(size)
-    val in = p.getInputStream()
-    val buf = new Array[Byte](50000)
-    var n = in.read(buf)
-    while (n >= 0) {
-      got.write(buf, 0, n)
-      n = in.read(buf)
-    }
+    val reader = new Blocked("reader")({
+      val in = p.getInputStream()
+      val buf = new Array[Byte](50000)
+      var n = in.read(buf)
+      while (n >= 0) {
+        got.write(buf, 0, n)
+        n = in.read(buf)
+      }
+    })
+    assertEquals(Right(()), reader.await())
     assertEquals(Right(()), writer.await())
     assertTrue(p.waitFor(Bound, TimeUnit.MILLISECONDS))
     assertEquals(0, p.exitValue())
@@ -211,6 +254,26 @@ class ProcessPipeTest {
     assertEquals("hello", new String(p.getInputStream().readAllBytes(), UTF_8))
     assertEquals("oops", new String(p.getErrorStream().readAllBytes(), UTF_8))
     assertEquals(-1, p.getInputStream().read())
+  }
+
+  @Test def readInProgressAtExitReleasesThePipeWhenItEnds(): Unit = {
+    // The grandchild writes once the child is gone, then keeps the pipe open.
+    val grandchild =
+      s"while kill -0 $$$$; do sleep 0.1; done 2>/dev/null; sleep 0.5; " +
+        s"printf x; exec sleep $LongSleep"
+    val p = start(sh(s"($grandchild) & echo $$!; read line"))
+    val in = p.getInputStream()
+    val pid = readLine(in)
+    var held = false
+    try {
+      val reader = new Blocked("reader")((in.read(), in.read()))
+      reader.awaitBlocked()
+      p.getOutputStream().write('\n')
+      p.getOutputStream().flush()
+      assertTrue(p.waitFor(Bound, TimeUnit.MILLISECONDS))
+      assertEquals(Right(('x'.toInt, -1)), reader.await())
+    } finally held = new ProcessBuilder("kill", pid).start().waitFor() == 0
+    assertTrue("the grandchild was gone before the reader returned", held)
   }
 
   @Test def readReturnsWhatIsAvailable(): Unit = {
