@@ -1,7 +1,7 @@
 package scala.scalanative.build
 
 import java.nio.file.attribute.FileTime
-import java.nio.file.{Files, Path}
+import java.nio.file.{Files, Path, Paths}
 import java.util.concurrent.Executors
 
 import scala.concurrent.duration.Duration
@@ -195,5 +195,20 @@ class ClangProbesTest {
     assertEquals(Some(second.resolve("tool")), Discover.which("tool", dirs))
     assertEquals(None, Discover.which("other", dirs))
     assertEquals(None, Discover.which("tool", Nil))
+  }
+
+  @Test def emptyPathEntryIsTheCurrentDirectory(): Unit = {
+    assertEquals(Seq("/a", "", "/b", ""), Discover.searchDirs("/a::/b:"))
+    // Relative to the directory of the build, where the tests run
+    val program = Files.createTempFile(Paths.get(""), "program", "")
+    try {
+      assertTrue(program.toFile().setExecutable(true))
+      val name = program.getFileName().toString()
+      val found = Discover.which(name, Discover.searchDirs(s"$dir:"))
+      assertEquals(
+        Some(program.toAbsolutePath()),
+        found.map(_.toAbsolutePath())
+      )
+    } finally Files.delete(program)
   }
 }

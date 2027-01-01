@@ -363,7 +363,7 @@ object Discover {
           binPath
             .filter(_.nonEmpty)
             .map(Seq(_))
-            .getOrElse(getenv("PATH").toSeq.flatMap(_.split(':')))
+            .getOrElse(getenv("PATH").toSeq.flatMap(searchDirs))
         )
     path
       .getOrElse {
@@ -376,6 +376,12 @@ object Discover {
         )
       }
   }
+
+  /** The directories of a Unix `PATH`. An empty one, also at the end, is the
+   *  current directory.
+   */
+  private[build] def searchDirs(path: String): Seq[String] =
+    path.split(":", -1).toSeq
 
   /** The program that `which` of Unix finds, without starting a process */
   private[build] def which(program: String, dirs: Seq[String]): Option[Path] =
