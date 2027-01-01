@@ -98,6 +98,22 @@ class ThinLTOCacheTest {
     assertEquals(None, ThinLTOCache.parseLinker(Seq("error: unknown '-###'")))
   }
 
+  @Test def librariesDoNotTellCachesApart(): Unit = {
+    val precision = "-limit-float-precision=12"
+    assertEquals(
+      Seq("ld", "-mllvm", precision, "-o", "app"),
+      ThinLTOCache.withoutLibraries(
+        Seq("ld", "-lm", "-mllvm", precision, "-lpthread", "-o", "app")
+      )
+    )
+    assertEquals(
+      Seq("lld-link", "-out:app.exe", "-opt:lldlto=3"),
+      ThinLTOCache.withoutLibraries(
+        Seq("lld-link", "-out:app.exe", "m.lib", "-opt:lldlto=3", "dbghelp.lib")
+      )
+    )
+  }
+
   private def withHostConfig(f: Config => Unit): Unit = {
     val base = Files.createTempDirectory("thin lto, cache")
     try {
@@ -153,13 +169,17 @@ class ThinLTOCacheTest {
     assertEquals(first, cacheOptions(host, Seq("-lm", "-lpthread")))
     assertEquals(Seq(dir), cacheDirs(host))
 
-    val changed = cacheOptions(
+    def withPrecision(bits: Int) = cacheOptions(
       host.withCompilerConfig(
-        _.withLinkingOptions(Seq("-Wl,-mllvm,-inline-threshold=1"))
+        _.withLinkingOptions(
+          Seq(s"-Wl,-mllvm,-limit-float-precision=$bits")
+        )
       )
     )
+    val changed = withPrecision(12)
     assertNotEquals(first, changed)
     val Seq(changedDir) = cacheDirs(host)
     assertNotEquals(dir, changedDir)
+    assertNotEquals(changed, withPrecision(16))
   }
 }

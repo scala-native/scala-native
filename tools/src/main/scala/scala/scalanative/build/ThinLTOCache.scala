@@ -51,17 +51,27 @@ private[build] object ThinLTOCache {
             else
               run(linker.head, if (config.targetsApple) "-v" else "--version")
                 .mkString("\n")
-          // An edit can make the program use another library
-          val withoutLibraries = linker.filterNot(_.startsWith("-l"))
           val cache = config.workDir.resolve(DirectoryName)
           val directory =
-            cache.resolve((withoutLibraries, version).##.toHexString)
+            cache.resolve((withoutLibraries(linker), version).##.toHexString)
           val options = linkerOptions(linker, version, directory.abs)
           if (options.nonEmpty) prepare(cache, directory)
           // Commas in paths rule out -Wl
           options.flatMap(Seq("-Xlinker", _))
       }
   }
+
+  /** The arguments that tell caches apart. An edit can make the program use
+   *  another library, which clang passes as `-lm`, or `m.lib` to lld-link. The
+   *  argument after `-mllvm` is an option of LLVM, even if it looks like one.
+   */
+  def withoutLibraries(linker: Seq[String]): Seq[String] =
+    linker.zip("" +: linker).collect {
+      case (argument, previous)
+          if previous == "-mllvm" ||
+            !(argument.startsWith("-l") || argument.endsWith(".lib")) =>
+        argument
+    }
 
   /** Whether the user already passes a cache to the linker. */
   private def hasCache(linker: Seq[String]): Boolean =
