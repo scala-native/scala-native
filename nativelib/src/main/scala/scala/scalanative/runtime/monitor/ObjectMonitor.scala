@@ -147,7 +147,7 @@ private[monitor] class ObjectMonitor(obj: Object)
       recursion += 1
       true
     } else if (isDeflated) false
-    else if (trySpinAndLock(currentThread)) true
+    else if (trySpinAndLock(currentThread, SpinsBeforeQueueing)) true
     else waitingOnMonitorEnter(enterMonitor(currentThread)) // slowpath
   }
 
@@ -355,8 +355,13 @@ private[monitor] class ObjectMonitor(obj: Object)
     // Try to lock upon spinning, otherwise park the thread and try again upon wake up.
     // Virtual threads: suspend (blockForMonitorEnter) so carrier can run other VTs; exit will call scheduleWithResume.
     def awaitLock(): Unit = {
+      val vt = currentThread match {
+        case v: VirtualThread => v
+        case _                => null
+      }
+      val queuedSpins = if (vt != null) QueuedVThreadSpins else QueuedSpins
       @alwaysinline def tryLockThenSpin() =
-        tryLock(currentThread) || trySpinAndLock(currentThread)
+        tryLock(currentThread) || trySpinAndLock(currentThread, queuedSpins)
 
       // With unmounted VTs on the entry list, use timed park with growing
       // recheck interval (×8, cap 1s) so this thread periodically retries and
@@ -368,10 +373,6 @@ private[monitor] class ObjectMonitor(obj: Object)
       @alwaysinline def MaxPollInterval = 1000000L // ns = 1ms
       var forcedTimedRecheck = node.consumeTimedParkHint()
 
-      val vt = currentThread match {
-        case v: VirtualThread => v
-        case _                => null
-      }
       if (vt != null) node.pinnedVirtualThread = vt.isPinned
       var cannotSuspend = false
       var native = NativeThread.currentNativeThread
@@ -1128,11 +1129,15 @@ private[monitor] class ObjectMonitor(obj: Object)
     }
   }
 
+  /** Reads the owner before each attempt: a failed CAS would take the cache
+   *  line away from the owner, and slow down its exit and the other spinning
+   *  threads.
+   */
   @inline @tailrec private def trySpinAndLock(
       thread: Thread,
-      remainingSpins: Int = 32
+      remainingSpins: Int
   ): Boolean = {
-    if (tryLock(thread)) true
+    if ((ownerThread eq null) && tryLock(thread)) true
     else if (remainingSpins > 0) {
       NativeThread.onSpinWait()
       trySpinAndLock(thread, remainingSpins - 1)
@@ -1228,6 +1233,16 @@ private object ObjectMonitor {
    */
   @alwaysinline def weakReferent(obj: Object): Object =
     if (StaticRoots.isStaticObject(castObjectToRawPtr(obj))) null else obj
+
+  /** Attempts to enter before a thread joins the entry list. */
+  final val SpinsBeforeQueueing = 256
+
+  /** Attempts of a thread on the entry list, before it sleeps. A virtual thread
+   *  only makes them when it is woken, and suspending it again costs more than
+   *  they do. Platform threads poll, so they make fewer.
+   */
+  final val QueuedVThreadSpins = 128
+  final val QueuedSpins = 32
 
   /** How long an entry-list waiter may lose to barging threads. */
   final val StarvationThresholdNanos = 1000000L
