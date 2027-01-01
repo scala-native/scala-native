@@ -93,7 +93,7 @@ object Simd extends SimdOps {
    *  val same: Int32x4 = Int32x4.splat(1)
    *  ```
    */
-  type Shape[T <: Lane] = SimdShape[T]
+  type Shape[T <: Lane] = SimdShape[? <: Lanes, T]
 
   /** Code that works with vectors of any size with lanes of type `T`, run by
    *  `Simd.best`. It is a compute kernel: a loop written once and compiled for

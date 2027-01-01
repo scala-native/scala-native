@@ -12,12 +12,12 @@ package scala.scalanative
 package simd
 
 import scala.annotation.targetName
-import scala.compiletime.{constValue, erasedValue, error}
+import scala.compiletime.{constValue, erasedValue, error, summonFrom}
 
 import scala.scalanative.annotation.TargetFeature.X86
 import scala.scalanative.annotation.targetFeatures
 import scala.scalanative.meta.CpuFeatures
-import scala.scalanative.runtime.{GenericSimdIntrinsics => Intrinsics, SimdLanes, SimdSupport, toRawPtr}
+import scala.scalanative.runtime.{GenericSimdIntrinsics => Intrinsics, IsVector, SimdLanes, SimdSupport, toRawPtr}
 import scala.scalanative.unsafe.Ptr
 import scala.scalanative.unsigned.{UByte, UInt, ULong, UShort}
 
@@ -86,7 +86,7 @@ private[scalanative] trait SimdOps {
     }
 
   /** Methods that create vectors of this type, such as `Simd[4, Int].splat(1)`. */
-  inline def apply[N <: Lanes, T <: Lane]: SimdShapeOf[N, T] = new SimdShapeOf[N, T]
+  inline def apply[N <: Lanes, T <: Lane]: SimdShape[N, T] = new SimdShape[N, T]
 
   /** A vector with the same value in all lanes. */
   inline def splat[N <: Lanes, T <: Lane](value: T): Simd[N, T] =
@@ -170,11 +170,9 @@ private[scalanative] trait SimdOps {
 
   /** Vectors are passed in a different way by methods with other features. */
   private[scalanative] inline def rejectVectors[A]: Unit =
-    inline erasedValue[A] match {
-      case _: Simd[n, t] =>
+    summonFrom {
+      case _: IsVector[A] =>
         error("Simd.best cannot take or return vectors, use arrays, pointers and numbers")
-      case _: Mask[n, t] =>
-        error("Simd.best cannot take or return masks, use arrays, pointers and numbers")
       case _ => ()
     }
 

@@ -68,12 +68,13 @@ class GenericSimdTest {
       """|object Test {
          |  def constant: Simd[4, Int] = Simd[4, Int](1, 2, 3, 4)
          |  def splat: Int8x16 = Int8x16.splat(1)
+         |  def splatOfShape: Int8x16 = Simd[16, Byte].splat(1)
          |  def mask: Mask[2, Long] = Mask[2, Long](true, false)
          |  def mixed(n: Int): Int32x4 = Int32x4(1, n, 3, 4)
          |}"""
     )
   ) { defns =>
-    for (name <- Seq("constant", "splat", "mask"))
+    for (name <- Seq("constant", "splat", "splatOfShape", "mask"))
       assertEquals(name, Nil, ops(findMethod(defns, name)))
     ops(findMethod(defns, "mixed")) match {
       case Seq(Op.VectorInsert(vec, _: nir.Val.Local, nir.Val.Int(1))) =>
@@ -153,7 +154,9 @@ class GenericSimdTest {
     def rejected(code: String) =
       assertRejected("Simd.best cannot take or return")(code)
     rejected(kernel("Int32x4", "Int", "Int32x4.zero", "1"))
-    rejected(kernel("Mask8x32", "Int", "Mask8x32(1)", "1"))
+    val mask = "Int8x32.zero === Int8x32.zero"
+    rejected(kernel("Mask8x32", "Int", mask, "1"))
+    rejected(kernel("Int", "Mask8x32", "1", mask))
     rejected(kernel("Int", "Float64x8", "1", "Float64x8.zero"))
     rejected(lambda("Int32x4.zero"))
     rejected(lambda("Int32x4.zero === Int32x4.zero"))
@@ -161,9 +164,9 @@ class GenericSimdTest {
     NIRCompiler(_.compile(source(lambda("()"))))
   }
 
-  /** `N` is not known in a lambda that is used in an `inline` method. */
+  /** The shape is not known in a lambda that is used in an `inline` method. */
   @Test def rejectsLambdasInInlineMethods(): Unit =
-    assertRejected("N is not a constant type") {
+    assertRejected("is not a constant type") {
       """|object Test {
          |  inline def f: Int = Simd.best[Int] { s => s.lanes }
          |  def g: Int = f

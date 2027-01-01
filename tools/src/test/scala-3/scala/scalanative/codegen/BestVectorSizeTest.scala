@@ -66,7 +66,7 @@ class BestVectorSizeTest extends CodeGenSpec {
         assertEquals(s"lambda, $target", expected, lanes("fmul", "float"))
         // Objects that only the compiler needs are not allocated
         if (optimize)
-          Seq("SimdShapeOf", "SimdBest").foreach { cls =>
+          Seq("SimdShape", "SimdBest").foreach { cls =>
             assertFalse(s"$cls, $target", ir.contains(cls))
           }
     }

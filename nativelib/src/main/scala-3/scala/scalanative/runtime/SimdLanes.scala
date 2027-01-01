@@ -5,6 +5,7 @@ import scala.compiletime.erasedValue
 
 import scala.scalanative.runtime.Intrinsics.unsignedOf
 import scala.scalanative.simd.Simd._
+import scala.scalanative.simd.{Mask, Simd}
 import scala.scalanative.unsigned.{UByte, UInt, ULong, UShort}
 
 /** Lanes of `simd.Simd` as values of the types that operations work with. It is
@@ -57,4 +58,17 @@ object SimdLanes {
       case array: scala.Array[Double] =>
         SimdSupport.elements(array, offset, lanes)
     }
+}
+
+/** Given only for vectors and masks. A match on `erasedValue` does not
+ *  recognise these opaque types. It is public, because a given that the caller
+ *  can't access is silently ignored.
+ */
+final class IsVector[A] private ()
+
+object IsVector {
+  given simd[N <: Simd.Lanes, T <: Simd.Lane]: IsVector[Simd[N, T]] =
+    new IsVector
+  given mask[N <: Simd.Lanes, T <: Simd.Lane]: IsVector[Mask[N, T]] =
+    new IsVector
 }
