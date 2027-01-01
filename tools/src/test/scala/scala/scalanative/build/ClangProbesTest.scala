@@ -55,7 +55,7 @@ class ClangProbesTest extends scala.scalanative.LinkerSpec {
           |for arg in "$$@"; do
           |  if [ "$$previous" = -o ]; then output="$$arg"; fi
           |  case "$$arg" in
-          |    @*) output=$$(sed -n '/^-o$$/{n;p;}' "$${arg#@}");;
+          |    @*) output=$$(sed -n '/^-o$$/{n;s/^"//;s/"$$//;p;}' "$${arg#@}");;
           |  esac
           |  previous="$$arg"
           |done
