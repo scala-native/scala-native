@@ -31,9 +31,16 @@ import scala.scalanative.unsafe._
  *  For platform threads the fd may be in blocking mode ([[enterBlockingMode]]):
  *  one blocking call is cheaper than `EAGAIN`, a wait and a retry. The first
  *  virtual thread to use it ends that mode for good, as no carrier may block.
+ *
+ *  An owner that must not react to interrupts (`interruptible = false`, the
+ *  streams of a `Process`) has the interrupt status cleared for each wait and
+ *  restored after it, so a pending interrupt cannot make the IO loop spin.
  */
-final class NetFd(val fd: Int, stream: Boolean = true)
-    extends IOPoller.Cancellation {
+final class NetFd(
+    val fd: Int,
+    stream: Boolean = true,
+    interruptible: Boolean = true
+) extends IOPoller.Cancellation {
   import NetFd._
 
   // Waiter registration, the cancel fd and the blocking-mode flags.
@@ -342,11 +349,13 @@ final class NetFd(val fd: Int, stream: Boolean = true)
         addOwner(poller)
       }
     } finally unlock(suspended)
+    val cleared = poller != null && !interruptible && Thread.interrupted()
     try {
       if (poller != null)
         poller.parkOwned(fd.toLong, events, deadlineNanos, this)
       else IOWait.blockingWait(fd, events, deadlineNanos, cancelFd)
     } finally {
+      if (cleared) Thread.currentThread().interrupt()
       var unused: Wakeup = null
       val suspendedAgain = lockQuietly()
       try {

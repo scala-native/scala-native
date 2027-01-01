@@ -7,6 +7,7 @@ import scala.annotation.tailrec
 
 import scalanative.libc.LibcExt
 import scalanative.meta.LinktimeInfo
+import scalanative.nio.FdIO
 import scalanative.posix.errno._
 import scalanative.posix.spawn._
 import scalanative.posix.{fcntl, unistd}
@@ -363,8 +364,13 @@ private[process] object UnixProcessFactory {
     res
   }
 
-  private def createPipe(what: String, redirect: ProcessBuilder.Redirect)(
-      implicit z: Zone
+  /* `parentReads`: this process keeps the read end, else the write end. */
+  private def createPipe(
+      what: String,
+      redirect: ProcessBuilder.Redirect,
+      parentReads: Boolean
+  )(implicit
+      z: Zone
   ): Ptr[CInt] =
     if (redirect.`type`() != ProcessBuilder.Redirect.Type.PIPE) null
     else {
@@ -384,17 +390,39 @@ private[process] object UnixProcessFactory {
         fcntl.fcntl(fds(0), fcntl.F_SETFD, fcntl.FD_CLOEXEC)
         fcntl.fcntl(fds(1), fcntl.F_SETFD, fcntl.FD_CLOEXEC)
       }
+      /* Only the parent's end waits for readiness (UnixPipe*Stream); the
+       * child's end stays blocking, as ordinary programs expect.
+       */
+      val parent = fds(if (parentReads) 0 else 1)
+      if (!FdIO.setNonBlocking(parent, on = true) ||
+          (!parentReads && !FdIO.noSigpipe(parent))) {
+        val err = errno
+        unistd.close(fds(0))
+        unistd.close(fds(1))
+        UnixProcess.throwWith(-1, err, s"Couldn't configure $what pipe.")
+      }
       fds
     }
 
   private def createPipes(
       pb: ProcessBuilder
   )(implicit z: Zone): (Ptr[CInt], Ptr[CInt], Ptr[CInt]) = {
-    val infds: Ptr[CInt] = createPipe("input", pb.redirectInput())
-    val outfds: Ptr[CInt] = createPipe("output", pb.redirectOutput())
-    val errfds =
-      if (pb.redirectErrorStream()) null
-      else createPipe("error", pb.redirectError())
+    var infds: Ptr[CInt] = null
+    var outfds: Ptr[CInt] = null
+    var errfds: Ptr[CInt] = null
+    def closeAll(fds: Ptr[CInt]): Unit =
+      if (fds != null) { unistd.close(fds(0)); unistd.close(fds(1)) }
+    try {
+      infds = createPipe("input", pb.redirectInput(), parentReads = false)
+      outfds = createPipe("output", pb.redirectOutput(), parentReads = true)
+      if (!pb.redirectErrorStream())
+        errfds = createPipe("error", pb.redirectError(), parentReads = true)
+    } catch {
+      case e: Throwable =>
+        closeAll(infds)
+        closeAll(outfds)
+        throw e
+    }
     (infds, outfds, errfds)
   }
 
