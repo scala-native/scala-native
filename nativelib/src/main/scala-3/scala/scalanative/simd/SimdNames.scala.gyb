@@ -12,6 +12,7 @@ package scala.scalanative
 package simd
 
 import scala.annotation.targetName
+import scala.compiletime.constValue
 
 import scala.scalanative.unsafe.Ptr
 import scala.scalanative.unsigned.{UByte, UInt, ULong, UShort}
@@ -21,8 +22,14 @@ import Simd._
 %{ from gyb_simd import * }%
 // Names of vectors that can be used also in Scala 2, where they are classes
 
-/** Methods of `Simd` for a given shape. */
-private[scalanative] sealed abstract class SimdCompanion[N <: Lanes, T <: Lane] {
+/** See [[Simd.Shape]]. It is not defined there to see `Simd` as users do. */
+sealed trait SimdShape[T <: Lane] {
+
+  /** The number of lanes as a type. */
+  type N <: Lanes
+
+  /** The number of lanes. */
+  inline def lanes: Int = constValue[N]
 
   /** A vector with the same value in all lanes. */
   inline def splat(value: T): Simd[N, T] = Simd.splat[N, T](value)
@@ -40,6 +47,16 @@ private[scalanative] sealed abstract class SimdCompanion[N <: Lanes, T <: Lane] 
 
   @targetName("loadImmutable")
   inline def load(array: IArray[Bits[T]], offset: Int): Simd[N, T] = Simd.load[N, T](array, offset)
+}
+
+/** The shape passed by `Simd.best`. */
+private[scalanative] final class SimdShapeOf[M <: Lanes, T <: Lane] extends SimdShape[T] {
+  type N = M
+}
+
+/** Methods of `Simd` for a given shape. */
+private[scalanative] sealed abstract class SimdCompanion[M <: Lanes, T <: Lane] extends SimdShape[T] {
+  type N = M
 }
 % for (V, kind, B, _, n) in vectors:
 %   T = lane_type(kind, B)

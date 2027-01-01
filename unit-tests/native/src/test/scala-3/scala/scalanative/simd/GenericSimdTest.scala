@@ -42,6 +42,20 @@ class GenericSimdTest {
     )
   }
 
+  @Test def shapes(): Unit = {
+    assertEquals(Int32x4.splat(42), Simd[4, Int].splat(42))
+    assertEquals(Int32x4.zero, Simd[4, Int].zero)
+    assertEquals(8, Simd[8, UShort].lanes)
+    val xs = Array.tabulate(10)(_.toFloat)
+    assertEquals(Float32x4(3f, 4f, 5f, 6f), Simd[4, Float].load(xs, 3))
+    assertEquals(
+      Float32x4(0f, 1f, 2f, 3f),
+      Simd[4, Float].load(xs.at(0))
+    )
+    inline def ones[N <: Simd.Lanes]: Simd[N, Byte] = Simd[N, Byte].splat(1)
+    assertEquals(Int8x16.splat(1), ones[16])
+  }
+
   @Test def constructorsInferShape(): Unit = {
     val ints = Simd(1, 2, 3, 4)
     assertEquals(10, ints.sum)
@@ -189,24 +203,24 @@ class GenericSimdTest {
     val expected = (ints.sum, bytesOfBestVector / 4)
     assertEquals(
       expected,
-      Simd.best(ints) { [N <: Simd.Lanes] => (xs: Array[Int]) =>
-        (total[N](xs), Simd.lanes[N])
+      Simd.best(ints) { (s, xs) =>
+        (total[s.N](xs), s.lanes)
       }
     )
     assertEquals(
       expected,
       Simd.best(
         IArray.unsafeFromArray(ints)
-      ) { [N <: Simd.Lanes] => (xs: IArray[Int]) =>
-        var acc = Simd.zero[N, Int]
+      ) { (s, xs) =>
+        var acc = s.zero
         var i = 0
-        while (i <= xs.length - Simd.lanes[N]) {
-          acc = acc + Simd.load[N, Int](xs, i)
-          i += Simd.lanes[N]
+        while (i <= xs.length - s.lanes) {
+          acc = acc + s.load(xs, i)
+          i += s.lanes
         }
         var sum = acc.sum
         while (i < xs.length) { sum += xs(i); i += 1 }
-        (sum, Simd.lanes[N])
+        (sum, s.lanes)
       }
     )
     assertEquals(Int32x4(0, 1, 4, 9), Int32x4.load(IArray(0, 1, 4, 9), 0))
@@ -218,13 +232,12 @@ class GenericSimdTest {
         plus: Double
     ): (Double, Int) = {
       var vectors = 0
-      val sum = Simd.best(xs) { [N <: Simd.Lanes] => (xs: Array[Double]) =>
-        var acc = Simd.zero[N, Double]
+      val sum = Simd.best(xs) { (s, xs) =>
+        var acc = s.zero
         var i = 0
-        while (i <= xs.length - Simd.lanes[N]) {
-          acc =
-            Simd.load[N, Double](xs, i).fma(Simd.load[N, Double](ys, i), acc)
-          i += Simd.lanes[N]
+        while (i <= xs.length - s.lanes) {
+          acc = s.load(xs, i).fma(s.load(ys, i), acc)
+          i += s.lanes
           vectors += 1
         }
         var result = acc.sum + plus
@@ -242,11 +255,11 @@ class GenericSimdTest {
     // Lanes of memory can be unsigned, and nothing has to be returned
     val bytes = stackalloc[UByte](64)
     for (i <- 0 until 64) bytes(i) = (i + 200).toUByte
-    Simd.best(bytes) { [N <: Simd.Lanes] => (ptr: Ptr[UByte]) =>
+    Simd.best(bytes) { (s, ptr) =>
       var i = 0
       while (i < 64) {
-        (Simd.load[N, UByte](ptr + i) >> 1).store(ptr + i)
-        i += Simd.lanes[N]
+        (s.load(ptr + i) >> 1).store(ptr + i)
+        i += s.lanes
       }
     }
     for (i <- 0 until 64)

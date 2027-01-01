@@ -83,7 +83,7 @@ in an `Array[Int]` instead. A field can hold a vector, but not a `@volatile` one
 ## Wide vectors
 
 Registers of 128 bits are in every x86-64 and AArch64 CPU. Larger ones exist only
-on x86-64: of 256 bits with AVX, with integer operations since AVX2, and of 512
+on x86: of 256 bits with AVX, with integer operations since AVX2, and of 512
 bits with AVX-512. A program is not compiled for them by default, so a vector of
 256 bits takes two registers there. It gives the same results, and can still be
 faster than 128 bits, because the CPU executes independent instructions at once.
@@ -155,6 +155,8 @@ val ints: Simd[4, Int] = v.to[Int]
 ```
 
 `Simd(1f, 2f, 3f, 4f)` is the same vector, its shape follows from the arguments.
+Without arguments `Simd[4, Float]` is the shape itself, with the methods that
+`Float32x4` has, such as `Simd[4, Float].splat(1f)` or `Simd[4, Float].load(xs, 0)`.
 
 It allows writing code once for vectors of different sizes. The shape has to be
 known when compiling, so such methods have to be `inline`:
@@ -177,12 +179,12 @@ registers of the CPU:
 
 ``` scala
 def sum(xs: Array[Int]): Int =
-  Simd.best(xs) { [N <: Simd.Lanes] => (xs: Array[Int]) =>
-    var acc = Simd.zero[N, Int]
+  Simd.best(xs) { (s: Simd.Shape[Int], xs) =>
+    var acc = s.zero
     var i = 0
-    while (i <= xs.length - Simd.lanes[N]) {
-      acc = acc + Simd.load[N, Int](xs, i)
-      i += Simd.lanes[N]
+    while (i <= xs.length - s.lanes) {
+      acc = acc + s.load(xs, i)
+      i += s.lanes
     }
     var result = acc.sum
     while (i < xs.length) { result += xs(i); i += 1 }
@@ -190,8 +192,11 @@ def sum(xs: Array[Int]): Int =
   }
 ```
 
-It takes an `Array`, an `IArray` or a `Ptr`, whose elements are the lanes. The code
-can use other values from outside of it, such as a second array.
+It takes an `Array`, an `IArray` or a `Ptr`, whose elements are the lanes. `s` is the
+shape of vectors, with methods that create them. Its type can be left out, as in
+`(s, xs) => ...`. `s.N` is the number of lanes as a type, to call `inline` methods
+that take it. The code can use other values from outside of it, such as a second
+array.
 
 `Simd.Kernel` is the general form, for any argument and for code that is used in
 many places. It is an object with the type of lanes, of the argument and of the
@@ -199,13 +204,14 @@ result:
 
 ``` scala
 object Sum extends Simd.Kernel[Int, Array[Int], Int] {
-  inline def apply[N <: Simd.Lanes](xs: Array[Int]): Int = ??? // as above
+  // as above, with val s = Simd[N, Int]
+  inline def apply[N <: Simd.Lanes](xs: Array[Int]): Int = ???
 }
 
 def sum(xs: Array[Int]): Int = Simd.best(Sum)(xs)
 ```
 
-On x86-64 the loop is compiled three times, for 4, 8 and 16 lanes. The wider ones
+On x86 the loop is compiled three times, for 4, 8 and 16 lanes. The wider ones
 are methods with target features, and `CpuFeatures.hasAllOf` selects one of them
 when the program runs. 256 bits need AVX2 and FMA, 512 bits need the features of
 AVX-512 in `x86-64-v4`. Versions that can't be used, or are always replaced by a
@@ -216,8 +222,8 @@ registers is not known when compiling.
 - The code can't take or return vectors, or use ones from outside of it. Use arrays,
   pointers and numbers, or a class that contains them for more than one argument of
   a kernel.
-- A lambda can't be used in an `inline` method, where `N` is not known in time. Use a
-  kernel there. A lambda can call `inline` methods that take `N`.
+- A lambda can't be used in an `inline` method, where the shape is not known in time.
+  Use a kernel there.
 - Every use of `Simd.best` contains all versions of the code. Put whole loops in it,
   and use it in a method that other code calls.
 - On some CPUs 512 bits are not faster than 256, because they lower the clock speed.

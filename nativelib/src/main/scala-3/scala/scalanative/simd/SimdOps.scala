@@ -85,6 +85,9 @@ private[scalanative] trait SimdOps {
         Intrinsics.make[Simd[N, T], T](v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, v16, v17, v18, v19, v20, v21, v22, v23, v24, v25, v26, v27, v28, v29, v30, v31, v32, v33, v34, v35, v36, v37, v38, v39, v40, v41, v42, v43, v44, v45, v46, v47, v48, v49, v50, v51, v52, v53, v54, v55, v56, v57, v58, v59, v60, v61, v62, v63)
     }
 
+  /** Methods that create vectors of this type, such as `Simd[4, Int].splat(1)`. */
+  inline def apply[N <: Lanes, T <: Lane]: SimdShapeOf[N, T] = new SimdShapeOf[N, T]
+
   /** A vector with the same value in all lanes. */
   inline def splat[N <: Lanes, T <: Lane](value: T): Simd[N, T] =
     Intrinsics.splat[Simd[N, T], Bits[T]](SimdLanes.toBits[T](value))
@@ -114,36 +117,41 @@ private[scalanative] trait SimdOps {
     )
 
   /** Runs code for an array with the largest vectors that fit in registers of
-   *  the CPU, without a separate [[Simd.Kernel]]:
+   *  the CPU, without a separate [[Simd.Kernel]]. The first argument creates
+   *  vectors of this size:
    *
    *  {{{
-   *  Simd.best(xs) { [N <: Simd.Lanes] => (xs: Array[Int]) => ... }
+   *  Simd.best(xs) { (s, xs) => ... s.load(xs, i) + s.splat(1) ... }
    *  }}}
    *
    *  The code has to be a literal function. It can use values defined outside of
    *  it, except for vectors. In an `inline` method use a kernel instead.
    */
+  // Transparent, so that the shape is known before operations in the lambda are
+  // expanded
   transparent inline def best[T <: Lane, R](array: Array[T])(
-      inline code: [N <: Lanes] => Array[T] => R): R =
-    bestFor[T, Array[T], R](array)(code)
+      inline code: (Shape[T], Array[T]) => R): R =
+    runOnCpu[Array[T], R](array)(
+      in => code(new SimdShapeOf[LanesIn512[T], T], in),
+      in => code(new SimdShapeOf[LanesIn256[T], T], in),
+      in => code(new SimdShapeOf[LanesIn128[T], T], in)
+    )
 
   @targetName("bestImmutable")
   transparent inline def best[T <: Lane, R](array: IArray[T])(
-      inline code: [N <: Lanes] => IArray[T] => R): R =
-    bestFor[T, IArray[T], R](array)(code)
+      inline code: (Shape[T], IArray[T]) => R): R =
+    runOnCpu[IArray[T], R](array)(
+      in => code(new SimdShapeOf[LanesIn512[T], T], in),
+      in => code(new SimdShapeOf[LanesIn256[T], T], in),
+      in => code(new SimdShapeOf[LanesIn128[T], T], in)
+    )
 
   transparent inline def best[T <: Lane, R](ptr: Ptr[T])(
-      inline code: [N <: Lanes] => Ptr[T] => R): R =
-    bestFor[T, Ptr[T], R](ptr)(code)
-
-  // Transparent, so that `N` is replaced in the lambda before the operations in it
-  // are expanded, they have to know it
-  private[scalanative] transparent inline def bestFor[T <: Lane, A, R](input: A)(
-      inline code: [N <: Lanes] => A => R): R =
-    runOnCpu[A, R](input)(
-      in => code[LanesIn512[T]](in),
-      in => code[LanesIn256[T]](in),
-      in => code[LanesIn128[T]](in)
+      inline code: (Shape[T], Ptr[T]) => R): R =
+    runOnCpu[Ptr[T], R](ptr)(
+      in => code(new SimdShapeOf[LanesIn512[T], T], in),
+      in => code(new SimdShapeOf[LanesIn256[T], T], in),
+      in => code(new SimdShapeOf[LanesIn128[T], T], in)
     )
 
   /** Runs the version of code for the largest registers of the CPU. Features of the
@@ -176,8 +184,10 @@ private[scalanative] trait SimdOps {
   /** Vectors are passed in a different way by methods with other features. */
   private[scalanative] inline def rejectVectors[A]: Unit =
     inline erasedValue[A] match {
-      case _: (Simd[n, t] | Mask[n, t]) =>
+      case _: Simd[n, t] =>
         error("Simd.best cannot take or return vectors, use arrays, pointers and numbers")
+      case _: Mask[n, t] =>
+        error("Simd.best cannot take or return masks, use arrays, pointers and numbers")
       case _ => ()
     }
 

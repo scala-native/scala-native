@@ -8,6 +8,7 @@ import org.junit.Test
 class BestVectorSizeTest extends CodeGenSpec {
   private val Arm = "aarch64-unknown-linux-gnu"
   private val X86_64 = "x86_64-unknown-linux-gnu"
+  private val X86 = "i686-unknown-linux-gnu"
   private val RiscV = "riscv64-unknown-linux-gnu"
 
   private val kernel =
@@ -33,12 +34,12 @@ class BestVectorSizeTest extends CodeGenSpec {
        |object Test {
        |  def main(args: Array[String]): Unit = println(
        |    Simd.best(Array.fill(64)(args.length)) {
-       |      [N <: Simd.Lanes] => (xs: Array[Int]) =>
-       |        var acc = Simd.zero[N, Int]
+       |      (s, xs) =>
+       |        var acc = s.zero
        |        var i = 0
-       |        while (i <= xs.length - Simd.lanes[N]) {
-       |          acc = acc + Simd.load[N, Int](xs, i)
-       |          i += Simd.lanes[N]
+       |        while (i <= xs.length - s.lanes) {
+       |          acc = acc + s.load(xs, i)
+       |          i += s.lanes
        |        }
        |        acc.sum
        |    }
@@ -66,10 +67,14 @@ class BestVectorSizeTest extends CodeGenSpec {
           expected,
           Seq(4, 8, 16).filter(n => ir.contains(s"add <$n x i32>"))
         )
+        // The shape is not allocated
+        if (optimize) assertFalse(name, ir.contains("SimdShapeOf"))
     }
 
-  @Test def linksAllSizesForUnknownCpu(): Unit =
+  @Test def linksAllSizesForUnknownCpu(): Unit = {
     assertLanes(X86_64)(4, 8, 16)
+    assertLanes(X86)(4, 8, 16)
+  }
 
   @Test def linksNoSmallerSizesThanOfTarget(): Unit = {
     assertLanes(X86_64, "-march=x86-64-v3")(8, 16)

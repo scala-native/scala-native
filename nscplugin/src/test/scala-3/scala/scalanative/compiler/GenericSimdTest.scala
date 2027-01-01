@@ -149,10 +149,10 @@ class GenericSimdTest {
     def lambda(value: String) =
       s"""|object Test {
           |  def f(xs: Array[Int]) = Simd.best(xs) {
-          |    [N <: Simd.Lanes] => (xs: Array[Int]) => $value
+          |    (s, xs) => $value
           |  }
           |}"""
-    val rejected = assertRejected("cannot take or return vectors") _
+    val rejected = assertRejected("Simd.best cannot take or return") _
     rejected(kernel("Int32x4", "Int", "Int32x4.zero", "1"))
     rejected(kernel("Mask8x32", "Int", "Mask8x32(1)", "1"))
     rejected(kernel("Int", "Float64x8", "1", "Float64x8.zero"))
@@ -167,7 +167,7 @@ class GenericSimdTest {
     assertRejected("N is not a constant type") {
       """|object Test {
          |  inline def f(xs: Array[Int]): Int = Simd.best(xs) {
-         |    [N <: Simd.Lanes] => (xs: Array[Int]) => Simd.lanes[N]
+         |    (s, xs) => s.lanes
          |  }
          |  def g(xs: Array[Int]): Int = f(xs)
          |}"""

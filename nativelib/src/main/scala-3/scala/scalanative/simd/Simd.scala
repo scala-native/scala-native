@@ -84,6 +84,12 @@ object Simd extends SimdOps {
   private[scalanative] type LanesIn256[T <: Lane] = Twice[LanesIn128[T]]
   private[scalanative] type LanesIn512[T <: Lane] = Twice[LanesIn256[T]]
 
+  /** Creates vectors with lanes of type `T`, whose number `N` is fixed for a
+   *  given shape. `Simd.best` passes the one for the CPU, and names of vectors
+   *  are shapes too, such as `Int32x4`.
+   */
+  type Shape[T <: Lane] = SimdShape[T]
+
   /** Code that works with vectors of any size with lanes of type `T`, run by
    *  `Simd.best`. It is a compute kernel: a loop written once and compiled for
    *  specific hardware. It has to be an object, because `apply` is inlined.
