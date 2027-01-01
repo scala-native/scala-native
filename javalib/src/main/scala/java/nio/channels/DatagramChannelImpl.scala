@@ -28,6 +28,7 @@ private[channels] final class DatagramChannelImpl private (
 ) extends DatagramChannel(provider)
     with BlockingChannelSupport
     with SelChImpl {
+  import DatagramChannelImpl.sameAddress
 
   private val readLock = new ReentrantLock()
   private val writeLock = new ReentrantLock()
@@ -243,7 +244,7 @@ private[channels] final class DatagramChannelImpl private (
   ): MembershipKey = locked(stateLock) {
     var found: MembershipKey = null
     memberships.forEach { k =>
-      if (k.group() == group && k.networkInterface() == interf &&
+      if (sameAddress(k.group(), group) && k.networkInterface() == interf &&
           k.sourceAddress() == null) found = k
     }
     found
@@ -536,11 +537,11 @@ private[channels] final class DatagramChannelImpl private (
       var sameSource: MembershipKeyImpl = null
       var sourceSpecific = false
       memberships.forEach { k =>
-        if (k.group() == group && k.networkInterface() == interf) {
+        if (sameAddress(k.group(), group) && k.networkInterface() == interf) {
           if (k.sourceAddress() == null) anySource = k
           else {
             sourceSpecific = true
-            if (k.sourceAddress() == source) sameSource = k
+            if (sameAddress(k.sourceAddress(), source)) sameSource = k
           }
         }
       }
@@ -714,6 +715,11 @@ private[channels] final class DatagramChannelImpl private (
 }
 
 private[channels] object DatagramChannelImpl {
+  /* InetAddress equality also compares host names. */
+  private def sameAddress(a: InetAddress, b: InetAddress): Boolean =
+    a != null && b != null &&
+      java.util.Arrays.equals(a.getAddress(), b.getAddress())
+
   def open(
       provider: SelectorProvider,
       family: Net.Family

@@ -20,7 +20,6 @@ private[net] final class ImplDatagramSocket(impl: DatagramSocketImpl)
   @volatile private var localAddr: InetAddress = null // non-null once bound
   // The peer, kept after close as the javadoc requires.
   @volatile private var remote: InetSocketAddress = null
-  @volatile private var timeout = 0
 
   @inline private def locked[T](body: => T): T = {
     lock.lock()
@@ -185,13 +184,9 @@ private[net] final class ImplDatagramSocket(impl: DatagramSocketImpl)
   override def setSoTimeout(t: Int): Unit = {
     if (t < 0) throw new IllegalArgumentException("timeout < 0")
     setInt(SocketOptions.SO_TIMEOUT, t)
-    timeout = t
   }
 
-  override def getSoTimeout(): Int = {
-    ensureCreated()
-    timeout
-  }
+  override def getSoTimeout(): Int = getInt(SocketOptions.SO_TIMEOUT)
 
   override def setSendBufferSize(size: Int): Unit = {
     if (size <= 0) throw new IllegalArgumentException("Negative send size")

@@ -197,7 +197,7 @@ class MulticastSocketDeliveryTest {
    */
   @Test def sameSocketIPv6LoopbackGroup(): Unit = {
     assumeFalse(
-      "Windows keeps the legacy datagram implementation",
+      "Scala Native uses IPv4 only sockets on Windows",
       Platform.isWindows
     )
     val lo =
@@ -215,10 +215,41 @@ class MulticastSocketDeliveryTest {
         catch {
           case e: IOException => assumeTrue(s"cannot join $g: $e", false)
         }
-        sendOrSkip(ms, g, new InetSocketAddress(group, ms.getLocalPort()))
+        // With an explicit scope, to see that the host can send at all.
+        val scoped =
+          Inet6Address.getByAddress(null, group.getAddress(), lo.getIndex())
+        sendOrSkip(
+          ms,
+          "scoped",
+          new InetSocketAddress(scoped, ms.getLocalPort())
+        )
+        assertEquals("scoped", poll(ms, 5000))
+        val b = g.getBytes("UTF-8")
+        ms.send(
+          new DatagramPacket(
+            b,
+            b.length,
+            new InetSocketAddress(group, ms.getLocalPort())
+          )
+        )
         assertEquals(g, poll(ms, 5000))
       } finally ms.close()
     }
+  }
+
+  @Test def groupsAreComparedByAddress(): Unit = {
+    val ni = assumeIface()
+    val raw = group().getAddress()
+    val named =
+      new InetSocketAddress(InetAddress.getByAddress("group-name", raw), 0)
+    val plain = new InetSocketAddress(InetAddress.getByAddress(raw), 0)
+    val ms = new MulticastSocket(0)
+    try {
+      ms.joinGroup(named, ni)
+      assertThrows(classOf[SocketException], ms.joinGroup(plain, ni))
+      ms.leaveGroup(plain, ni)
+      assertThrows(classOf[SocketException], ms.leaveGroup(named, ni))
+    } finally ms.close()
   }
 
   @Test def joinArguments(): Unit = {

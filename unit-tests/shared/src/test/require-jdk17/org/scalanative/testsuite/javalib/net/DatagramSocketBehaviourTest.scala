@@ -515,7 +515,24 @@ class DatagramSocketBehaviourTest {
     } finally ds.close()
   }
 
+  @Test def userImplTimeout(): Unit = {
+    val ds = new ImplSocket(new RecordingImpl {
+      override def getOption(optID: Int): Object =
+        if (optID == SocketOptions.SO_TIMEOUT) Integer.valueOf(321)
+        else super.getOption(optID)
+    })
+    try {
+      assertEquals(321, ds.getSoTimeout())
+      ds.setSoTimeout(5)
+      assertEquals("the implementation's value", 321, ds.getSoTimeout())
+    } finally ds.close()
+  }
+
   @Test def userImplConnectFailure(): Unit = {
+    assumeFalse(
+      "JDK 17 ignores the exception",
+      Platform.executingInJVMOnLowerThanJDK(21)
+    )
     val ds = new ImplSocket(new RecordingImpl {
       override protected def connect(address: InetAddress, port: Int): Unit =
         throw new SocketException("refused")
