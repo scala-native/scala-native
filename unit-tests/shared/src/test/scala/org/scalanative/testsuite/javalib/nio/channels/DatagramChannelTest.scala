@@ -3,11 +3,13 @@ package org.scalanative.testsuite.javalib.nio.channels
 import java.io.IOException
 import java.net.{
   Inet4Address, Inet6Address, InetAddress, InetSocketAddress,
-  PortUnreachableException, StandardProtocolFamily, StandardSocketOptions
+  PortUnreachableException, SocketException, StandardProtocolFamily,
+  StandardSocketOptions
 }
 import java.nio.ByteBuffer
 import java.nio.channels._
 import java.nio.channels.spi.SelectorProvider
+import java.util.concurrent.atomic.AtomicBoolean
 
 import org.junit.Assert._
 import org.junit.Assume._
@@ -475,6 +477,56 @@ class DatagramChannelTest {
         assertEquals(addr(a), b.receive(buf))
         assertEquals("peer", string(buf))
       } finally c.close()
+  }
+
+  @Test def connectEndsWhilePeerKeepsSending(): Unit = {
+    assumeMultithreadingIsEnabled()
+    withTwo { (a, b) =>
+      val to = addr(b)
+      val stop = new AtomicBoolean(false)
+      val sender = new Thread(() =>
+        while (!stop.get())
+          try a.send(bytes("x"), to)
+          catch { case _: IOException => () } // e.g. ENOBUFS
+      )
+      sender.start()
+      try {
+        b.connect(addr(a))
+        assertTrue(b.isConnected())
+      } finally {
+        stop.set(true)
+        sender.join()
+      }
+    }
+  }
+
+  @Test def connectToPortZero(): Unit = {
+    val c = DatagramChannel.open()
+    try {
+      assertThrows(
+        classOf[SocketException],
+        c.connect(new InetSocketAddress("127.0.0.1", 0))
+      )
+      assertFalse(c.isConnected())
+      assertNull(c.getRemoteAddress())
+      assertNull(c.getLocalAddress())
+    } finally c.close()
+  }
+
+  @Test def emptyReadTakesNoDatagram(): Unit = withTwo { (a, b) =>
+    def empty = ByteBuffer.allocate(0)
+    def readEmpty() = {
+      assertEquals(0, b.read(empty))
+      assertEquals(0L, b.read(Array(empty, empty)))
+    }
+    b.connect(addr(a))
+    readEmpty() // blocking, nothing queued
+    a.send(bytes("peer"), addr(b))
+    Thread.sleep(SettleMillis)
+    readEmpty()
+    val buf = ByteBuffer.allocate(8)
+    assertEquals(4, b.read(buf))
+    assertEquals("peer", string(buf))
   }
 
   @Test def connectFiltersOtherSenders(): Unit = withTwo { (a, b) =>

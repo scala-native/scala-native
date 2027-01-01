@@ -10,7 +10,6 @@ import scala.scalanative.meta.LinktimeInfo.{isLinux, isMac, isWindows}
 import scala.scalanative.nio.SelectorWait
 import scala.scalanative.nio.net.{Net, NetDatagram, NetFd, NetOptions}
 import scala.scalanative.runtime.io.EventQueue
-import scala.scalanative.unsafe.Ptr
 
 /* A UDP channel over the net core (scala.scalanative.nio.net).
  *
@@ -145,6 +144,9 @@ private[channels] final class DatagramChannelImpl private (
         locked(stateLock) {
           ensureOpen()
           if (remoteAddr != null) throw new AlreadyConnectedException()
+          // Linux accepts port 0 without setting a peer.
+          if (target.getPort == 0)
+            throw new SocketException("Can't connect to port 0")
           if (localAddr == null) bindTo(Net.anyAddress(ipv6, 0))
           val before = localAddr
           NetDatagram.connect(nfd, target, family)
@@ -274,8 +276,16 @@ private[channels] final class DatagramChannelImpl private (
     blockingOp(readLock) {
       ensureConnected()
       val pos = dst.position()
+      // An empty read takes no datagram, unlike an empty receive().
       val n =
-        NetDatagram.read(nfd, dst.address + pos, dst.remaining(), isBlocking())
+        if (!dst.hasRemaining()) 0
+        else
+          NetDatagram.read(
+            nfd,
+            dst.address + pos,
+            dst.remaining(),
+            isBlocking()
+          )
       dst.position(pos + n)
       n
     }
@@ -289,8 +299,7 @@ private[channels] final class DatagramChannelImpl private (
       ensureConnected()
       val v = BufferVector.of(dsts, offset, length)
       val n: Long =
-        if (v.count == 0)
-          NetDatagram.read(nfd, null.asInstanceOf[Ptr[Byte]], 0, isBlocking())
+        if (v.count == 0) 0L
         else NetDatagram.readv(nfd, v.addrs, v.lens, v.count, isBlocking())
       if (n > 0) v.advance(n)
       n

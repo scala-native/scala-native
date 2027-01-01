@@ -40,7 +40,7 @@ object NetDatagram {
     val af = if (family == Net.Family.Inet6) socket.AF_INET6 else socket.AF_INET
     val fd =
       if (isWindows) WinSock.socket(af, socket.SOCK_DGRAM)
-      else socket.socket(af, socket.SOCK_DGRAM, 0)
+      else NetCloexec.socket(af, socket.SOCK_DGRAM, 0)
     if (fd < 0) throw Net.socketException("socket", Net.lastError())
     try {
       if (isWindows) reportPortUnreachable(fd, false)
@@ -462,15 +462,18 @@ object NetDatagram {
       reportPortUnreachable(fd, true)
     }
 
-  /* Never waits and throws nothing: an error pending from earlier sends is
-   * taken and dropped too.
+  /* Never waits; an error pending from earlier sends is taken and dropped
+   * too. The receive buffer's size in bytes bounds how many datagrams can be
+   * queued, so a peer that keeps sending cannot hold connect.
    */
   private def discardQueued(nfd: NetFd, fd: Int): Unit = {
     val flags = Net.dontWait
     if (flags == 0 && nfd.inBlockingMode) nfd.leaveBlockingMode()
     val buf = stackalloc[Byte]()
+    var left = Net.intOption(fd, socket.SOL_SOCKET, socket.SO_RCVBUF)
     var more = true
-    while (more) {
+    while (more && left > 0) {
+      left -= 1
       val rc = Net.ssize(Calls.recv(fd, buf, 1.toUSize, flags))
       more = rc >= 0 || truncated(rc) || {
         val err = Net.lastError()
