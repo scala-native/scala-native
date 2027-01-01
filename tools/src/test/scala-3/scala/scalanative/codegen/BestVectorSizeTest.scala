@@ -11,7 +11,8 @@ class BestVectorSizeTest extends CodeGenSpec {
   private val X86 = "i686-unknown-linux-gnu"
   private val RiscV = "riscv64-unknown-linux-gnu"
 
-  // Types of lanes tell which vectors come from the kernel and from the lambda
+  // Operations tell which vectors come from the kernel and from the lambda. The sum of
+  // floats is not used, because it adds halves of vectors
   private val source =
     """|import scala.scalanative.simd._
        |object Sum extends Simd.Kernel[Int, Array[Int], Int] {
@@ -30,13 +31,13 @@ class BestVectorSizeTest extends CodeGenSpec {
        |  @noinline def kernel(xs: Array[Int]): Int = Simd.best(Sum)(xs)
        |  @noinline def lambda(xs: Array[Float]): Float =
        |    Simd.best[Float] { s =>
-       |      var acc = s.zero
+       |      var acc = s.splat(1f)
        |      var i = 0
        |      while (i <= xs.length - s.lanes) {
-       |        acc = acc + s.load(xs, i)
+       |        acc = acc * s.load(xs, i)
        |        i += s.lanes
        |      }
-       |      acc.sum
+       |      acc.reduceMax
        |    }
        |  def main(args: Array[String]): Unit = {
        |    println(kernel(Array.fill(64)(args.length)))
@@ -62,7 +63,7 @@ class BestVectorSizeTest extends CodeGenSpec {
           Seq(4, 8, 16).filter(n => ir.contains(s"$op <$n x $ty>"))
         val target = s"$triple, $options, optimize = $optimize"
         assertEquals(s"kernel, $target", expected, lanes("add", "i32"))
-        assertEquals(s"lambda, $target", expected, lanes("fadd", "float"))
+        assertEquals(s"lambda, $target", expected, lanes("fmul", "float"))
         // Objects that only the compiler needs are not allocated
         if (optimize)
           Seq("SimdShapeOf", "SimdBest").foreach { cls =>
