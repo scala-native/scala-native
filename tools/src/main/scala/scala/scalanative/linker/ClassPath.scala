@@ -5,7 +5,7 @@ import java.io.{BufferedReader, ByteArrayInputStream, InputStreamReader}
 import java.lang.ref.SoftReference
 import java.nio.charset.StandardCharsets
 import java.nio.file.attribute.FileTime
-import java.nio.file.{Files, Path, Paths}
+import java.nio.file.{Files, InvalidPathException, Path, Paths}
 
 import scala.collection.concurrent.TrieMap
 import scala.collection.mutable
@@ -166,11 +166,13 @@ object ClassPath {
 
     // Paths of the jar's file system would keep it in memory. They are relative
     // to the jar: on Windows a rooted path would no longer start with a `/`.
-    // Other files of a jar may have names that are not valid on this platform.
+    // Names that are not valid on this platform can only be kept as they are.
     private def read(directory: VirtualDirectory): Contents =
       new Contents(
         directory.files,
-        path => Paths.get(path.toString.stripPrefix("/"))
+        path =>
+          try Paths.get(path.toString.stripPrefix("/"))
+          catch { case _: InvalidPathException => path }
       )
   }
 

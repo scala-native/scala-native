@@ -236,21 +236,37 @@ Scala Native supports three distinct linking modes:
 
 Most of the time of an incremental build in the `debug` mode is spent on
 analysing and optimizing the whole program, not in LLVM. For the shortest
-time between an edit and a running program, skip the Scala Native optimizer
-and link with [LLD](https://lld.llvm.org), which has to be installed:
+time between an edit and a running program, skip the Scala Native optimizer:
 
 ```scala
-nativeConfig ~= {
-  _.withOptimize(false)
-    .withLinkingOptions(_ :+ "-fuse-ld=lld")
-}
+nativeConfig ~= { _.withOptimize(false) }
 ```
 
-The resulting program is larger and somewhat slower. Keep the optimizer
-enabled when measuring performance and for released programs.
+The resulting program is larger and can be several times slower. Keep the
+optimizer enabled when measuring performance and for released programs.
+
+On Linux, linking with [LLD](https://lld.llvm.org), which has to be installed,
+can also save time:
+
+```scala
+nativeConfig ~= { c => c.withLinkingOptions(c.linkingOptions :+ "-fuse-ld=lld") }
+```
+
+Windows builds already use LLD, and the toolchain of Apple does not include it.
 
 Keep sbt running between builds. The first builds in a new sbt session take
 several times longer than the later ones.
+
+Between builds, sbt keeps in memory what was read from the jars of the
+libraries. This can take several hundred megabytes, depending on the size of the
+program. The JVM frees this memory when it runs short of it. To free it at the
+next garbage collection that processes soft references instead, at the cost of
+slower builds, add this line to the `.jvmopts` file of the project. It applies
+to all soft references in the JVM of sbt:
+
+```
+-XX:SoftRefLRUPolicyMSPerMB=0
+```
 
 ## Garbage collectors
 
