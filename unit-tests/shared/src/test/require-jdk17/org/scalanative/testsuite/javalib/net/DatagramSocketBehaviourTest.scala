@@ -336,7 +336,9 @@ class DatagramSocketBehaviourTest {
     assertNull(a.getRemoteSocketAddress())
     assertTrue("port kept after disconnect", a.getLocalPort() > 0)
     c.send(packet("open", a.getLocalSocketAddress()))
-    assertEquals("open", receiveString(a))
+    // Network filters on macOS can deliver the stranger's datagram only now.
+    val first = receiveString(a)
+    assertEquals("open", if (first == "stranger") receiveString(a) else first)
   }
 
   @Test def connectedToNamedAddress(): Unit = withSockets(2) { ss =>
