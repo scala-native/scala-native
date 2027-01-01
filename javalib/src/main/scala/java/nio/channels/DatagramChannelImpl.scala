@@ -161,8 +161,7 @@ private[channels] final class DatagramChannelImpl private (
     if (len == 0) null else b.asInstanceOf[ByteArray].at(off)
 
   /** Receives one datagram into `p` (at most `len` bytes), waiting at most
-   *  `timeoutMillis` (0: no limit). A connected channel skips datagrams of
-   *  other sources still queued from before the connect.
+   *  `timeoutMillis` (0: no limit).
    */
   private[channels] def socketReceive(
       p: DatagramPacket,
@@ -174,17 +173,7 @@ private[channels] final class DatagramChannelImpl private (
     val deadline = Net.deadline(timeoutMillis)
     val ptr = arrayPtr(p.getData(), p.getOffset(), len)
     val r = received
-    var done = false
-    while (!done) {
-      NetDatagram.receive(nfd, ptr, len, blocking = true, r, deadline)
-      val peer = remoteAddr
-      done = peer == null ||
-        InetSocketAddress.sameEndpoint(
-          r.source.asInstanceOf[InetSocketAddress],
-          peer
-        )
-      if (!done) Net.checkDeadline(deadline, "Receive timed out")
-    }
+    NetDatagram.receive(nfd, ptr, len, blocking = true, r, deadline)
     p.setReceived(r.count, r.source.asInstanceOf[InetSocketAddress])
   }
 
