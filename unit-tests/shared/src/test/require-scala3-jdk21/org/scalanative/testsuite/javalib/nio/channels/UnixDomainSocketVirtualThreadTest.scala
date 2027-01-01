@@ -1,9 +1,7 @@
 package org.scalanative.testsuite.javalib.nio.channels
 
-import java.net.{StandardProtocolFamily, UnixDomainSocketAddress}
 import java.nio.ByteBuffer
 import java.nio.channels._
-import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicReference
 
 import org.junit.Assert._
@@ -23,22 +21,9 @@ object UnixDomainSocketVirtualThreadTest {
 class UnixDomainSocketVirtualThreadTest {
   import NetChannelTestUtils._
   import SocketChannelVirtualThreadTest.vblocked
+  import UnixDomainSocketChannelTest.withUnixServer
 
-  private def withServer[T](body: ServerSocketChannel => T): T = {
-    val dir = Files.createTempDirectory("sn-uds-vt")
-    val path = dir.resolve("s")
-    val server = ServerSocketChannel.open(StandardProtocolFamily.UNIX)
-    try {
-      server.bind(UnixDomainSocketAddress.of(path))
-      body(server)
-    } finally {
-      server.close()
-      Files.deleteIfExists(path)
-      Files.deleteIfExists(dir)
-    }
-  }
-
-  @Test def acceptConnectAndEchoInVirtualThreads(): Unit = withServer { s =>
+  @Test def acceptConnectAndEchoInVirtualThreads(): Unit = withUnixServer { s =>
     val got = new AtomicReference[String]()
     val server = Thread.ofVirtual().start { () =>
       val a = s.accept()
@@ -62,7 +47,7 @@ class UnixDomainSocketVirtualThreadTest {
     assertEquals("ping", got.get())
   }
 
-  @Test def closeWakesVirtualAccept(): Unit = withServer { s =>
+  @Test def closeWakesVirtualAccept(): Unit = withUnixServer { s =>
     val acceptor = vblocked("vaccept")(s.accept())
     Thread.sleep(SettleMillis)
     assertFalse(acceptor.done)
@@ -70,7 +55,7 @@ class UnixDomainSocketVirtualThreadTest {
     acceptor.assertFailedWith(classOf[AsynchronousCloseException])
   }
 
-  @Test def closeWakesVirtualReader(): Unit = withServer { s =>
+  @Test def closeWakesVirtualReader(): Unit = withUnixServer { s =>
     val c = SocketChannel.open(s.getLocalAddress())
     val a = s.accept()
     try {

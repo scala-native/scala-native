@@ -74,9 +74,7 @@ private[channels] object PipeImpl {
         val rem = dst.remaining()
         if (rem == 0) 0
         else {
-          val n =
-            if (isWindows) Net.read(nfd, dst.address + pos, rem, isBlocking())
-            else Net.readFd(nfd, dst.address + pos, rem, isBlocking())
+          val n = Net.readFd(nfd, dst.address + pos, rem, isBlocking())
           if (n > 0) dst.position(pos + n)
           n
         }
@@ -126,9 +124,7 @@ private[channels] object PipeImpl {
         val rem = src.remaining()
         if (rem == 0) 0
         else {
-          val n =
-            if (isWindows) Net.write(nfd, src.address + pos, rem, isBlocking())
-            else Net.writeFd(nfd, src.address + pos, rem, isBlocking())
+          val n = Net.writeFd(nfd, src.address + pos, rem, isBlocking())
           if (n > 0) src.position(pos + n)
           n
         }
@@ -144,10 +140,7 @@ private[channels] object PipeImpl {
         val v = BufferVector.of(srcs, offset, length)
         if (v.count == 0) 0L
         else {
-          val n =
-            if (isWindows)
-              Net.writev(nfd, v.addrs, v.lens, v.count, isBlocking())
-            else Net.writevFd(nfd, v.addrs, v.lens, v.count, isBlocking())
+          val n = Net.writevFd(nfd, v.addrs, v.lens, v.count, isBlocking())
           if (n > 0) v.advance(n)
           n
         }

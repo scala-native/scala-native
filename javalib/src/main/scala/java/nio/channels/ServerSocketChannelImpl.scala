@@ -10,13 +10,13 @@ import scala.scalanative.nio.SelectorWait
 import scala.scalanative.nio.net.{Net, NetFd, NetOptions}
 import scala.scalanative.runtime.io.EventQueue
 
-/* A listening TCP socket over the net core. accept() runs in blockingOp
+/* A listening TCP or UNIX socket over the net core. accept() runs in blockingOp
  * under acceptLock, like SocketChannelImpl's reads.
  */
 private[channels] final class ServerSocketChannelImpl private (
     selectorProvider: SelectorProvider,
     protected val nfd: NetFd,
-    family: Net.Family
+    protected val family: Net.Family
 ) extends ServerSocketChannel(selectorProvider)
     with NetChannelSupport
     with SelChImpl {
@@ -24,10 +24,6 @@ private[channels] final class ServerSocketChannelImpl private (
   private val acceptLock = new ReentrantLock()
   private val stateLock = new ReentrantLock()
   @volatile private var localAddr: SocketAddress = null
-
-  protected def ipv6: Boolean = family == Net.Family.Inet6
-
-  private def unix: Boolean = family == Net.Family.Unix
 
   protected def options: java.util.Set[SocketOption[_]] =
     if (unix) NetOptions.unixListenerOptions else NetOptions.listenerOptions
@@ -37,7 +33,7 @@ private[channels] final class ServerSocketChannelImpl private (
       ensureOpen()
       if (localAddr != null) throw new AlreadyBoundException()
       if (unix) bindUnix(local)
-      else Net.bind(nfd, ipv6, Net.bindTarget(local, ipv6))
+      else Net.bind(nfd, family, Net.bindTarget(local, ipv6))
       Net.listen(
         nfd,
         if (backlog < 1) ServerSocketChannelImpl.DefaultBacklog else backlog

@@ -18,12 +18,7 @@ import org.scalanative.testsuite.utils.Platform
 
 import scala.scalanative.junit.utils.AssumesHelper._
 
-/* UnixDomainSocketAddress and socket channels of the UNIX family. */
-class UnixDomainSocketChannelTest {
-  import NetChannelTestUtils._
-
-  private def tempDir(): Path = Files.createTempDirectory("sn-uds")
-
+object UnixDomainSocketChannelTest {
   private def deleteTree(dir: Path): Unit = {
     val s = Files.list(dir)
     try s.forEach(p => Files.deleteIfExists(p))
@@ -31,35 +26,42 @@ class UnixDomainSocketChannelTest {
     Files.deleteIfExists(dir)
   }
 
-  private def entryCount(dir: Path): Long = {
-    val s = Files.list(dir)
-    try s.count()
-    finally s.close()
-  }
-
-  private def withDir[T](body: Path => T): T = {
-    val dir = tempDir()
+  def withDir[T](body: Path => T): T = {
+    val dir = Files.createTempDirectory("sn-uds")
     try body(dir)
     finally deleteTree(dir)
   }
 
-  private def unixServer(path: Path): ServerSocketChannel = {
+  def unixServer(path: Path): ServerSocketChannel = {
     val s = ServerSocketChannel.open(StandardProtocolFamily.UNIX)
     s.bind(UnixDomainSocketAddress.of(path))
     s
   }
 
-  private def withUnixPair[T](
-      body: (SocketChannel, SocketChannel) => T
-  ): T = withDir { dir =>
-    val path = dir.resolve("s")
-    val server = unixServer(path)
-    try {
+  def withUnixServer[T](body: ServerSocketChannel => T): T = withDir { dir =>
+    val server = unixServer(dir.resolve("s"))
+    try body(server)
+    finally server.close()
+  }
+
+  def withUnixPair[T](body: (SocketChannel, SocketChannel) => T): T =
+    withUnixServer { server =>
       val client = SocketChannel.open(server.getLocalAddress())
       val accepted = server.accept()
       try body(client, accepted)
       finally { client.close(); accepted.close() }
-    } finally server.close()
+    }
+}
+
+/* UnixDomainSocketAddress and socket channels of the UNIX family. */
+class UnixDomainSocketChannelTest {
+  import NetChannelTestUtils._
+  import UnixDomainSocketChannelTest._
+
+  private def entryCount(dir: Path): Long = {
+    val s = Files.list(dir)
+    try s.count()
+    finally s.close()
   }
 
   // Addresses
@@ -224,15 +226,9 @@ class UnixDomainSocketChannelTest {
     finally tcp.close()
   }
 
-  @Test def openWithUnixAddressPicksUnixFamily(): Unit = withDir { dir =>
-    val server = unixServer(dir.resolve("s"))
-    try {
-      val c = SocketChannel.open(server.getLocalAddress())
-      val a = server.accept()
-      try {
-        assertTrue(c.getRemoteAddress().isInstanceOf[UnixDomainSocketAddress])
-      } finally { c.close(); a.close() }
-    } finally server.close()
+  @Test def openWithUnixAddressPicksUnixFamily(): Unit = withUnixPair {
+    (c, _) =>
+      assertTrue(c.getRemoteAddress().isInstanceOf[UnixDomainSocketAddress])
   }
 
   @Test def socketAdapterIsUnsupported(): Unit = {
@@ -245,42 +241,34 @@ class UnixDomainSocketChannelTest {
   }
 
   @Test def nonBlockingAndSelector(): Unit = withUnixPair { (c, a) =>
-    val sel = Selector.open()
-    try {
+    withSelector { sel =>
       a.configureBlocking(false)
       assertEquals(0, a.read(ByteBuffer.allocate(1)))
       val key = a.register(sel, SelectionKey.OP_READ)
       c.write(bytes("x"))
-      assertEquals(1, sel.select(Bound))
-      assertTrue(key.isReadable())
+      awaitReady(sel, key, SelectionKey.OP_READ)
       assertEquals("x", string(readFully(a, 1)))
-    } finally sel.close()
+    }
   }
 
-  @Test def nonBlockingAcceptAndConnect(): Unit = withDir { dir =>
-    val server = unixServer(dir.resolve("s"))
-    val sel = Selector.open()
-    try {
+  @Test def nonBlockingAcceptAndConnect(): Unit = withUnixServer { server =>
+    withSelector { sel =>
       server.configureBlocking(false)
       assertNull(server.accept())
       val key = server.register(sel, SelectionKey.OP_ACCEPT)
       val c = SocketChannel.open(StandardProtocolFamily.UNIX)
-      c.configureBlocking(false)
-      val connected = c.connect(server.getLocalAddress())
-      if (!connected) {
-        val deadline = System.currentTimeMillis() + Bound
-        while (!c.finishConnect() && System.currentTimeMillis() < deadline)
-          Thread.sleep(5)
-      }
-      assertTrue(c.isConnected())
-      assertEquals(1, sel.select(Bound))
-      assertTrue(key.isAcceptable())
-      val a = server.accept()
-      assertNotNull(a)
-      assertTrue(a.isBlocking())
-      a.close()
-      c.close()
-    } finally { sel.close(); server.close() }
+      try {
+        c.configureBlocking(false)
+        if (!c.connect(server.getLocalAddress()))
+          eventually("finishConnect")(c.finishConnect())
+        assertTrue(c.isConnected())
+        awaitReady(sel, key, SelectionKey.OP_ACCEPT)
+        val a = server.accept()
+        assertNotNull(a)
+        assertTrue(a.isBlocking())
+        a.close()
+      } finally c.close()
+    }
   }
 
   @Test def closeWakesBlockedUnixRead(): Unit = withUnixPair { (_, a) =>
@@ -356,17 +344,11 @@ class UnixDomainSocketChannelTest {
     assumeMultithreadingIsEnabled()
     val size = 1 << 20
     val data = Array.tabulate[Byte](size)(i => (i * 31).toByte)
-    def drain(ch: SocketChannel): Array[Byte] = {
-      val in = ByteBuffer.allocate(size)
-      while (in.hasRemaining()) assertTrue(ch.read(in) > 0)
-      in.array()
-    }
     var fromA: Array[Byte] = null
-    val reader = new Blocked("reader")({ fromA = drain(b) })
+    val reader = new Blocked("reader")({ fromA = readFully(b, size).array() })
     val out = ByteBuffer.wrap(data)
     while (out.hasRemaining()) a.write(out)
-    reader.awaitDone()
-    assertNull(reader.failure)
+    reader.assertSucceeded()
     assertArrayEquals(data, fromA)
 
     val writer = new Blocked("writer")({
@@ -374,9 +356,8 @@ class UnixDomainSocketChannelTest {
       back.put(data).flip()
       while (back.hasRemaining()) b.write(back)
     })
-    assertArrayEquals(data, drain(a))
-    writer.awaitDone()
-    assertNull(writer.failure)
+    assertArrayEquals(data, readFully(a, size).array())
+    writer.assertSucceeded()
   }
 
   @Test def blockingChannelCanTurnNonBlocking(): Unit = withUnixPair { (a, b) =>
@@ -385,10 +366,9 @@ class UnixDomainSocketChannelTest {
     val buf = ByteBuffer.allocate(4)
     assertEquals(0, b.read(buf))
     assertEquals(2, a.write(ByteBuffer.wrap(Array[Byte](1, 2))))
-    val deadline = System.nanoTime() + Bound * 1000000L
-    while (buf.position() < 2 && System.nanoTime() < deadline) {
+    eventually("read") {
       assertTrue(b.read(buf) >= 0)
-      if (buf.position() < 2) Thread.sleep(1)
+      buf.position() >= 2
     }
     assertEquals(2, buf.position())
     assertEquals(0, b.read(buf))

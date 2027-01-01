@@ -9,19 +9,19 @@ import scala.scalanative.nio.net.Net
 /* The system-wide default provider. */
 private[channels] object DefaultSelectorProvider extends SelectorProvider {
 
-  /** The net-core family (Net.Family.Inet, ...) of a channel of `family`. */
-  private def familyOf(family: ProtocolFamily): Int = {
+  private def familyOf(family: ProtocolFamily): Net.Family = {
     Objects.requireNonNull(family, "'family' is null")
-    if (family == StandardProtocolFamily.INET) Net.Family.Inet
-    else if (family == StandardProtocolFamily.INET6) {
-      if (!Net.ipv6Available)
+    family match {
+      case StandardProtocolFamily.INET                       => Net.Family.Inet
+      case StandardProtocolFamily.INET6 if Net.ipv6Available => Net.Family.Inet6
+      case StandardProtocolFamily.INET6                      =>
         throw new UnsupportedOperationException("IPv6 not available")
-      Net.Family.Inet6
-    } else if (family == StandardProtocolFamily.UNIX) Net.Family.Unix
-    else
-      throw new UnsupportedOperationException(
-        s"Protocol family not supported: $family"
-      )
+      case StandardProtocolFamily.UNIX => Net.Family.Unix
+      case _                           =>
+        throw new UnsupportedOperationException(
+          s"Protocol family not supported: $family"
+        )
+    }
   }
 
   def openPipe(): Pipe = PipeImpl.open(this)

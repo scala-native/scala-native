@@ -2,14 +2,16 @@ package java.nio.channels
 
 import java.net.SocketOption
 
-import scala.scalanative.nio.net.{NetFd, NetOptions}
+import scala.scalanative.nio.net.{Net, NetFd, NetOptions}
 
 /* What SocketChannelImpl and ServerSocketChannelImpl share beyond
- * BlockingChannelSupport: socket options.
+ * BlockingChannelSupport: the address family and socket options.
  */
 private[channels] trait NetChannelSupport extends BlockingChannelSupport {
   protected def nfd: NetFd
-  protected def ipv6: Boolean
+  protected def family: Net.Family
+  protected final def ipv6: Boolean = family == Net.Family.Inet6
+  protected final def unix: Boolean = family == Net.Family.Unix
   protected def options: java.util.Set[SocketOption[_]]
 
   protected final def setOptionImpl[T](

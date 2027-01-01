@@ -7,7 +7,10 @@ import java.nio.channels.{
   UnsupportedAddressTypeException
 }
 import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.file.{Files, Path, Paths}
 import java.util.Objects
+import java.util.concurrent.ThreadLocalRandom
+import java.util.concurrent.locks.LockSupport
 
 import scala.scalanative.libc.LibcExt
 import scala.scalanative.libc.errno.errno
@@ -109,15 +112,13 @@ object Net {
     def of(ipv6: Boolean): Family = if (ipv6) Inet6 else Inet
   }
 
-  /** A new non-blocking, close-on-exec stream socket. */
-  def openStreamSocket(ipv6: Boolean): Int = openStreamSocket(Family.of(ipv6))
-
   /** A new non-blocking, close-on-exec stream socket of `family`. */
   def openStreamSocket(family: Family): Int = {
-    val af =
-      if (family == Family.Inet6) socket.AF_INET6
-      else if (family == Family.Unix) socket.AF_UNIX
-      else socket.AF_INET
+    val af = family match {
+      case Family.Inet  => socket.AF_INET
+      case Family.Inet6 => socket.AF_INET6
+      case Family.Unix  => socket.AF_UNIX
+    }
     val fd = rawSocket(af) // starts Winsock on Windows
     if (fd < 0) throw socketException("socket", lastError())
     try {
@@ -162,19 +163,18 @@ object Net {
    *  Windows, which has no `pipe(2)` a poller can wait on.
    */
   def openSocketPair(): (Int, Int) = {
-    // No socketpair on Windows: connect through a listener that lives only
-    // for this call, bound to a fresh name in the temporary directory. A
-    // connection from another process is dropped, not made the other end.
+    // Connected through a listener that lives only for this call, bound to a
+    // fresh name in the temporary directory. A connection from another process
+    // is dropped, not made the other end.
     val listener = new NetFd(openStreamSocket(Family.Unix))
-    var path: java.nio.file.Path = null
+    var path: Path = null
     try {
       path = bindTempUnix(listener)
       listen(listener, 1)
       val client = openStreamSocket(Family.Unix)
       try {
         val cfd = new NetFd(client) // never closed: it owns nothing then
-        if (!startConnect(cfd, Family.Unix, UnixDomainSocketAddress.of(path)))
-          finishConnect(cfd, blocking = true)
+        connect(cfd, Family.Unix, UnixDomainSocketAddress.of(path))
         (client, acceptOwnPeer(listener))
       } catch {
         case e: Throwable =>
@@ -185,7 +185,7 @@ object Net {
       listener.close()
       // Best effort: a stale name must not fail the call or leak the pair.
       if (path != null)
-        try java.nio.file.Files.deleteIfExists(path)
+        try Files.deleteIfExists(path)
         catch { case _: IOException => () }
     }
   }
@@ -206,18 +206,18 @@ object Net {
   }
 
   /** Binds a UNIX socket to a fresh name in the temporary directory. */
-  def bindTempUnix(nfd: NetFd): java.nio.file.Path = {
+  def bindTempUnix(nfd: NetFd): Path = {
     val dir = {
       val d = System.getProperty("jdk.net.unixdomain.tmpdir")
       if (d != null && d.nonEmpty) d else System.getProperty("java.io.tmpdir")
     }
-    val rnd = java.util.concurrent.ThreadLocalRandom.current()
+    val rnd = ThreadLocalRandom.current()
     var attempts = 0
-    var bound: java.nio.file.Path = null
+    var bound: Path = null
     while (bound == null) {
       // Short names: macOS temporary directories already take ~50 bytes.
       val name = "sn" + java.lang.Long.toHexString(rnd.nextLong() >>> 16)
-      val path = java.nio.file.Paths.get(dir, Array(name))
+      val path = Paths.get(dir, Array(name))
       try {
         bind(nfd, Family.Unix, UnixDomainSocketAddress.of(path)); bound = path
       } catch { case _: BindException if attempts < 16 => attempts += 1 }
@@ -325,23 +325,19 @@ object Net {
   // Bytes before sun_path: sun_len/sun_family.
   private final val SunPathOffset = 2
 
-  /** The bytes of a UNIX socket path; a path that does not fit `sun_path` fails
-   *  with `SocketException` (never truncated).
+  /** Encodes `u` into `sa`, NUL-ended; returns its length. A path that does not
+   *  fit `sun_path` fails with `SocketException` (never truncated).
    */
-  def unixPath(u: UnixDomainSocketAddress): Array[Byte] = {
-    val raw = u.getPath().toString().getBytes(UTF_8)
-    if (raw.length >= sunPathSize)
+  private def encodeUnix(
+      u: UnixDomainSocketAddress,
+      sa: Ptr[sockaddr_storage]
+  ): socklen_t = {
+    val path = u.getPath().toString().getBytes(UTF_8)
+    if (path.length >= sunPathSize)
       throw new SocketException(
-        s"Unix domain path too long (${raw.length} bytes, at most " +
+        s"Unix domain path too long (${path.length} bytes, at most " +
           s"${sunPathSize - 1}): ${u.getPath()}"
       )
-    raw
-  }
-
-  /** Encodes a `sockaddr_un` with `path` (from [[unixPath]]) into `sa`; returns
-   *  its length. `sun_path` stays NUL-ended.
-   */
-  def encodeUnix(path: Array[Byte], sa: Ptr[sockaddr_storage]): socklen_t = {
     memset(sa, 0, sizeof[sockaddr_storage])
     val sun = sa.asInstanceOf[Ptr[un.sockaddr_un]]
     val len = SunPathOffset + path.length + 1
@@ -355,7 +351,7 @@ object Net {
   /** Decodes the `sockaddr_un` of `len` bytes in `sa`. An unnamed socket (no
    *  path, or Linux's abstract names, which start with NUL) has the empty path.
    */
-  def decodeUnix(
+  private def decodeUnix(
       sa: Ptr[sockaddr_storage],
       len: Int
   ): UnixDomainSocketAddress = {
@@ -415,7 +411,7 @@ object Net {
       family: Family,
       sa: Ptr[sockaddr_storage]
   ): socklen_t = addr match {
-    case u: UnixDomainSocketAddress => encodeUnix(unixPath(u), sa)
+    case u: UnixDomainSocketAddress => encodeUnix(u, sa)
     case isa: InetSocketAddress     => encode(isa, family == Family.Inet6, sa)
     case _ => throw new UnsupportedAddressTypeException()
   }
@@ -473,7 +469,6 @@ object Net {
 
   private def socketAddressOf(fd: Int): SocketAddress = {
     val sa = stackalloc[sockaddr_storage]()
-    memset(sa, 0, sizeof[sockaddr_storage])
     val len = stackalloc[socklen_t]()
     !len = sizeof[sockaddr_storage].toUInt
     if (socket.getsockname(fd, generic(sa), len) != 0)
@@ -501,44 +496,59 @@ object Net {
       throw socketException("listen", lastError())
   }
 
-  def startConnect(
-      nfd: NetFd,
-      ipv6: Boolean,
-      isa: InetSocketAddress
-  ): Boolean = startConnect(nfd, Family.of(ipv6), isa)
-
   /** Starts a connect; true when it completed at once, false when pending. On
-   *  Linux a UNIX connect to a full backlog fails with `EAGAIN`, with no
-   *  readiness to wait for: non-blocking, a `ConnectException`, like a refused
-   *  connection; `blocking`, retried every millisecond until `deadlineNanos`.
+   *  Linux a UNIX connect to a full backlog fails with a `ConnectException`,
+   *  like a refused connection.
    */
-  def startConnect(
+  def startConnect(nfd: NetFd, family: Family, addr: SocketAddress): Boolean =
+    connectOnce(nfd, family, addr) match {
+      case ConnectStart.BacklogFull => throw connectException(EAGAIN)
+      case started                  => started == ConnectStart.Connected
+    }
+
+  /** Connects, waiting until `deadlineNanos`, then `SocketTimeoutException`.
+   *  Nothing reports space in a full UNIX backlog, so that wait retries every
+   *  millisecond.
+   */
+  def connect(
       nfd: NetFd,
       family: Family,
       addr: SocketAddress,
-      blocking: Boolean = false,
       deadlineNanos: Long = NoDeadline
-  ): Boolean = {
-    var result = -1
-    while (result < 0) {
-      result = nfd.use { fd =>
-        val sa = stackalloc[sockaddr_storage]()
-        val len = encodeAny(addr, family, sa)
-        if (NonBlocking.connect(fd, generic(sa), len) == 0) 1
-        else {
-          val err = lastError()
-          // After EINTR the connection is still being established.
-          if (connecting(err)) 0
-          else if (blocking && err == EAGAIN && family == Family.Unix) -1
-          else throw connectException(err)
-        }
-      }
-      if (result < 0) {
-        checkDeadline(deadlineNanos, "Connect timed out")
-        java.util.concurrent.locks.LockSupport.parkNanos(1000000L)
-      }
+  ): Unit = {
+    var started = connectOnce(nfd, family, addr)
+    while (started == ConnectStart.BacklogFull) {
+      checkDeadline(deadlineNanos, "Connect timed out")
+      LockSupport.parkNanos(1000000L)
+      started = connectOnce(nfd, family, addr)
     }
-    result == 1
+    if (started == ConnectStart.Pending)
+      finishConnect(nfd, blocking = true, deadlineNanos)
+  }
+
+  /** What one `connect` call did. */
+  private type ConnectStart = Int
+  private object ConnectStart {
+    final val Pending = 0
+    final val Connected = 1
+    final val BacklogFull = 2 // UNIX sockets on Linux: not started
+  }
+
+  private def connectOnce(
+      nfd: NetFd,
+      family: Family,
+      addr: SocketAddress
+  ): ConnectStart = nfd.use { fd =>
+    val sa = stackalloc[sockaddr_storage]()
+    val len = encodeAny(addr, family, sa)
+    if (NonBlocking.connect(fd, generic(sa), len) == 0) ConnectStart.Connected
+    else {
+      val err = lastError()
+      // After EINTR the connection is still being established.
+      if (connecting(err)) ConnectStart.Pending
+      else if (err == EAGAIN && family == Family.Unix) ConnectStart.BacklogFull
+      else throw connectException(err)
+    }
   }
 
   /** A non-blocking connect is under way; Winsock says so with `EWOULDBLOCK`.
@@ -650,7 +660,6 @@ object Net {
   /** The accepted connection, `null` after `EAGAIN`, or [[RetryAccept]]. */
   private def acceptOnce(fd: Int): Accepted = {
     val sa = stackalloc[sockaddr_storage]()
-    memset(sa, 0, sizeof[sockaddr_storage])
     val len = stackalloc[socklen_t]()
     !len = sizeof[sockaddr_storage].toUInt
     val newFd =
@@ -775,6 +784,9 @@ object Net {
     }
   }
 
+  // Whether the ends of a Pipe are sockets (see openSocketPair).
+  @inline private def pipeIsSocket: Boolean = isWindows
+
   /** A read result: -1 at end of stream, 0 when non-blocking and empty. */
   private def readResult(rc: Long): Long =
     if (rc == WouldBlock) 0L else if (rc == 0L) -1L else rc
@@ -793,10 +805,9 @@ object Net {
   ): Int =
     readLoop(nfd, buf, len, blocking, isSocket = true, deadlineNanos)
 
-  /** [[read]] for a descriptor that is not a socket (a pipe), with `read(2)`.
-   */
+  /** [[read]] for a pipe end, with `read(2)`; on Windows pipes are sockets. */
   def readFd(nfd: NetFd, buf: Ptr[Byte], len: Int, blocking: Boolean): Int =
-    readLoop(nfd, buf, len, blocking, isSocket = false, NoDeadline)
+    readLoop(nfd, buf, len, blocking, isSocket = pipeIsSocket, NoDeadline)
 
   private def readLoop(
       nfd: NetFd,
@@ -937,11 +948,11 @@ object Net {
       done += write(nfd, buf + done, len - done, blocking = true)
   }
 
-  /** [[write]] for a descriptor that is not a socket (a pipe), with `write(2)`;
-   *  it raises no SIGPIPE (see [[FdIO]]).
+  /** [[write]] for a pipe end, with `write(2)`; on Windows pipes are sockets.
+   *  It raises no SIGPIPE (see [[FdIO]]).
    */
   def writeFd(nfd: NetFd, buf: Ptr[Byte], len: Int, blocking: Boolean): Int =
-    writeLoop(nfd, buf, len, blocking, isSocket = false)
+    writeLoop(nfd, buf, len, blocking, isSocket = pipeIsSocket)
 
   private def writeLoop(
       nfd: NetFd,
@@ -1037,8 +1048,8 @@ object Net {
       blocking: Boolean
   ): Long = writevLoop(nfd, addrs, lens, count, blocking, isSocket = true)
 
-  /** [[writev]] for a descriptor that is not a socket (a pipe), with
-   *  `writev(2)`; it raises no SIGPIPE (see [[FdIO]]).
+  /** [[writev]] for a pipe end, with `writev(2)`; on Windows pipes are sockets.
+   *  It raises no SIGPIPE (see [[FdIO]]).
    */
   def writevFd(
       nfd: NetFd,
@@ -1046,7 +1057,8 @@ object Net {
       lens: Array[Int],
       count: Int,
       blocking: Boolean
-  ): Long = writevLoop(nfd, addrs, lens, count, blocking, isSocket = false)
+  ): Long =
+    writevLoop(nfd, addrs, lens, count, blocking, isSocket = pipeIsSocket)
 
   private def writevLoop(
       nfd: NetFd,

@@ -105,10 +105,14 @@ class NetFdTest {
    */
   private def socketReader(nfd: NetFd): Blocked =
     new Blocked("socket-reader")(nfd.use { _ =>
-      val buf = stdlib.malloc(1)
-      try fail(s"read returned ${Net.read(nfd, buf, 1, blocking = true)}")
-      finally stdlib.free(buf)
+      fail(s"read returned ${readSocket(nfd)}")
     })
+
+  private def readSocket(nfd: NetFd): Int = {
+    val buf = stdlib.malloc(1)
+    try Net.read(nfd, buf, 1, blocking = true)
+    finally stdlib.free(buf)
+  }
 
   @Test def closeEndsBlockingSocketRead(): Unit = {
     assumeTrue("needs threads", isMultithreadingEnabled)
@@ -147,27 +151,21 @@ class NetFdTest {
     assumeTrue("needs threads", isMultithreadingEnabled)
     val (a, b) = Net.openSocketPair()
     val nfd = new NetFd(a)
-    val peer = new NetFd(b)
     try {
       nfd.enterBlockingMode()
       assertTrue("blocking mode", nfd.inBlockingMode)
       @volatile var got = -100
-      val reader = new Blocked("socket-reader")(nfd.use { _ =>
-        val buf = stdlib.malloc(1)
-        try got = Net.read(nfd, buf, 1, blocking = true)
-        finally stdlib.free(buf)
-      })
+      val reader =
+        new Blocked("socket-reader")(nfd.use { _ => got = readSocket(nfd) })
       Thread.sleep(100) // into recv
       nfd.leaveBlockingModeIfOpen()
       assertFalse("blocking mode", nfd.inBlockingMode)
-      val out = stdlib.malloc(1)
-      try peer.use(_ => assertEquals(1, Net.write(peer, out, 1, true)))
-      finally stdlib.free(out)
+      IOTestUtils.writeByte(b)
       reader.assertSucceeded()
       assertEquals(1, got)
     } finally {
       nfd.close()
-      peer.close()
+      Net.closeFd(b)
     }
   }
 }

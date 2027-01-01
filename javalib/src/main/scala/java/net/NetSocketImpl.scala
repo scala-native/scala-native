@@ -43,7 +43,7 @@ private[net] final class NetSocketImpl(server: Boolean)
       throw new IOException("Datagram sockets are not supported by Socket")
     if (nfd != null) throw new SocketException("Already created")
     val v6 = Net.ipv6Available
-    val fdNum = Net.openStreamSocket(v6)
+    val fdNum = Net.openStreamSocket(Net.Family.of(v6))
     if (server) Net.reuseListenerAddress(fdNum)
     install(fdNum, v6)
   }
@@ -147,8 +147,7 @@ private[net] final class NetSocketImpl(server: Boolean)
       locked(readLock) {
         locked(writeLock) {
           val deadline = Net.deadline(timeout)
-          if (!Net.startConnect(n, ipv6, target))
-            Net.finishConnect(n, blocking = true, deadline)
+          Net.connect(n, Net.Family.of(ipv6), target, deadline)
           this.address = target.getAddress
           this.port = target.getPort
           this.localport = Net.localAddress(n).getPort
