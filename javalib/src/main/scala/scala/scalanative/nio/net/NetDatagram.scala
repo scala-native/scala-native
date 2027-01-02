@@ -495,8 +495,8 @@ object NetDatagram {
 
   /** Puts a new socket bound to `local`, with the same options, behind `nfd`;
    *  `prepare` may set up more on it. The port is never free meanwhile: both
-   *  sockets hold it, by SO_REUSEPORT. The caller excludes every other
-   *  operation. Not on Windows.
+   *  sockets hold it, by SO_REUSEPORT. If it fails, `nfd` keeps its socket as
+   *  it was. The caller excludes every other operation. For Apple and the BSDs.
    */
   def replaceSocket(
       nfd: NetFd,

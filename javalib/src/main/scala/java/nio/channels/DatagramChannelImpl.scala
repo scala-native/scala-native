@@ -168,23 +168,21 @@ private[channels] final class DatagramChannelImpl private (
 
   /* The channel keeps the address it had before connect. Linux unbinds the
    * port unless bind(2) named one, so it is bound again. Apple and the BSDs
-   * move the socket to the wildcard address, where it would receive from every
-   * interface, and cannot bind it again: see restoreAddress.
+   * would move the socket to the wildcard address, where it receives from every
+   * interface, and not bind it again, so it is replaced instead.
    */
   def disconnect(): DatagramChannel = {
     locked(readLock) {
       locked(writeLock) {
         locked(stateLock) {
           if (isOpen() && remoteAddr != null) {
-            NetDatagram.disconnect(nfd, family)
+            val before = boundBeforeConnect
+            if (losesAddress(before)) replaceSocket(before)
+            else NetDatagram.disconnect(nfd, family)
             remoteAddr = null
             val now = Net.localAddress(nfd)
-            localAddr = now
-            val before = boundBeforeConnect
             if (now.getPort == 0 && before != null) bindTo(before)
-            else if (before != null && now.getAddress.isAnyLocalAddress() &&
-                !before.getAddress.isAnyLocalAddress())
-              restoreAddress(before)
+            else localAddr = now
           }
         }
       }
@@ -192,16 +190,20 @@ private[channels] final class DatagramChannelImpl private (
     this
   }
 
-  /* Puts a new socket bound to `local`, with the options and memberships of
-   * the old one, behind the channel's descriptor. Datagrams still queued are
-   * dropped. Under all three locks.
+  private def losesAddress(bound: InetSocketAddress): Boolean =
+    if (isLinux || isWindows) false
+    else bound != null && !bound.getAddress.isAnyLocalAddress()
+
+  /* Puts a new, unconnected socket bound to `local`, with the options and
+   * memberships of the old one, behind the channel's descriptor. Datagrams
+   * still queued are dropped. If it fails, the channel stays connected. Under
+   * all three locks.
    */
-  private def restoreAddress(local: InetSocketAddress): Unit =
+  private def replaceSocket(local: InetSocketAddress): Unit =
     if (!isWindows) {
       NetDatagram.replaceSocket(nfd, family, local) { next =>
         memberships.forEach(rejoin(next, _))
       }
-      localAddr = Net.localAddress(nfd)
       SelectorImpl.descriptorReplaced(this)
     }
 
