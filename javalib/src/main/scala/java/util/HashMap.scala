@@ -319,8 +319,28 @@ class HashMap[K, V](initialCapacity: Int, loadFactor: Float)
     if (modCount != expectedModCount)
       throw new ConcurrentModificationException()
 
-  override def clone(): AnyRef =
-    new HashMap[K, V](this)
+  override def clone(): AnyRef = {
+    val result = super.clone().asInstanceOf[HashMap[K, V]]
+    result.copyNodesOf(this)
+    result
+  }
+
+  /** Gives a fresh shallow clone of `original` its own table and nodes.
+   *
+   *  Overridden in LinkedHashMap, which also has to rebuild its ordered list.
+   */
+  private[util] def copyNodesOf(original: HashMap[K, V]): Unit = {
+    table = new Array[Node[K, V]](tableSizeFor(original.contentSize))
+    threshold = newThreshold(table.length)
+    contentSize = 0
+    modCount = 0
+
+    val iter = original.nodeIterator()
+    while (iter.hasNext()) {
+      val node = iter.next()
+      put0(node.key, node.value, node.hash, ifAbsent = false)
+    }
+  }
 
   // Elementary operations
 

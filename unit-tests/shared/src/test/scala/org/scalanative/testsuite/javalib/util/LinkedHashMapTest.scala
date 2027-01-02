@@ -194,6 +194,49 @@ abstract class LinkedHashMapTest extends HashMapTest {
     for ((value, index) <- lhm.values().toScalaSeq.zipWithIndex)
       assertEquals(expectedValue(index), value)
   }
+
+  @Test def cloneShouldKeepOrderAndSizeLimit(): Unit = {
+    def keys(map: ju.LinkedHashMap[jl.Integer, String]): im.List[Int] =
+      map.keySet().toScalaSeq.map(_.intValue()).toList
+
+    val lhm = factory.empty[jl.Integer, String]
+    (0 until 100).foreach(key => lhm.put(key, s"elem $key"))
+    lhm.get(60)
+    val originalKeys = keys(lhm)
+
+    val copy = lhm.clone().asInstanceOf[ju.LinkedHashMap[jl.Integer, String]]
+    assertEquals(originalKeys, keys(copy))
+
+    copy.get(70)
+    copy.put(100, "elem 100")
+    val afterGet =
+      if (accessOrder) originalKeys.filter(_ != 70) :+ 70
+      else originalKeys
+    val expectedKeys =
+      (afterGet :+ 100).takeRight(withSizeLimit.getOrElse(101))
+    assertEquals(expectedKeys, keys(copy))
+    assertEquals(originalKeys, keys(lhm))
+  }
+
+  @Test def cloneShouldNotCallRemoveEldestEntry(): Unit = {
+    var calls = 0
+    val lhm = new ju.LinkedHashMap[jl.Integer, String](16, 0.75f, accessOrder) {
+      override protected def removeEldestEntry(
+          eldest: ju.Map.Entry[jl.Integer, String]
+      ): Boolean = {
+        calls += 1
+        false
+      }
+    }
+    (0 until 20).foreach(key => lhm.put(key, s"elem $key"))
+    assertEquals(20, calls)
+
+    val copy = lhm.clone().asInstanceOf[ju.LinkedHashMap[jl.Integer, String]]
+    assertEquals(20, calls)
+    assertEquals(20, copy.size())
+    copy.put(20, "elem 20")
+    assertEquals(21, calls)
+  }
 }
 
 class LinkedHashMapFactory(
