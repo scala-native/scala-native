@@ -133,6 +133,12 @@ object NirMiMaPlugin extends AutoPlugin {
   private val moduleFilters: Map[String, Seq[String]] = Map(
     // Internal contract between the runtime and its C code
     "nativelib" -> Seq("scala.scalanative.runtime.*"),
+    // size_t arguments and results were declared as CInt
+    "posixlib" -> Seq(
+      "scala.scalanative.posix.string*.memmem",
+      "scala.scalanative.posix.string*.strlcat",
+      "scala.scalanative.posix.string*.strlcpy"
+    ),
     // BOOL arguments were passed as i1 (Boolean), read as garbage int32
     "windowslib" -> Seq(
       "scala.scalanative.windows.HandleApi$.DuplicateHandle",

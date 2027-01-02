@@ -35,16 +35,16 @@ import scala.scalanative.unsafe._
   /** CX - The Open Group Base Specifications Issue 8 */
   def memmem(
       haystack: CVoidPtr,
-      haystacklen: CInt,
+      haystacklen: size_t,
       needle: CVoidPtr,
-      needlelen: CInt
+      needlelen: size_t
   ): CVoidPtr = extern
 
   /** CX */
-  def stpcpy(dest: CString, src: CString): CVoidPtr = extern
+  def stpcpy(dest: CString, src: CString): CString = extern
 
   /** CX */
-  def stpncpy(dest: CString, src: CString, n: size_t): CVoidPtr = extern
+  def stpncpy(dest: CString, src: CString, n: size_t): CString = extern
 
   /** CX */
   def strcoll_l(s1: CString, s2: CString, locale: locale_t): CInt = extern
@@ -55,14 +55,32 @@ import scala.scalanative.unsafe._
   /** CX */
   def strerror_l(errnum: CInt, locale: locale_t): CString = extern
 
+  /* glibc exports the GNU strerror_r, which returns a char pointer and
+   * need not fill buf, under the plain symbol name. Bridge through C to
+   * reach the POSIX variant everywhere.
+   */
   /** CX */
+  @name("scalanative_strerror_r")
+  @define("__SCALANATIVE_POSIX_STRING")
   def strerror_r(errnum: CInt, buf: CString, buflen: size_t): CInt = extern
 
-  /** CX - The Open Group Base Specifications Issue 8 */
-  def strlcat(dst: CString, src: CString, dstsize: size_t): CInt = extern
+  @deprecated(
+    "Binary compatibility: code compiled against 0.5.14 links to this extern name.",
+    "0.5.15"
+  )
+  @name("strerror_r")
+  private[posix] def _strerror_r(
+      errnum: CInt,
+      buf: CString,
+      buflen: size_t
+  ): CInt =
+    externRedirect(strerror_r(errnum, buf, buflen))
 
   /** CX - The Open Group Base Specifications Issue 8 */
-  def strlcpy(dst: CString, src: CString, dstsize: size_t): CInt = extern
+  def strlcat(dst: CString, src: CString, dstsize: size_t): size_t = extern
+
+  /** CX - The Open Group Base Specifications Issue 8 */
+  def strlcpy(dst: CString, src: CString, dstsize: size_t): size_t = extern
 
   /** CX */
   def strndup(s: CString, n: size_t): CString = extern
