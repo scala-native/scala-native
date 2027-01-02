@@ -4,6 +4,7 @@ import java.io.IOException
 import java.net._
 import java.nio.channels.DatagramChannel
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicInteger
 
 import org.junit.Assert._
 import org.junit.Assume._
@@ -246,6 +247,36 @@ class MulticastSocketDeliveryTest {
           j.finish()
           if (j.failure != null) throw j.failure
         }
+      } finally rx.close()
+    }
+  }
+
+  @Test def concurrentJoinAndLeaveOfOneGroup(): Unit = {
+    assumeMultithreadingIsEnabled()
+    val ni = assumeIface()
+    val g = new InetSocketAddress(group(), 0)
+    def onlyOneSucceeds(what: String)(op: => Unit): Unit = {
+      // Spins: threads woken by a latch start too far apart to race.
+      val waiting = new AtomicInteger(4)
+      val calls = (1 to 4).map { _ =>
+        new Outcome({
+          waiting.decrementAndGet()
+          while (waiting.get() > 0) Thread.`yield`()
+          op
+        })
+      }
+      calls.foreach(_.finish())
+      val failures = calls.map(_.failure).filter(_ != null)
+      failures.foreach { e =>
+        if (!e.isInstanceOf[SocketException]) throw e
+      }
+      assertEquals(what, 3, failures.size)
+    }
+    (1 to 200).foreach { _ =>
+      val rx = new MulticastSocket(0)
+      try {
+        onlyOneSucceeds("failed joins")(rx.joinGroup(g, ni))
+        onlyOneSucceeds("failed leaves")(rx.leaveGroup(g, ni))
       } finally rx.close()
     }
   }

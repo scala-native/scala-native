@@ -320,8 +320,6 @@ private[channels] final class DatagramSocketAdapter(
   ): Unit = {
     val g = groupOf(mcastaddr)
     val ni = interfaceFor(netIf)
-    if (ch.socketMembership(g, ni) != null)
-      throw new SocketException("Already a member of the group")
     mapped {
       val c = ch
       try onChannel(_.socketJoin(g, ni))
@@ -357,9 +355,7 @@ private[channels] final class DatagramSocketAdapter(
   ): Unit = {
     val g = groupOf(mcastaddr)
     val ni = interfaceFor(netIf)
-    val k = ch.socketMembership(g, ni)
-    if (k == null) throw new SocketException("Not a member of the group")
-    k.drop()
+    ch.socketLeave(g, ni)
   }
 
   // ---------------------------------------------------------------------------

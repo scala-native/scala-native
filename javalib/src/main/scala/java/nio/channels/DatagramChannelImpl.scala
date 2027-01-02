@@ -231,18 +231,34 @@ private[channels] final class DatagramChannelImpl private (
       useBlockingModeIfPlatform()
     }
 
-  /** join() where a null interface lets the system choose one. */
+  /** join() for a socket: a null interface lets the system choose one, and an
+   *  existing membership is an error.
+   */
   private[channels] def socketJoin(
       group: InetAddress,
       interf: NetworkInterface
-  ): MembershipKey = joinImpl(group, interf, null)
+  ): Unit = locked(stateLock) {
+    if (anySourceMembership(group, interf) != null)
+      throw new SocketException("Already a member of the group")
+    joinImpl(group, interf, null)
+  }
 
-  /** The any-source membership of `group` on `interf`, or null. */
-  private[channels] def socketMembership(
+  /** Drops the any-source membership of `group` on `interf`, or fails. */
+  private[channels] def socketLeave(
       group: InetAddress,
       interf: NetworkInterface
-  ): MembershipKey = locked(stateLock) {
-    var found: MembershipKey = null
+  ): Unit = locked(stateLock) {
+    val key = anySourceMembership(group, interf)
+    if (key == null) throw new SocketException("Not a member of the group")
+    dropKey(key)
+  }
+
+  // Under stateLock.
+  private def anySourceMembership(
+      group: InetAddress,
+      interf: NetworkInterface
+  ): MembershipKeyImpl = {
+    var found: MembershipKeyImpl = null
     memberships.forEach { k =>
       if (sameAddress(k.group(), group) && k.networkInterface() == interf &&
           k.sourceAddress() == null) found = k
