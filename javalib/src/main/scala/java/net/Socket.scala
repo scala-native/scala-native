@@ -417,7 +417,7 @@ object Socket {
     else newImpl()
 
   /** Closes `c` because of `e`, which takes any failure as suppressed. */
-  private[net] def closeAfter(e: Throwable, c: Closeable): Unit =
+  private[java] def closeAfter(e: Throwable, c: Closeable): Unit =
     try c.close()
     catch { case s: IOException => e.addSuppressed(s) }
 
@@ -431,9 +431,10 @@ object Socket {
     defaultImpl()
   }
 
-  private[net] def checkPort(port: Int): Unit =
+  private[java] def checkPort(port: Int): Int =
     if (port < 0 || port > 65535)
       throw new IllegalArgumentException(s"Port out of range: $port")
+    else port
 
   private lazy val wildcard: InetAddress =
     InetAddress.getByAddress("0.0.0.0", new Array[Byte](4))

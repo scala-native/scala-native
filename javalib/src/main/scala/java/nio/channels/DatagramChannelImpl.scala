@@ -9,7 +9,9 @@ import java.util.concurrent.locks.ReentrantLock
 import scala.scalanative.meta.LinktimeInfo.{isLinux, isMac, isWindows}
 import scala.scalanative.nio.SelectorWait
 import scala.scalanative.nio.net.{Net, NetDatagram, NetFd, NetOptions}
+import scala.scalanative.runtime.ByteArray
 import scala.scalanative.runtime.io.EventQueue
+import scala.scalanative.unsafe.Ptr
 
 /* A UDP channel over the net core (scala.scalanative.nio.net).
  *
@@ -26,6 +28,7 @@ private[channels] final class DatagramChannelImpl private (
 ) extends DatagramChannel(provider)
     with BlockingChannelSupport
     with SelChImpl {
+  import DatagramChannelImpl.sameAddress
 
   private val readLock = new ReentrantLock()
   private val writeLock = new ReentrantLock()
@@ -126,12 +129,208 @@ private[channels] final class DatagramChannelImpl private (
   def supportedOptions(): java.util.Set[SocketOption[_]] =
     NetDatagram.options
 
-  // The DatagramSocket adapter comes with java.net.DatagramSocket on the net
-  // core.
-  def socket(): DatagramSocket =
-    throw new UnsupportedOperationException(
-      "DatagramChannel.socket() is not yet supported"
-    )
+  @volatile private var adapter: DatagramSocketAdapter = null
+
+  def socket(): DatagramSocket = {
+    var a = adapter
+    if (a == null) locked(stateLock) {
+      a = adapter
+      if (a == null) {
+        a = new DatagramSocketAdapter(this, channelRules = true)
+        adapter = a
+      }
+    }
+    a
+  }
+
+  // ---------------------------------------------------------------------------
+  // For DatagramSocketAdapter: `channelRules` makes a call a channel operation;
+  // without, it is a plain blocking call.
+
+  private[channels] def boundAddress: InetSocketAddress = localAddr
+
+  // The peer; kept after close.
+  private[channels] def peerAddress: InetSocketAddress = remoteAddr
+
+  private[channels] def multicastInterface: NetworkInterface = multicastIf
+
+  @inline private def socketOp[T](lock: ReentrantLock, channelRules: Boolean)(
+      body: => T
+  ): T = {
+    ensureOpen()
+    if (channelRules) {
+      if (!isBlocking()) throw new IllegalBlockingModeException()
+      blockingOp(lock)(body)
+    } else locked(lock)(body)
+  }
+
+  @inline private def arrayPtr(b: Array[Byte], off: Int, len: Int): Ptr[Byte] =
+    if (len == 0) null else b.asInstanceOf[ByteArray].at(off)
+
+  /** Receives one datagram into `p` (at most `len` bytes), waiting until
+   *  `deadline` (see `Net.deadline`), which is evaluated once it is this
+   *  thread's turn to receive.
+   */
+  private[channels] def socketReceive(
+      p: DatagramPacket,
+      len: Int,
+      deadline: => Long,
+      channelRules: Boolean
+  ): Unit = socketOp(readLock, channelRules) {
+    ensureBound()
+    val ptr = arrayPtr(p.getData(), p.getOffset(), len)
+    val r = received
+    NetDatagram.receive(nfd, ptr, len, blocking = true, r, deadline)
+    p.setReceived(r.count, r.source.asInstanceOf[InetSocketAddress])
+  }
+
+  /** Sends `p`, whose monitor the caller holds. Connected, it goes to the peer:
+   *  a packet without an address gets the peer's, one with another address is
+   *  rejected.
+   */
+  private[channels] def socketSend(
+      p: DatagramPacket,
+      channelRules: Boolean
+  ): Unit = socketOp(writeLock, channelRules) {
+    val peer = remoteAddr
+    val dest =
+      if (p.getAddress() == null) {
+        if (peer == null) throw new IllegalArgumentException("Address not set")
+        p.setAddress(peer.getAddress)
+        p.setPort(peer.getPort)
+        null
+      } else {
+        val to = new InetSocketAddress(p.getAddress(), p.getPort())
+        if (peer == null)
+          withMulticastScope(NetDatagram.checkTarget(to, family))
+        else if (InetSocketAddress.sameEndpoint(Net.connectTarget(to), peer))
+          null
+        else
+          throw new IllegalArgumentException(
+            "Connected address and packet address differ"
+          )
+      }
+    ensureBound()
+    val len = p.getLength()
+    val ptr = arrayPtr(p.getData(), p.getOffset(), len)
+    NetDatagram.send(nfd, ptr, len, dest, family, blocking = true)
+  }
+
+  /** connect(); without channel rules a pending interrupt does not close the
+   *  channel.
+   */
+  private[channels] def socketConnect(
+      remote: SocketAddress,
+      channelRules: Boolean
+  ): Unit =
+    if (channelRules) connect(remote)
+    else {
+      val target = Net.connectTarget(NetDatagram.checkTarget(remote, family))
+      ensureOpen()
+      locked(readLock)(connectLocked(target))
+      useBlockingModeIfPlatform()
+    }
+
+  /** join() for a socket: a null interface lets the system choose one, and an
+   *  existing membership is an error.
+   */
+  private[channels] def socketJoin(
+      group: InetAddress,
+      interf: NetworkInterface
+  ): Unit = locked(stateLock) {
+    if (anySourceMembership(group, interf) != null)
+      throw new SocketException("Already a member of the group")
+    joinImpl(group, interf, null)
+  }
+
+  /** Drops the any-source membership of `group` on `interf`, or fails. */
+  private[channels] def socketLeave(
+      group: InetAddress,
+      interf: NetworkInterface
+  ): Unit = locked(stateLock) {
+    val key = anySourceMembership(group, interf)
+    if (key == null) throw new SocketException("Not a member of the group")
+    dropKey(key)
+  }
+
+  // Under stateLock.
+  private def anySourceMembership(
+      group: InetAddress,
+      interf: NetworkInterface
+  ): MembershipKeyImpl = {
+    var found: MembershipKeyImpl = null
+    memberships.forEach { k =>
+      if (sameAddress(k.group(), group) && k.networkInterface() == interf &&
+          k.sourceAddress() == null) found = k
+    }
+    found
+  }
+
+  /** Hands over to an IPv4 channel with the same binding and options that has
+   *  joined `group`: FreeBSD before 16 cannot join IPv4 groups on IPv6 sockets,
+   *  see ip6(4). `publish` gets the new channel before this one closes, so an
+   *  operation that fails here as closed can run there. Datagrams queued here
+   *  are lost. Returns false, with nothing changed, if connected, a member of a
+   *  group or bound to an IPv6 address, or if the new channel cannot join.
+   */
+  private[channels] def handOverToIPv4(
+      group: InetAddress,
+      interf: NetworkInterface
+  )(publish: DatagramChannelImpl => Unit): Boolean = {
+    val next = locked(stateLock) {
+      val bound = localAddr
+      val canMove = ipv6 && remoteAddr == null && memberships.isEmpty() &&
+        (bound == null || bound.getAddress.isAnyLocalAddress() ||
+        bound.getAddress.isInstanceOf[Inet4Address])
+      val ch = if (canMove) ipv4Copy(bound, group, interf) else null
+      if (ch != null) {
+        publish(ch)
+        nfd.close() // operations waiting for stateLock fail as closed
+      }
+      ch
+    }
+    if (next != null) {
+      if (!isOpen()) next.close() // closed meanwhile
+      close()
+    }
+    next != null
+  }
+
+  // Under stateLock.
+  private def ipv4Copy(
+      bound: InetSocketAddress,
+      group: InetAddress,
+      interf: NetworkInterface
+  ): DatagramChannelImpl = {
+    import StandardSocketOptions.{IP_MULTICAST_IF, SO_REUSEPORT}
+    def copy[T](name: SocketOption[T], to: DatagramChannelImpl): Unit =
+      if (name != IP_MULTICAST_IF || multicastIf != null)
+        to.setOption(name, getOption(name))
+
+    val shared = getOption(SO_REUSEPORT)
+    val ch = DatagramChannelImpl.open(provider, Net.Family.Inet)
+    try {
+      NetDatagram.options.forEach(copy(_, ch))
+      if (bound != null) {
+        // For a moment both sockets have the port.
+        setOption(SO_REUSEPORT, java.lang.Boolean.TRUE)
+        ch.setOption(SO_REUSEPORT, java.lang.Boolean.TRUE)
+        ch.bind(
+          if (bound.getAddress.isAnyLocalAddress())
+            Net.anyAddress(ipv6 = false, bound.getPort)
+          else bound
+        )
+      }
+      ch.setOption(SO_REUSEPORT, shared)
+      ch.socketJoin(group, interf)
+      ch
+    } catch {
+      case _: Exception =>
+        ch.close()
+        if (isOpen()) setOption(SO_REUSEPORT, shared)
+        null
+    }
+  }
 
   // Connection
 
@@ -145,26 +344,28 @@ private[channels] final class DatagramChannelImpl private (
   def connect(remote: SocketAddress): DatagramChannel = {
     val target = Net.connectTarget(NetDatagram.checkTarget(remote, family))
     ensureOpen()
-    blockingOp(readLock) {
-      locked(writeLock) {
-        locked(stateLock) {
-          ensureOpen()
-          if (remoteAddr != null) throw new AlreadyConnectedException()
-          // Linux accepts port 0 without setting a peer.
-          if (target.getPort == 0)
-            throw new SocketException("Can't connect to port 0")
-          if (localAddr == null) bindTo(Net.anyAddress(ipv6, 0))
-          val before = localAddr
-          NetDatagram.connect(nfd, target, family, pastReceiveBuffer)
-          boundBeforeConnect = before
-          remoteAddr = target
-          localAddr = Net.localAddress(nfd)
-        }
-      }
-    }
+    blockingOp(readLock)(connectLocked(target))
     useBlockingModeIfPlatform()
     this
   }
+
+  // Under readLock.
+  private def connectLocked(target: InetSocketAddress): Unit =
+    locked(writeLock) {
+      locked(stateLock) {
+        ensureOpen()
+        if (remoteAddr != null) throw new AlreadyConnectedException()
+        // Linux accepts port 0 without setting a peer.
+        if (target.getPort == 0)
+          throw new SocketException("Can't connect to port 0")
+        if (localAddr == null) bindTo(Net.anyAddress(ipv6, 0))
+        val before = localAddr
+        NetDatagram.connect(nfd, target, family, pastReceiveBuffer)
+        boundBeforeConnect = before
+        remoteAddr = target
+        localAddr = Net.localAddress(nfd)
+      }
+    }
 
   /* The channel keeps the address it had before connect. Linux unbinds the
    * port unless bind(2) named one, so it is bound again. Apple and the BSDs
@@ -236,7 +437,7 @@ private[channels] final class DatagramChannelImpl private (
       val peer = remoteAddr
       val to =
         if (peer == null) withMulticastScope(isa)
-        else if (Net.connectTarget(isa) == peer)
+        else if (InetSocketAddress.sameEndpoint(Net.connectTarget(isa), peer))
           null // to the peer, via send(2)
         else throw new AlreadyConnectedException()
       // Connected, an empty send is an empty write: nothing is sent.
@@ -378,7 +579,7 @@ private[channels] final class DatagramChannelImpl private (
   // Multicast
 
   def join(group: InetAddress, interf: NetworkInterface): MembershipKey =
-    joinImpl(group, interf, null)
+    joinImpl(group, Objects.requireNonNull(interf, "interf"), null)
 
   def join(
       group: InetAddress,
@@ -386,7 +587,7 @@ private[channels] final class DatagramChannelImpl private (
       source: InetAddress
   ): MembershipKey = {
     Objects.requireNonNull(source, "source")
-    joinImpl(group, interf, source)
+    joinImpl(group, Objects.requireNonNull(interf, "interf"), source)
   }
 
   private def sameFamily(a: InetAddress, b: InetAddress): Boolean =
@@ -407,7 +608,6 @@ private[channels] final class DatagramChannelImpl private (
       source: InetAddress
   ): MembershipKey = {
     Objects.requireNonNull(group, "group")
-    Objects.requireNonNull(interf, "interf")
     if (!group.isMulticastAddress())
       throw new IllegalArgumentException(s"$group is not a multicast address")
     if (group.isInstanceOf[Inet6Address] && !ipv6)
@@ -419,11 +619,11 @@ private[channels] final class DatagramChannelImpl private (
       var sameSource: MembershipKeyImpl = null
       var sourceSpecific = false
       memberships.forEach { k =>
-        if (k.group() == group && k.networkInterface() == interf) {
+        if (sameAddress(k.group(), group) && k.networkInterface() == interf) {
           if (k.sourceAddress() == null) anySource = k
           else {
             sourceSpecific = true
-            if (k.sourceAddress() == source) sameSource = k
+            if (sameAddress(k.sourceAddress(), source)) sameSource = k
           }
         }
       }
@@ -597,6 +797,11 @@ private[channels] final class DatagramChannelImpl private (
 }
 
 private[channels] object DatagramChannelImpl {
+  /* InetAddress equality also compares host names. */
+  private def sameAddress(a: InetAddress, b: InetAddress): Boolean =
+    a != null && b != null &&
+      java.util.Arrays.equals(a.getAddress(), b.getAddress())
+
   def open(
       provider: SelectorProvider,
       family: Net.Family
@@ -654,7 +859,7 @@ private[channels] final class MembershipKeyImpl(
     val sb = new java.lang.StringBuilder("<")
     sb.append(grp.getHostAddress()).append(',')
     if (source != null) sb.append(source.getHostAddress()).append(',')
-    sb.append(interf.getName()).append('>')
+    sb.append(if (interf == null) "*" else interf.getName()).append('>')
     sb.toString()
   }
 }

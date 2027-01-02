@@ -51,6 +51,33 @@ static int sn_is_v4mapped(const unsigned char *a) {
     return a[10] == 0xff && a[11] == 0xff;
 }
 
+/* Join or leave; index 0 or a zero address lets the system choose the
+ * interface.
+ */
+static int sn_membership4(int fd, int op, const unsigned char *group,
+                          const unsigned char *ifAddr4) {
+    struct ip_mreq mreq;
+    memset(&mreq, 0, sizeof(mreq));
+    memcpy(&mreq.imr_multiaddr, group, 4);
+    memcpy(&mreq.imr_interface, ifAddr4, 4);
+    return SN_SETSOCKOPT(fd, IPPROTO_IP,
+                         op == SN_MCAST_JOIN ? IP_ADD_MEMBERSHIP
+                                             : IP_DROP_MEMBERSHIP,
+                         &mreq, sizeof(mreq));
+}
+
+static int sn_membership6(int fd, int op, const unsigned char *group,
+                          unsigned int ifIndex) {
+    struct ipv6_mreq mreq;
+    memset(&mreq, 0, sizeof(mreq));
+    memcpy(&mreq.ipv6mr_multiaddr, group, 16);
+    mreq.ipv6mr_interface = ifIndex;
+    return SN_SETSOCKOPT(fd, IPPROTO_IPV6,
+                         op == SN_MCAST_JOIN ? IPV6_JOIN_GROUP
+                                             : IPV6_LEAVE_GROUP,
+                         &mreq, sizeof(mreq));
+}
+
 #ifdef MCAST_JOIN_GROUP
 static void sn_fill(struct sockaddr_storage *ss, const unsigned char *addr,
                     int len) {
@@ -86,24 +113,20 @@ int scalanative_nio_mcast(int fd, int ipv6Level, int op,
                           const unsigned char *source, int addrLen,
                           unsigned int ifIndex, const unsigned char *ifAddr4) {
     int level = ipv6Level ? IPPROTO_IPV6 : IPPROTO_IP;
-    /* An IPv4 group on an IPv6 socket, given IPv4-mapped (Apple, BSDs): only
-     * IPV6_JOIN_GROUP takes it, and there is no source filtering.
+    int joinOrLeave = op == SN_MCAST_JOIN || op == SN_MCAST_LEAVE;
+    /* An IPv4 group on an IPv6 socket, given IPv4-mapped (not on Linux): only
+     * IPV6_JOIN_GROUP takes it, on FreeBSD from 16, and there is no source
+     * filtering.
      */
-    if (ipv6Level && addrLen == 16 && sn_is_v4mapped(group)) {
-        struct ipv6_mreq mreq;
-        if (op != SN_MCAST_JOIN && op != SN_MCAST_LEAVE)
-            return SN_MCAST_UNSUPPORTED;
-        memset(&mreq, 0, sizeof(mreq));
-        memcpy(&mreq.ipv6mr_multiaddr, group, 16);
-        mreq.ipv6mr_interface = ifIndex;
-        return SN_SETSOCKOPT(fd, IPPROTO_IPV6,
-                             op == SN_MCAST_JOIN ? IPV6_JOIN_GROUP
-                                                 : IPV6_LEAVE_GROUP,
-                             &mreq, sizeof(mreq));
-    }
+    if (ipv6Level && addrLen == 16 && sn_is_v4mapped(group))
+        return joinOrLeave ? sn_membership6(fd, op, group, ifIndex)
+                           : SN_MCAST_UNSUPPORTED;
 #ifdef MCAST_JOIN_GROUP
-    (void)ifAddr4;
-    if (op == SN_MCAST_JOIN || op == SN_MCAST_LEAVE) {
+    /* Apple and the BSDs refuse MCAST_JOIN_GROUP without an interface. */
+    if (joinOrLeave && ifIndex == 0)
+        return addrLen == 16 ? sn_membership6(fd, op, group, 0)
+                             : sn_membership4(fd, op, group, ifAddr4);
+    if (joinOrLeave) {
         struct group_req gr;
         memset(&gr, 0, sizeof(gr));
         gr.gr_interface = ifIndex;
@@ -142,27 +165,11 @@ int scalanative_nio_mcast(int fd, int ipv6Level, int op,
     return SN_MCAST_UNSUPPORTED;
 #endif
 #else /* no RFC 3678 protocol-independent API */
-    if (addrLen == 16) {
-        struct ipv6_mreq mreq;
-        if (op != SN_MCAST_JOIN && op != SN_MCAST_LEAVE)
-            return SN_MCAST_UNSUPPORTED;
-        memset(&mreq, 0, sizeof(mreq));
-        memcpy(&mreq.ipv6mr_multiaddr, group, 16);
-        mreq.ipv6mr_interface = ifIndex;
-        return SN_SETSOCKOPT(
-            fd, level, op == SN_MCAST_JOIN ? IPV6_JOIN_GROUP : IPV6_LEAVE_GROUP,
-            &mreq, sizeof(mreq));
-    }
-    if (op == SN_MCAST_JOIN || op == SN_MCAST_LEAVE) {
-        struct ip_mreq mreq;
-        memset(&mreq, 0, sizeof(mreq));
-        memcpy(&mreq.imr_multiaddr, group, 4);
-        memcpy(&mreq.imr_interface, ifAddr4, 4);
-        return SN_SETSOCKOPT(fd, level,
-                             op == SN_MCAST_JOIN ? IP_ADD_MEMBERSHIP
-                                                 : IP_DROP_MEMBERSHIP,
-                             &mreq, sizeof(mreq));
-    }
+    if (addrLen == 16)
+        return joinOrLeave ? sn_membership6(fd, op, group, ifIndex)
+                           : SN_MCAST_UNSUPPORTED;
+    if (joinOrLeave)
+        return sn_membership4(fd, op, group, ifAddr4);
 #ifdef IP_ADD_SOURCE_MEMBERSHIP
     {
         struct ip_mreq_source mreq;

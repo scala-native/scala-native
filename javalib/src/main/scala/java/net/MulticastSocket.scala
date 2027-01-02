@@ -3,66 +3,40 @@ package java.net
 import java.util.Objects
 import java.{util => ju}
 
-class MulticastSocket(bindaddr: SocketAddress)
-    extends DatagramSocket(
-      AbstractPlainDatagramSocketImpl(),
-      0,
-      SocketHelpers.getWildcardAddress(),
-      false
-    ) {
+/* A datagram socket with SO_REUSEADDR enabled and the multicast settings
+ * of the SE API. Everything goes to the delegate through the DatagramSocket
+ * API (options and joinGroup/leaveGroup), so it works over any delegate.
+ */
+class MulticastSocket private (d: DatagramSocket) extends DatagramSocket(d) {
 
-  private var interfaceAddress: InetAddress = null
+  // The address given to setInterface, reported back by getInterface.
+  @volatile private var interfaceAddress: InetAddress = null
 
-  try {
-    setReuseAddress(true)
-    if (bindaddr != null) bind(bindaddr)
-  } catch {
-    case e: Exception =>
-      close()
-      throw e
+  def this(bindaddr: SocketAddress) =
+    this(DatagramSocket.open(bindaddr, true))
+
+  def this() = this(DatagramSocket.wildcard(0))
+
+  def this(port: Int) = this(DatagramSocket.wildcard(port))
+
+  private def set[T](name: SocketOption[T], value: T): Unit = delegate match {
+    case i: ImplDatagramSocket => i.setMulticastOption(name, value)
+    case _                     => setOption(name, value)
   }
 
-  def this() = this(MulticastSocket.wildcard(0))
+  private def get[T](name: SocketOption[T]): T = delegate match {
+    case i: ImplDatagramSocket => i.getMulticastOption(name)
+    case _                     => getOption(name)
+  }
 
-  def this(port: Int) = this(MulticastSocket.wildcard(port))
-
-  private def checkClosed(): Unit =
-    if (isClosed()) throw new SocketException("Socket is closed")
-
-  def setTimeToLive(ttl: Int): Unit = synchronized {
+  def setTimeToLive(ttl: Int): Unit = {
     if (ttl < 0 || ttl > 255)
       throw new IllegalArgumentException(s"Invalid TTL/hop value: $ttl")
-    checkClosed()
-    impl.setTimeToLive(ttl)
+    set(StandardSocketOptions.IP_MULTICAST_TTL, Integer.valueOf(ttl))
   }
 
-  def getTimeToLive(): Int = synchronized {
-    checkClosed()
-    impl.getTimeToLive()
-  }
-
-  private def configuredInterface(): NetworkInterface = {
-    checkClosed()
-    impl
-      .getOption(SocketOptions.IP_MULTICAST_IF2)
-      .asInstanceOf[NetworkInterface]
-  }
-
-  override def joinGroup(
-      mcastaddr: SocketAddress,
-      netIf: NetworkInterface
-  ): Unit = super.joinGroup(
-    mcastaddr,
-    if (netIf != null) netIf else configuredInterface()
-  )
-
-  override def leaveGroup(
-      mcastaddr: SocketAddress,
-      netIf: NetworkInterface
-  ): Unit = super.leaveGroup(
-    mcastaddr,
-    if (netIf != null) netIf else configuredInterface()
-  )
+  def getTimeToLive(): Int =
+    get(StandardSocketOptions.IP_MULTICAST_TTL).intValue()
 
   @deprecated("Use joinGroup(SocketAddress, NetworkInterface)", "14")
   def joinGroup(mcastaddr: InetAddress): Unit = {
@@ -79,73 +53,63 @@ class MulticastSocket(bindaddr: SocketAddress)
   @deprecated("Use setNetworkInterface(NetworkInterface)", "14")
   def setInterface(inf: InetAddress): Unit = {
     if (inf == null) throw new SocketException("Invalid value 'null'")
-    checkClosed()
+    if (isClosed()) throw new SocketException("Socket is closed")
     val netIf = NetworkInterface.getByInetAddress(inf)
     if (netIf == null)
       throw new SocketException(
         s"No network interface found with address ${inf.getHostAddress()}"
       )
-    impl.setOption(SocketOptions.IP_MULTICAST_IF2, netIf)
+    set(StandardSocketOptions.IP_MULTICAST_IF, netIf)
     interfaceAddress = inf
   }
 
   @deprecated("Use getNetworkInterface()", "14")
   def getInterface(): InetAddress = {
-    checkClosed()
-    val netIf = impl
-      .getOption(SocketOptions.IP_MULTICAST_IF2)
-      .asInstanceOf[NetworkInterface]
+    val netIf = get(StandardSocketOptions.IP_MULTICAST_IF)
     if (netIf == null) MulticastSocket.anyLocalAddress
-    else if (interfaceAddress != null &&
-        NetworkInterface.getByInetAddress(interfaceAddress) == netIf)
-      interfaceAddress
     else {
-      val addrs = netIf.getInetAddresses()
-      if (addrs.hasMoreElements()) addrs.nextElement()
-      else MulticastSocket.anyLocalAddress
+      val known = interfaceAddress
+      if (known != null && NetworkInterface.getByInetAddress(known) == netIf)
+        known
+      else {
+        val addrs = netIf.getInetAddresses()
+        if (addrs.hasMoreElements()) addrs.nextElement()
+        else MulticastSocket.anyLocalAddress
+      }
     }
   }
 
   def setNetworkInterface(netIf: NetworkInterface): Unit = {
-    setOption(StandardSocketOptions.IP_MULTICAST_IF, netIf)
+    if (netIf == null)
+      throw new IllegalArgumentException("Invalid value 'null'")
+    set(StandardSocketOptions.IP_MULTICAST_IF, netIf)
     interfaceAddress = null
   }
 
   def getNetworkInterface(): NetworkInterface = {
-    val netIf = getOption(StandardSocketOptions.IP_MULTICAST_IF)
+    val netIf = get(StandardSocketOptions.IP_MULTICAST_IF)
     if (netIf != null) netIf
     else MulticastSocket.placeholderInterface()
   }
 
   @deprecated("Use setOption(IP_MULTICAST_LOOP, Boolean)", "14")
-  def setLoopbackMode(disable: Boolean): Unit = {
-    checkClosed()
-    impl.setOption(SocketOptions.IP_MULTICAST_LOOP, Boolean.box(!disable))
-  }
+  def setLoopbackMode(disable: Boolean): Unit =
+    set(
+      StandardSocketOptions.IP_MULTICAST_LOOP,
+      java.lang.Boolean.valueOf(!disable)
+    )
 
   @deprecated("Use getOption(IP_MULTICAST_LOOP)", "14")
-  def getLoopbackMode(): Boolean = {
-    checkClosed()
-    !impl.getOption(SocketOptions.IP_MULTICAST_LOOP).asInstanceOf[Boolean]
-  }
-
-  @deprecated("Use setTimeToLive(Int) and send(DatagramPacket)", "1.4")
-  def send(p: DatagramPacket, ttl: Byte): Unit = synchronized {
-    checkClosed()
-    val oldTtl = getTimeToLive()
-    setTimeToLive(ttl & 0xff)
-    try send(p)
-    finally setTimeToLive(oldTtl)
-  }
+  def getLoopbackMode(): Boolean =
+    !get(StandardSocketOptions.IP_MULTICAST_LOOP).booleanValue()
 }
 
 private object MulticastSocket {
-  private def wildcard(port: Int): SocketAddress =
-    new InetSocketAddress(SocketHelpers.getWildcardAddressForBind(), port)
+  private def anyLocalAddress: InetAddress = Socket.anyLocal()
 
-  private def anyLocalAddress: InetAddress =
-    InetAddress.getByAddress(new Array[Byte](4))
-
+  /* No interface set: an interface with index 0 and the wildcard address, as
+   * the javadoc describes.
+   */
   private def placeholderInterface(): NetworkInterface =
     new NetworkInterface("0.0.0.0") {
       override def getIndex(): Int = 0
