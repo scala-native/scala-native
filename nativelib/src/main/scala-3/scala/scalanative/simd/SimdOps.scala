@@ -95,6 +95,23 @@ private[scalanative] trait SimdOps {
   inline def zero[N <: Lanes, T <: Lane]: Simd[N, T] =
     Intrinsics.zero[Simd[N, T]]()
 
+  /** A vector with the index of each lane. */
+  private[scalanative] inline def indices[N <: Lanes, T <: Lane]: Simd[N, T] =
+    inline constValue[N] match {
+      case 2 =>
+        Intrinsics.make[Simd[N, T], Bits[T]](SimdLanes.bitsOf[T](0), SimdLanes.bitsOf[T](1))
+      case 4 =>
+        Intrinsics.make[Simd[N, T], Bits[T]](SimdLanes.bitsOf[T](0), SimdLanes.bitsOf[T](1), SimdLanes.bitsOf[T](2), SimdLanes.bitsOf[T](3))
+      case 8 =>
+        Intrinsics.make[Simd[N, T], Bits[T]](SimdLanes.bitsOf[T](0), SimdLanes.bitsOf[T](1), SimdLanes.bitsOf[T](2), SimdLanes.bitsOf[T](3), SimdLanes.bitsOf[T](4), SimdLanes.bitsOf[T](5), SimdLanes.bitsOf[T](6), SimdLanes.bitsOf[T](7))
+      case 16 =>
+        Intrinsics.make[Simd[N, T], Bits[T]](SimdLanes.bitsOf[T](0), SimdLanes.bitsOf[T](1), SimdLanes.bitsOf[T](2), SimdLanes.bitsOf[T](3), SimdLanes.bitsOf[T](4), SimdLanes.bitsOf[T](5), SimdLanes.bitsOf[T](6), SimdLanes.bitsOf[T](7), SimdLanes.bitsOf[T](8), SimdLanes.bitsOf[T](9), SimdLanes.bitsOf[T](10), SimdLanes.bitsOf[T](11), SimdLanes.bitsOf[T](12), SimdLanes.bitsOf[T](13), SimdLanes.bitsOf[T](14), SimdLanes.bitsOf[T](15))
+      case 32 =>
+        Intrinsics.make[Simd[N, T], Bits[T]](SimdLanes.bitsOf[T](0), SimdLanes.bitsOf[T](1), SimdLanes.bitsOf[T](2), SimdLanes.bitsOf[T](3), SimdLanes.bitsOf[T](4), SimdLanes.bitsOf[T](5), SimdLanes.bitsOf[T](6), SimdLanes.bitsOf[T](7), SimdLanes.bitsOf[T](8), SimdLanes.bitsOf[T](9), SimdLanes.bitsOf[T](10), SimdLanes.bitsOf[T](11), SimdLanes.bitsOf[T](12), SimdLanes.bitsOf[T](13), SimdLanes.bitsOf[T](14), SimdLanes.bitsOf[T](15), SimdLanes.bitsOf[T](16), SimdLanes.bitsOf[T](17), SimdLanes.bitsOf[T](18), SimdLanes.bitsOf[T](19), SimdLanes.bitsOf[T](20), SimdLanes.bitsOf[T](21), SimdLanes.bitsOf[T](22), SimdLanes.bitsOf[T](23), SimdLanes.bitsOf[T](24), SimdLanes.bitsOf[T](25), SimdLanes.bitsOf[T](26), SimdLanes.bitsOf[T](27), SimdLanes.bitsOf[T](28), SimdLanes.bitsOf[T](29), SimdLanes.bitsOf[T](30), SimdLanes.bitsOf[T](31))
+      case 64 =>
+        Intrinsics.make[Simd[N, T], Bits[T]](SimdLanes.bitsOf[T](0), SimdLanes.bitsOf[T](1), SimdLanes.bitsOf[T](2), SimdLanes.bitsOf[T](3), SimdLanes.bitsOf[T](4), SimdLanes.bitsOf[T](5), SimdLanes.bitsOf[T](6), SimdLanes.bitsOf[T](7), SimdLanes.bitsOf[T](8), SimdLanes.bitsOf[T](9), SimdLanes.bitsOf[T](10), SimdLanes.bitsOf[T](11), SimdLanes.bitsOf[T](12), SimdLanes.bitsOf[T](13), SimdLanes.bitsOf[T](14), SimdLanes.bitsOf[T](15), SimdLanes.bitsOf[T](16), SimdLanes.bitsOf[T](17), SimdLanes.bitsOf[T](18), SimdLanes.bitsOf[T](19), SimdLanes.bitsOf[T](20), SimdLanes.bitsOf[T](21), SimdLanes.bitsOf[T](22), SimdLanes.bitsOf[T](23), SimdLanes.bitsOf[T](24), SimdLanes.bitsOf[T](25), SimdLanes.bitsOf[T](26), SimdLanes.bitsOf[T](27), SimdLanes.bitsOf[T](28), SimdLanes.bitsOf[T](29), SimdLanes.bitsOf[T](30), SimdLanes.bitsOf[T](31), SimdLanes.bitsOf[T](32), SimdLanes.bitsOf[T](33), SimdLanes.bitsOf[T](34), SimdLanes.bitsOf[T](35), SimdLanes.bitsOf[T](36), SimdLanes.bitsOf[T](37), SimdLanes.bitsOf[T](38), SimdLanes.bitsOf[T](39), SimdLanes.bitsOf[T](40), SimdLanes.bitsOf[T](41), SimdLanes.bitsOf[T](42), SimdLanes.bitsOf[T](43), SimdLanes.bitsOf[T](44), SimdLanes.bitsOf[T](45), SimdLanes.bitsOf[T](46), SimdLanes.bitsOf[T](47), SimdLanes.bitsOf[T](48), SimdLanes.bitsOf[T](49), SimdLanes.bitsOf[T](50), SimdLanes.bitsOf[T](51), SimdLanes.bitsOf[T](52), SimdLanes.bitsOf[T](53), SimdLanes.bitsOf[T](54), SimdLanes.bitsOf[T](55), SimdLanes.bitsOf[T](56), SimdLanes.bitsOf[T](57), SimdLanes.bitsOf[T](58), SimdLanes.bitsOf[T](59), SimdLanes.bitsOf[T](60), SimdLanes.bitsOf[T](61), SimdLanes.bitsOf[T](62), SimdLanes.bitsOf[T](63))
+    }
+
   /** The number of lanes as a value. */
   inline def lanes[N <: Lanes]: Int = constValue[N]
 
@@ -124,17 +141,7 @@ private[scalanative] trait SimdOps {
    *
    *  ```scala sc:compile
    *  def sum(xs: Array[Int]): Int =
-   *    Simd.best[Int] { (s: Simd.Shape[Int]) =>
-   *      var acc = s.zero
-   *      var i = 0
-   *      while (i <= xs.length - s.lanes) {
-   *        acc = acc + s.load(xs, i)
-   *        i += s.lanes
-   *      }
-   *      var result = acc.sum
-   *      while (i < xs.length) { result += xs(i); i += 1 }
-   *      result
-   *    }
+   *    Simd.best[Int] { s => s.fold(xs)(s.zero)(_ + _).sum }
    *  ```
    *
    *  The code has to be a literal function. It can use values defined outside of

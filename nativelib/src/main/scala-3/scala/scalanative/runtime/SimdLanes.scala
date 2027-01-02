@@ -39,6 +39,17 @@ object SimdLanes {
       case _: Double => value.toDouble
     }).asInstanceOf[Bits[T]]
 
+  /** An array for bits of lanes. */
+  inline def newArray[T <: Lane](length: Int): scala.Array[Bits[T]] =
+    (inline erasedValue[Bits[T]] match {
+      case _: Byte   => new scala.Array[Byte](length)
+      case _: Short  => new scala.Array[Short](length)
+      case _: Int    => new scala.Array[Int](length)
+      case _: Long   => new scala.Array[Long](length)
+      case _: Float  => new scala.Array[Float](length)
+      case _: Double => new scala.Array[Double](length)
+    }).asInstanceOf[scala.Array[Bits[T]]]
+
   inline def elements[T <: Lane](
       array: scala.Array[Bits[T]],
       offset: Int,
