@@ -163,4 +163,35 @@ class BigIntegerNotTest {
     }
     assertEquals(-1, result.signum())
   }
+
+  // The low digits of the result are zeros, so the carry of the two's complement
+  // goes on past the end of the shorter number.
+  @Test def testAndNotNegPosLowDigitsZero(): Unit = {
+    def check(a: String, b: String, expected: String): Unit =
+      assertEquals(
+        s"$a &~ $b",
+        new BigInteger(expected),
+        new BigInteger(a).andNot(new BigInteger(b))
+      )
+    // the positive number is longer
+    check("-4294967296", "18446744073709551615", "-18446744073709551616")
+    check("-4294967295", "36893488147419103231", "-36893488147419103232")
+    // the negative number is longer
+    check("-18446744073709551615", "1", "-18446744073709551616")
+    check("-18446744073709551617", "4294967295", "-18446744078004518912")
+    // same length
+    check("-4294967295", "1", "-4294967296")
+  }
+
+  @Test def testNotNegPowerOfTwo(): Unit = {
+    // the result has fewer digits than the operand
+    assertEquals(
+      new BigInteger("4294967295"),
+      new BigInteger("-4294967296").not()
+    )
+    assertEquals(
+      new BigInteger("18446744073709551615"),
+      new BigInteger("-18446744073709551616").not()
+    )
+  }
 }

@@ -138,7 +138,16 @@ class MemoryPoolTest {
     p.resetPeakUsage()
     val high = allocateAndMeasure(p)
     collect()
-    val low = p.getUsage().getUsed()
+    var low = p.getUsage().getUsed()
+    // The ended thread can stay registered with the GC for a moment after join,
+    // and its stack then keeps the arrays alive. Collects again only while so.
+    var attempts = 1
+    while (low >= high && attempts < 5) {
+      Thread.sleep(10)
+      collect()
+      low = p.getUsage().getUsed()
+      attempts += 1
+    }
     val peak = p.getPeakUsage().getUsed()
     assertTrue(s"peak $peak < $high", peak >= high)
     if (!LinktimeInfo.gc.isNone) {

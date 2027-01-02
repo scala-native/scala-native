@@ -43,8 +43,6 @@
 
 package java.math
 
-import scala.annotation.tailrec
-
 /** Logical operations over {@code BigInteger}.
  *
  *  The library implements some logical operations over {@code BigInteger}. The
@@ -93,7 +91,9 @@ private[math] object Logical {
         resDigits(i) = bi.digits(i)
         i += 1
       }
-      new BigInteger(-bi.sign, i, resDigits)
+      val result = new BigInteger(-bi.sign, i, resDigits)
+      result.cutOffLeadingZeroes()
+      result
     }
     // scalastyle:on return
   }
@@ -202,30 +202,17 @@ private[math] object Logical {
 
       if (digit == 0) {
         i += 1
-
-        @inline
-        @tailrec
-        def loop(bi1: BigInteger, bi2: BigInteger): Unit = {
-          if (i < bi1.numberLength) {
-            digit = ~(bi2.digits(i) | bi1.digits(i))
-            if (digit == 0) {
-              i += 1
-              loop(bi1, bi2)
-            }
-          }
+        while (i < shorter.numberLength && {
+              digit = ~(longer.digits(i) | shorter.digits(i)); digit
+            } == 0) {
+          i += 1
         }
-        loop(shorter, longer)
-
         if (digit == 0) {
           // shorter has only the remaining virtual sign bits
-          loop(longer, shorter)
-
-          if (digit == 0) {
-            val resLength = longer.numberLength + 1
-            val resDigits = new Array[Int](resLength)
-            resDigits(resLength - 1) = 1
-            return new BigInteger(-1, resLength, resDigits)
-          }
+          i = skipAllOnes(longer, i)
+          if (i == longer.numberLength)
+            return minusPowerOfTwo(i)
+          digit = ~longer.digits(i)
         }
       }
       val resLength = longer.numberLength
@@ -361,40 +348,20 @@ private[math] object Logical {
         if (digit == 0) {
           limit = Math.min(positive.numberLength, negative.numberLength)
           i += 1
-
-          @inline
-          @tailrec
-          def loop(): Unit = {
-            if (i < limit) {
-              digit = ~(negative.digits(i) | positive.digits(i))
-              if (digit == 0) {
-                i += 1
-                loop()
-              }
-            }
+          while (i < limit && {
+                digit = ~(negative.digits(i) | positive.digits(i)); digit
+              } == 0) {
+            i += 1
           }
-          loop()
-
           if (digit == 0) {
-            @inline
-            @tailrec
-            def loop2(bi: BigInteger): Unit = {
-              if (i < bi.numberLength)
-                digit = ~bi.digits(i)
-              if (digit == 0) {
-                i += 1
-                loop2(bi)
-              }
-            }
-            loop2(positive)
-            loop2(negative)
-
-            if (digit == 0) {
-              val resLength2 = resLength + 1
-              val resDigits2 = new Array[Int](resLength2)
-              resDigits2(resLength2 - 1) = 1
-              return new BigInteger(-1, resLength2, resDigits2)
-            }
+            // the shorter one has only the remaining virtual sign bits
+            val longer =
+              if (positive.numberLength > negative.numberLength) positive
+              else negative
+            i = skipAllOnes(longer, i)
+            if (i == longer.numberLength)
+              return minusPowerOfTwo(i)
+            digit = ~longer.digits(i)
           }
         }
         resDigits(i) = -digit
@@ -758,25 +725,17 @@ private[math] object Logical {
         resDigits(i) = ~positive.digits(i)
         i += 1
       }
+      // the positive may end before the first non-zero digit of the negative
+      while (i < iNeg) {
+        resDigits(i) = -1
+        i += 1
+      }
       // When the first non-zero digit of the negative is reached, must apply
       // two complement (arithmetic negation) to it, and then operate
-      if (i == iNeg) {
-        val posDigit =
-          if (i == positive.numberLength) 0 else positive.digits(i) // #5345
-        resDigits(i) = ~(posDigit ^ -negative.digits(i))
-        i += 1
-      } else {
-        // if the positive has no more elements must fill the remaining digits with
-        // the negative ones
-        while (i < iNeg) {
-          resDigits(i) = -1
-          i += 1
-        }
-        while (i < negative.numberLength) {
-          resDigits(i) = negative.digits(i)
-          i += 1
-        }
-      }
+      val posDigit =
+        if (i >= positive.numberLength) 0 else positive.digits(i) // #5345
+      resDigits(i) = ~(posDigit ^ -negative.digits(i))
+      i += 1
     } else {
       // The first non-zero digit of the positive and negative are the same
       i = iNeg
@@ -790,24 +749,14 @@ private[math] object Logical {
           i += 1
         }
         if (digit == 0) {
-          // shorter has only the remaining virtual sign bits
-          def loop(bi: BigInteger): Unit = {
-            if (i < bi.numberLength) {
-              digit = ~bi.digits(i)
-              if (digit == 0) {
-                i += 1
-                loop(bi)
-              }
-            }
-          }
-          loop(positive)
-          loop(negative)
-          if (digit == 0) {
-            val newResLength = resLength + 1
-            val resDigits = new Array[Int](newResLength)
-            resDigits(resLength - 1) = 1
-            return new BigInteger(-1, newResLength, resDigits)
-          }
+          // the shorter one has only the remaining virtual sign bits
+          val longer =
+            if (positive.numberLength > negative.numberLength) positive
+            else negative
+          i = skipAllOnes(longer, i)
+          if (i == longer.numberLength)
+            return minusPowerOfTwo(i)
+          digit = ~longer.digits(i)
         }
       }
 
@@ -831,5 +780,22 @@ private[math] object Logical {
     result.cutOffLeadingZeroes()
     result
     // scalastyle:on return
+  }
+
+  /** @return
+   *    index of the first digit of bi, from `from` on, that is not all ones, or
+   *    bi.numberLength if there is none
+   */
+  private def skipAllOnes(bi: BigInteger, from: Int): Int = {
+    var i = from
+    while (i < bi.numberLength && bi.digits(i) == -1) i += 1
+    i
+  }
+
+  /** @return -(2 to the power of 32 * zeroDigits) */
+  private def minusPowerOfTwo(zeroDigits: Int): BigInteger = {
+    val resDigits = new Array[Int](zeroDigits + 1)
+    resDigits(zeroDigits) = 1
+    new BigInteger(-1, zeroDigits + 1, resDigits)
   }
 }

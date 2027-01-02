@@ -191,8 +191,6 @@ trait NirDefinitions {
       getDecl(RuntimePackage, TermName("fromRawSize"))
     lazy val RuntimePackage_fromRawUSize =
       getDecl(RuntimePackage, TermName("fromRawUSize"))
-    lazy val RuntimePackage_fromRawPtr =
-      getDecl(RuntimePackage, TermName("fromRawPtr"))
     lazy val RuntimePackage_toRawPtr =
       getDecl(RuntimePackage, TermName("toRawPtr"))
     lazy val RuntimePackage_toRawSizeAlts =
