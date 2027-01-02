@@ -53,10 +53,10 @@ object DatagramSocketBehaviourTest {
    */
   def awaitInReceive(t: Thread, p: DatagramPacket): Unit = {
     val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Bound)
-    def check(): Unit = {
+    def checkAndSleep(millis: Long): Unit = {
       assertTrue("receive returned", t.isAlive())
       assertTrue("not in receive", System.nanoTime() - deadline < 0)
-      Thread.sleep(1)
+      Thread.sleep(millis)
     }
     if (Platform.executingInJVM) {
       def blocked = {
@@ -66,16 +66,17 @@ object DatagramSocketBehaviourTest {
           e.getMethodName() == "receive"
         }
       }
-      while (!blocked) check()
+      while (!blocked) checkAndSleep(1)
     } else {
       var blocked = false
       while (!blocked) {
-        check()
+        checkAndSleep(1)
         val w = new Thread(() => p.synchronized(()))
         w.setDaemon(true)
         w.start()
         while (!blocked && w.isAlive()) {
-          Thread.sleep(10) // longer than any use of the monitor but receive's
+          // Longer than any use of the monitor but receive's
+          checkAndSleep(10)
           blocked = w.getState() == Thread.State.BLOCKED
         }
       }
