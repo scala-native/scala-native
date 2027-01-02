@@ -266,6 +266,28 @@ final class NetFd(val fd: Int, stream: Boolean = true)
     finally unlock(suspended)
   }
 
+  /** Puts the socket of `other`, non-blocking and owned by the caller, behind
+   *  this fd. The caller holds a lease and excludes every other operation.
+   *  Selectors must register the fd again. If it throws, the fd still names its
+   *  old socket. Not on Windows.
+   */
+  private[net] def replaceWith(other: Int): Unit = {
+    val suspended = lockQuietly()
+    try {
+      // Like close: parks register the new socket anew.
+      owners.foreach(_.release(fd.toLong))
+      // Before the fd names it, as the flag belongs to the socket.
+      if (blockingMode && !FdIO.setNonBlocking(other, false))
+        throw Net.socketException("fcntl", Net.lastError())
+      var rc = NetCloexec.replace(other, fd)
+      while (rc < 0 && errno.errno == errno.EINTR)
+        rc = NetCloexec.replace(other, fd)
+      if (rc < 0) throw Net.socketException("dup2", Net.lastError())
+      // For Apple, which has no dup3. Cannot fail on an open fd.
+      FdIO.setCloseOnExec(fd)
+    } finally unlock(suspended)
+  }
+
   private def wake(poller: IOPoller): Unit =
     if (poller != null) poller.wakeup(fd.toLong)
 

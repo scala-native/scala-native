@@ -1228,7 +1228,7 @@ object Net {
   /** `MSG_DONTWAIT`: one non-blocking call on an fd in blocking mode; 0 when
    *  unavailable.
    */
-  @inline private def dontWait: CInt =
+  @inline private[net] def dontWait: CInt =
     if (isWindows) 0 else NetFlags.msgDontWait()
 
   @extern
@@ -1276,4 +1276,7 @@ private object NetCloexec {
   @name("scalanative_net_accept")
   def accept(fd: CInt, addr: Ptr[sockaddr], len: Ptr[socklen_t]): CInt =
     extern
+
+  @name("scalanative_net_replace")
+  def replace(other: CInt, fd: CInt): CInt = extern
 }
