@@ -8,7 +8,8 @@ import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 
-import scala.scalanative.meta.LinktimeInfo
+import scala.scalanative.annotation.TargetFeature.RiscV
+import scala.scalanative.meta.{CpuFeatures, LinktimeInfo}
 import scala.scalanative.runtime.SimdLanes.toBits
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
@@ -181,6 +182,13 @@ class GenericSimdTest {
   @Test def bestSizeIsNotSmallerThanOfTarget(): Unit = {
     assertTrue(Set(16, 32, 64).contains(bytesOfBestVector))
     assertTrue(bytesOfBestVector >= LinktimeInfo.target.vectorSize)
+    if (LinktimeInfo.target.arch == "riscv64") {
+      val expected =
+        if (CpuFeatures.hasAllOf(RiscV.v, RiscV.zvl512b)) 64
+        else if (CpuFeatures.hasAllOf(RiscV.v, RiscV.zvl256b)) 32
+        else 16
+      assertEquals(expected, bytesOfBestVector)
+    }
   }
 
   @Test def bestSize(): Unit = {

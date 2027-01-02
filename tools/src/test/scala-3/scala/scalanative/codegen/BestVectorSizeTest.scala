@@ -62,15 +62,19 @@ class BestVectorSizeTest extends CodeGenSpec {
     ) {
       case (_, _, outfiles) =>
         val ir = emittedIr(outfiles)
+        // Each version of the loops written here has one of these instructions
         def lanes(op: String, ty: String) =
-          Seq(2, 4, 8, 16).filter(n => ir.contains(s"$op <$n x $ty>"))
+          Seq(2, 4, 8, 16).flatMap { n =>
+            ir.linesIterator.filter(_.contains(s"$op <$n x $ty>")).map(_ => n)
+          }
         val target = s"$triple, $options, optimize = $optimize"
         assertEquals(s"kernel, $target", expected, lanes("add", "i32"))
         assertEquals(s"lambda, $target", expected, lanes("fmul", "float"))
+        // The last elements, which do not fill a vector, are joined separately
         assertEquals(
           s"fold, $target",
-          expected.map(_ / 2),
-          lanes("fmul", "double")
+          expected.map(_ / 2).distinct,
+          lanes("fmul", "double").distinct
         )
         // Objects that only the compiler needs are not allocated
         assertFalse(target, ir.contains("SimdBest"))
@@ -90,6 +94,14 @@ class BestVectorSizeTest extends CodeGenSpec {
 
   @Test def linksOneSizeForOtherArchitectures(): Unit = {
     assertLanes(Arm)(4)
-    assertLanes(RiscV)(4)
+  }
+
+  // Code for 128 bits needs the extension `v` too
+  @Test def linksSizesOfRiscV(): Unit = {
+    assertLanes(RiscV)(4, 4, 8, 16)
+    assertLanes(RiscV, optimize = false)(4, 4, 8, 16)
+    assertLanes(RiscV, Seq("-march=rv64gcv"))(4, 8, 16)
+    assertLanes(RiscV, Seq("-march=rv64gcv_zvl256b"))(8, 16)
+    assertLanes(RiscV, Seq("-march=rv64gcv_zvl512b"))(16)
   }
 }

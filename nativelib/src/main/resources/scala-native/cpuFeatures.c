@@ -283,6 +283,54 @@ static void detect(uint32_t *words) { (void)words; }
 
 #endif
 
+#elif defined(__riscv)
+
+// VECTOR_BITS is 2 * VLEN - 1, where VLEN is the size of registers in bits
+enum { STATE, EXTENSIONS_LOW, EXTENSIONS_HIGH, VECTOR_BITS, WORDS };
+
+#if defined(__linux__)
+
+#include <sys/auxv.h>
+#include <unistd.h>
+
+// Older headers do not have these
+#define SYSCALL_RISCV_HWPROBE 258
+#define HWPROBE_KEY_IMA_EXT_0 4
+#define HWPROBE_IMA_V (1ull << 2)
+#define HWCAP_V (1ul << ('V' - 'A'))
+
+typedef struct {
+    int64_t key;
+    uint64_t value;
+} HwprobePair;
+
+static void detect(uint32_t *words) {
+    // Features of all CPUs that are online
+    HwprobePair extensions = {HWPROBE_KEY_IMA_EXT_0, 0};
+    // Kernels before 6.4 fail, and the ones that do not know the key replace it
+    if (syscall(SYSCALL_RISCV_HWPROBE, &extensions, 1, 0, NULL, 0) != 0 ||
+        extensions.key != HWPROBE_KEY_IMA_EXT_0)
+        return;
+    words[EXTENSIONS_LOW] = (uint32_t)extensions.value;
+    words[EXTENSIONS_HIGH] = (uint32_t)(extensions.value >> 32);
+    // hwprobe tells about the CPU also when the system does not let programs
+    // use vectors, and AT_HWCAP can have V for the draft of the extension,
+    // which is not compatible and has no vlenb.
+    if ((extensions.value & HWPROBE_IMA_V) && (getauxval(AT_HWCAP) & HWCAP_V)) {
+        unsigned long registerBytes;
+        // vlenb, by its number because this file is compiled without vectors
+        __asm__("csrr %0, 0xc22" : "=r"(registerBytes));
+        words[STATE] = 1;
+        words[VECTOR_BITS] = (uint32_t)(registerBytes * 16 - 1);
+    }
+}
+
+#else
+
+static void detect(uint32_t *words) { (void)words; }
+
+#endif
+
 #else
 
 // There are no features to check for

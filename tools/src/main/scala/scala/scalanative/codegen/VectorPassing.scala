@@ -19,7 +19,7 @@ private[scalanative] object VectorPassing {
   ): Boolean = {
     val size = largestVector(sig)
     // LLVM always splits larger vectors to registers of NEON, also with SVE
-    size > 0 && !config.targetsAarch64 && !fitsRegisterOfX86_64(size, config)
+    size > 0 && !config.targetsAarch64 && !fitsRegister(size, config)
   }
 
   /** Whether a call passes vectors in a way that depends on features of the
@@ -33,7 +33,8 @@ private[scalanative] object VectorPassing {
 
   /** Size in bits of a vector that the C function takes or returns in a
    *  different way than LLVM. C compilers pass the ones larger than 128 bits in
-   *  memory, except for x86-64 with registers of that size.
+   *  memory, except for x86-64 with registers of that size. On RISC-V they
+   *  never use registers of vectors, smaller ones are passed as integers.
    */
   def sizePassedDifferentlyInC(
       name: nir.Global,
@@ -41,21 +42,27 @@ private[scalanative] object VectorPassing {
       config: build.Config
   ): Option[Int] =
     Some(largestVector(sig)).filter { size =>
-      size > 128 && !fitsRegisterOfX86_64(size, config) && !isIntrinsic(name)
+      val differs =
+        if (config.targetsRiscV) size > 0
+        else
+          size > 128 && !(config.targetsX86_64 && fitsRegister(size, config))
+      differs && !isIntrinsic(name)
     }
 
-  /** Whether the target is x86-64 and all CPUs that the program is compiled for
-   *  have registers of this size in bits. Unlike for
+  /** Whether the target is x86-64 or RISC-V and all CPUs that the program is
+   *  compiled for have registers of this size in bits. Unlike for
    *  `TargetFeatures.vectorSize` they do not need to have all operations.
    */
-  private def fitsRegisterOfX86_64(size: Int, config: build.Config): Boolean =
-    config.targetsX86_64 && {
+  private def fitsRegister(size: Int, config: build.Config): Boolean = {
+    def guaranteed(feature: String) =
+      config.guaranteedTargetFeatures.contains(feature)
+    if (config.targetsX86_64)
       // Every CPU has the smallest ones, there is no need to ask clang
-      size <= 128 || config.guaranteedTargetFeatures.contains(
-        if (size <= 256) "avx"
-        else "avx512f"
-      )
-    }
+      size <= 128 || guaranteed(if (size <= 256) "avx" else "avx512f")
+    else
+      config.targetsRiscV && guaranteed("v") &&
+        (size <= 128 || guaranteed(if (size <= 256) "zvl256b" else "zvl512b"))
+  }
 
   /** Size in bits of the largest vector passed by value, also inside of structs
    *  and arrays, 0 if there is none.

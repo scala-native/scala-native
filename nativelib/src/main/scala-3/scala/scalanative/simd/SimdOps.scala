@@ -14,7 +14,7 @@ package simd
 import scala.annotation.targetName
 import scala.compiletime.{constValue, erasedValue, error, summonFrom}
 
-import scala.scalanative.annotation.TargetFeature.X86
+import scala.scalanative.annotation.TargetFeature.{RiscV, X86}
 import scala.scalanative.annotation.targetFeatures
 import scala.scalanative.meta.CpuFeatures
 import scala.scalanative.runtime.{GenericSimdIntrinsics => Intrinsics, IsVector, SimdLanes, SimdSupport, toRawPtr}
@@ -121,7 +121,7 @@ private[scalanative] trait SimdOps {
    *  The kernel is compiled for each of these sizes. The CPU is asked when the
    *  program runs, unless the answer is known at link time. Versions that are
    *  never used are not linked, only the one of 128 bits is left on targets
-   *  other than x86.
+   *  other than x86 and RISC-V.
    *
    *  Each call contains all versions of the kernel, so put whole loops in it,
    *  and call it from a method if it is used many times.
@@ -162,16 +162,28 @@ private[scalanative] trait SimdOps {
 
     // `f` is the foundation: lanes of 32 and 64 bits. `bw` adds 8 and 16 bits, `dq`
     // more operations on 64 bits, `vl` smaller vectors. Code can mix all of them.
-    @targetFeatures(X86.avx512f, X86.avx512bw, X86.avx512dq, X86.avx512vl, X86.fma)
+    // Features of other architectures are skipped.
+    @targetFeatures(
+      X86.avx512f, X86.avx512bw, X86.avx512dq, X86.avx512vl, X86.fma,
+      RiscV.v, RiscV.zvl512b
+    )
     def in512(): R = with512
 
-    @targetFeatures(X86.avx2, X86.fma)
+    @targetFeatures(X86.avx2, X86.fma, RiscV.v, RiscV.zvl256b)
     def in256(): R = with256
 
-    // NEON has only 128 bits. Larger registers of SVE and RISC-V are not used yet.
-    if (CpuFeatures.hasAllOf(X86.avx512f, X86.avx512bw, X86.avx512dq, X86.avx512vl, X86.fma))
+    // Without `v` RISC-V has no vectors at all
+    @targetFeatures(RiscV.v)
+    def in128(): R = with128
+
+    // NEON has only 128 bits. Larger registers of SVE are not used yet.
+    if (CpuFeatures.hasAllOf(X86.avx512f, X86.avx512bw, X86.avx512dq, X86.avx512vl, X86.fma) ||
+        CpuFeatures.hasAllOf(RiscV.v, RiscV.zvl512b))
       in512()
-    else if (CpuFeatures.hasAllOf(X86.avx2, X86.fma)) in256()
+    else if (CpuFeatures.hasAllOf(X86.avx2, X86.fma) ||
+        CpuFeatures.hasAllOf(RiscV.v, RiscV.zvl256b))
+      in256()
+    else if (CpuFeatures.has(RiscV.v)) in128()
     else with128
   }
 

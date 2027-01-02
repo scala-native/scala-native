@@ -57,7 +57,7 @@ Windows uses the **vectored exception** path and still runs `Synchronizer_yield(
 ## Platform support
 
 - **Redirect + trampoline:** Linux and Apple **x86_64** and **aarch64** (when the preprocessor in `SafepointPollTrampoline.c` defines `SN_UC_GET_PC` / `SN_UC_SET_PC`).
-- **Fallback:** If `prepare_redirect` returns `false` (unsupported OS/arch or missing `ucontext` layout), the handler calls **`Synchronizer_yield()`** directly, as before.
+- **Fallback:** If `prepare_redirect` returns `false` (unsupported OS/arch or missing `ucontext` layout), the handler calls **`Synchronizer_yield()`** directly, as before. On **RISC-V** this is always the case: the kernel saves all registers in the signal frame, vectors included. The user mode of QEMU does not save vectors there, so do not use it to test traps in programs compiled with `-march=rv64gcv`.
 - **Darwin:** `ucontext.h` requires **`_XOPEN_SOURCE`** before include; `SafepointPollTrampoline.c` defines `_XOPEN_SOURCE` to `700` in the trap build.
 
 ## Limitations and future work

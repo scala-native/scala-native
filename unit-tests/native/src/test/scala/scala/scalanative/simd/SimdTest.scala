@@ -105,12 +105,7 @@ object SimdTest {
     def shift(a: UInt32x4): UInt32x4 = extern
     @name("scalanative_test_simd_reverse")
     def reverse(values: Ptr[Int], size: Int): Unit = extern
-    @name("scalanative_test_simd_call_exported")
-    def callExported(): Int = extern
   }
-
-  @exported("scalanative_test_simd_exported")
-  def exportedMethod(a: Int32x4, b: Int32x4): Int32x4 = a * b
 }
 
 class SimdTest {
@@ -825,7 +820,6 @@ class SimdTest {
         C.mix(ints(1, 2, 3, 4), 2, ints(10, 20, 30, 40))
       )
       assertEquals(11.0, C.dot(doubles(1, 2), doubles(3, 4)), 0.0)
-      assertEquals(10 + 40 + 90 + 160, C.callExported())
       assertEquals(
         Int32x2(255 + 1 + 100, 2 + 2 - 200),
         C.mixHalves(

@@ -175,10 +175,11 @@ class SimdTest extends CodeGenSpec {
   }
 
   private val X86_64 = "x86_64-unknown-linux-gnu"
+  private val X86_32 = "i686-unknown-linux-gnu"
   private val RiscV = "riscv64-unknown-linux-gnu"
 
   /** Registers that pass vectors depend there on the features. */
-  private val WithoutVectorRegisters = Seq("i686-unknown-linux-gnu", RiscV)
+  private val WithoutVectorRegisters = Seq(X86_32, RiscV)
 
   private def assertRejected(triple: String, options: String*)(
       expected: String
@@ -221,9 +222,10 @@ class SimdTest extends CodeGenSpec {
     assertRejectedWithoutVectorRegisters("can't take or return vectors")(
       code("", features)
     )
-    assertRejectedWithoutVectorRegisters("that takes or returns vectors")(
-      code(features, "")
-    )
+    llvmIR(X86_64)(code(features, ""))
+    assertRejected(X86_32)("that takes or returns vectors")(code(features, ""))
+    // The C function is rejected first
+    assertRejected(RiscV)("can't take or return vectors")(code(features, ""))
   }
 
   @Test def callsPassingVectorsInMethodsWithFeatures(): Unit = {
@@ -604,5 +606,56 @@ class SimdTest extends CodeGenSpec {
     llvmIR(X86_64, options = Seq("-mavx2"))(declared("Int32x8"))
     llvmIR(X86_64, options = Seq("-mavx2"))(exported)
     assertRejected(X86_64, "-mavx2")(expected)(declared("Int32x16"))
+  }
+
+  // Passed in registers of integers, also if there are ones for vectors
+  @Test def vectorsInFunctionsOfCOnRiscV(): Unit = {
+    def declared(vector: String, condition: String = "true") =
+      s"""|@extern object C { def twice(v: $vector): $vector = extern }
+          |object Test {
+          |  def main(args: Array[String]): Unit =
+          |    if ($condition) println(C.twice($vector.zero))
+          |}"""
+    val exported =
+      """|object Test {
+         |  @exported("twice") def twice(v: Int32x4): Int32x4 = v + v
+         |  def main(args: Array[String]): Unit = ()
+         |}"""
+    def expected(size: Int) =
+      s"C function twice can't take or return vectors of $size bits"
+    for (options <- Seq(Nil, Seq("-march=rv64gcv"))) {
+      def rejected(size: Int)(code: String) =
+        assertRejected(RiscV, options: _*)(expected(size))(code)
+      rejected(64)(declared("Int32x2"))
+      rejected(128)(declared("Int32x4"))
+      rejected(256)(declared("Int32x8"))
+      rejected(128)(exported)
+    }
+    // It is not linked
+    llvmIR(RiscV)(
+      declared("Int32x4", """LinktimeInfo.target.arch == "x86_64"""")
+    )
+  }
+
+  @Test def vectorsInMethodsWithFeaturesOnRiscV(): Unit = {
+    def code(vector: String) =
+      s"""|object Test {
+          |  @noinline @targetFeatures(RiscV.zbb, RiscV.zvl512b)
+          |  def f(v: $vector): $vector = v
+          |  def main(args: Array[String]): Unit = println(f($vector.zero))
+          |}"""
+    def rejected(options: String*)(vector: String): Unit =
+      assertRejected(RiscV, options: _*)("can't take or return vectors")(
+        code(vector)
+      )
+    def accepted(options: String*)(vector: String): Unit =
+      llvmIR(RiscV, options = options)(code(vector))
+    rejected()("Int32x2")
+    accepted("-march=rv64gcv")("Int32x2")
+    accepted("-march=rv64gcv")("Int32x4")
+    rejected("-march=rv64gcv")("Int32x8")
+    accepted("-march=rv64gcv_zvl256b")("Int32x8")
+    rejected("-march=rv64gcv_zvl256b")("Int32x16")
+    rejected("-march=rv64gc_zve32x_zvl256b")("Int32x4")
   }
 }

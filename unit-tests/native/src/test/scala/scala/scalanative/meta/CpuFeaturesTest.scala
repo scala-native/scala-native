@@ -6,7 +6,7 @@ import org.junit.Assert._
 import org.junit.Assume._
 import org.junit.Test
 
-import scala.scalanative.annotation.TargetFeature.{AArch64, X86}
+import scala.scalanative.annotation.TargetFeature.{AArch64, RiscV, X86}
 import scala.scalanative.annotation.targetFeatures
 import scala.scalanative.meta.LinktimeInfo.{isLinux, isMac, target}
 import scala.scalanative.unsafe._
@@ -139,9 +139,42 @@ class CpuFeaturesTest {
     AArch64.wfxt -> CpuFeatures.has(AArch64.wfxt)
   )
 
+  private val riscv = Map(
+    RiscV.v -> CpuFeatures.has(RiscV.v),
+    RiscV.zvl256b -> CpuFeatures.has(RiscV.zvl256b),
+    RiscV.zvl512b -> CpuFeatures.has(RiscV.zvl512b),
+    RiscV.zvfh -> CpuFeatures.has(RiscV.zvfh),
+    RiscV.zvbb -> CpuFeatures.has(RiscV.zvbb),
+    RiscV.zvkb -> CpuFeatures.has(RiscV.zvkb),
+    RiscV.zvbc -> CpuFeatures.has(RiscV.zvbc),
+    RiscV.zvkg -> CpuFeatures.has(RiscV.zvkg),
+    RiscV.zvkned -> CpuFeatures.has(RiscV.zvkned),
+    RiscV.zvknha -> CpuFeatures.has(RiscV.zvknha),
+    RiscV.zvknhb -> CpuFeatures.has(RiscV.zvknhb),
+    RiscV.zvksed -> CpuFeatures.has(RiscV.zvksed),
+    RiscV.zvksh -> CpuFeatures.has(RiscV.zvksh),
+    RiscV.zba -> CpuFeatures.has(RiscV.zba),
+    RiscV.zbb -> CpuFeatures.has(RiscV.zbb),
+    RiscV.zbs -> CpuFeatures.has(RiscV.zbs),
+    RiscV.zbc -> CpuFeatures.has(RiscV.zbc),
+    RiscV.zbkb -> CpuFeatures.has(RiscV.zbkb),
+    RiscV.zbkc -> CpuFeatures.has(RiscV.zbkc),
+    RiscV.zbkx -> CpuFeatures.has(RiscV.zbkx),
+    RiscV.zicond -> CpuFeatures.has(RiscV.zicond),
+    RiscV.zknd -> CpuFeatures.has(RiscV.zknd),
+    RiscV.zkne -> CpuFeatures.has(RiscV.zkne),
+    RiscV.zknh -> CpuFeatures.has(RiscV.zknh),
+    RiscV.zksed -> CpuFeatures.has(RiscV.zksed),
+    RiscV.zksh -> CpuFeatures.has(RiscV.zksh),
+    RiscV.zfh -> CpuFeatures.has(RiscV.zfh),
+    RiscV.zfhmin -> CpuFeatures.has(RiscV.zfhmin),
+    RiscV.zfa -> CpuFeatures.has(RiscV.zfa)
+  )
+
   @Test def featuresOfOtherArchitectures(): Unit = {
     if (!isX86) assertFalse(x86.toString, x86.exists(_._2))
     if (!isAArch64) assertFalse(aarch64.toString, aarch64.exists(_._2))
+    if (!isRiscV) assertFalse(riscv.toString, riscv.exists(_._2))
   }
 
   /** Combines features that are known at link time with detected ones, on CPUs
@@ -149,7 +182,7 @@ class CpuFeaturesTest {
    */
   @Test def combinedFeatures(): Unit = {
     def check(result: Boolean, features: Boolean*): Unit =
-      assertEquals(s"$x86 $aarch64", features.forall(identity), result)
+      assertEquals(s"$x86 $aarch64 $riscv", features.forall(identity), result)
     import CpuFeatures.hasAllOf
     check(hasAllOf(X86.sse2), x86(X86.sse2))
     check(hasAllOf(X86.avx2, X86.fma), x86(X86.avx2), x86(X86.fma))
@@ -171,12 +204,18 @@ class CpuFeaturesTest {
       aarch64(AArch64.crc),
       aarch64(AArch64.sve2)
     )
+    check(
+      hasAllOf(RiscV.v, RiscV.zvl256b),
+      riscv(RiscV.v),
+      riscv(RiscV.zvl256b)
+    )
+    check(hasAllOf(RiscV.zba, RiscV.v), riscv(RiscV.zba), riscv(RiscV.v))
     check(hasAllOf(X86.sse2, AArch64.crc), false)
   }
 
   @Test def impliedFeatures(): Unit = {
     def implies(feature: Boolean, implied: Boolean*): Unit =
-      if (feature) assertFalse(s"$x86 $aarch64", implied.contains(false))
+      if (feature) assertFalse(s"$x86 $aarch64 $riscv", implied.contains(false))
     implies(x86(X86.ssse3), x86(X86.sse3))
     implies(x86(X86.sse41), x86(X86.ssse3))
     implies(x86(X86.sse42), x86(X86.sse41))
@@ -188,6 +227,31 @@ class CpuFeaturesTest {
     implies(x86(X86.avx512vbmi), x86(X86.avx512bw))
     implies(aarch64(AArch64.sha3), aarch64(AArch64.sha2))
     implies(aarch64(AArch64.sve2), aarch64(AArch64.sve))
+    implies(riscv(RiscV.zvl512b), riscv(RiscV.zvl256b))
+    implies(riscv(RiscV.zvbb), riscv(RiscV.zvkb))
+  }
+
+  /** The user mode of QEMU emulates the CPU described by a variable, for
+   *  example `QEMU_CPU=rv64,v=true,vlen=256`.
+   */
+  @Test def sameAsInQemu(): Unit = if (isRiscV) {
+    val options = sys.env
+      .getOrElse("QEMU_CPU", "")
+      .split(',')
+      .map(_.split('='))
+      .collect { case Array(key, value) => key -> value }
+      .toMap
+    assumeTrue("QEMU_CPU does not tell about vectors", options.contains("v"))
+    val hasVectors = options("v") == "true"
+    val bits = if (hasVectors) options.get("vlen").fold(128)(_.toInt) else 0
+    assertSame(
+      riscv,
+      Map(
+        RiscV.v -> hasVectors,
+        RiscV.zvl256b -> (bits >= 256),
+        RiscV.zvl512b -> (bits >= 512)
+      )
+    )
   }
 
   /** @param reported
@@ -398,6 +462,8 @@ class CpuFeaturesTest {
 object CpuFeaturesTest {
   private def isX86: Boolean = target.arch == "x86_64" || target.arch == "i386"
   private def isAArch64: Boolean = target.arch == "aarch64"
+  private def isRiscV: Boolean =
+    target.arch == "riscv64" || target.arch == "riscv32"
 
   @extern private object Intrinsics {
     @name("llvm.aarch64.crc32cw")

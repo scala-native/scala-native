@@ -82,11 +82,16 @@ in an `Array[Int]` instead. A field can hold a vector, but not a `@volatile` one
 
 ## Wide vectors
 
-Registers of 128 bits are in every x86-64 and AArch64 CPU. Larger ones exist only
-on x86: of 256 bits with AVX, with integer operations since AVX2, and of 512
+Registers of 128 bits are in every x86-64 and AArch64 CPU. Larger ones exist on
+x86: of 256 bits with AVX, with integer operations since AVX2, and of 512
 bits with AVX-512. A program is not compiled for them by default, so a vector of
 256 bits takes two registers there. It gives the same results, and can still be
 faster than 128 bits, because the CPU executes independent instructions at once.
+
+On RISC-V only CPUs with the extension `v` have vectors. Their registers have at
+least 128 bits, and `zvl256b` or `zvl512b` tells that they are larger. A program
+is not compiled for any of them by default, and LLVM splits vectors to single
+lanes then.
 
 To use the wide registers put a loop in a method with
 [target features](cpu-features.md):
@@ -116,9 +121,11 @@ def fastSum(xs: Array[Int]): Int =
 
 The alternative is to compile the whole program for newer CPUs, with
 `-march=x86-64-v3` in `NativeConfig.compileOptions` for AVX2, or
-`-march=x86-64-v4` for AVX-512. `LinktimeInfo.target.vectorSize` is the size in
-bytes of the largest vectors that fit in one register of all these CPUs: 16, 32
-or 64. Only the chosen branch is linked:
+`-march=x86-64-v4` for AVX-512. On RISC-V it is `-march=rv64gcv` for 128 bits,
+`-march=rv64gcv_zvl256b` or `-march=rv64gcv_zvl512b`.
+`LinktimeInfo.target.vectorSize` is the size in bytes of the largest vectors that
+fit in one register of all these CPUs: 16, 32 or 64. Only the chosen branch is
+linked:
 
 ``` scala
 import scala.scalanative.meta.LinktimeInfo
@@ -132,6 +139,8 @@ It does not depend on the CPU that runs the program, or on features of the metho
 that uses it. In Scala 3 [`Simd.best`](#the-best-size-for-the-cpu) selects the size
 by the CPU too, for code written once.
 
+### Passing vectors
+
 Methods compiled for AVX pass these vectors in different registers than other
 ones. Because of that, on x86-64:
 
@@ -141,7 +150,9 @@ ones. Because of that, on x86-64:
 - there is no such limit for the vectors that fit in registers of every CPU the
   program is compiled for, of 256 bits with `-march=x86-64-v3`.
 
-AArch64 always passes them in the same way.
+AArch64 always passes them in the same way. On RISC-V the limit is for vectors of
+all sizes, unless the program is compiled with `-march=rv64gcv` for 128 bits, or
+with larger registers for larger vectors.
 
 ## Vectors of any size in Scala 3
 
@@ -271,10 +282,14 @@ def sum(xs: Array[Int]): Int = Simd.best(Sum)(xs)
 On x86 the loop is compiled three times, for 4, 8 and 16 lanes. The wider ones
 are methods with target features, and `CpuFeatures.hasAllOf` selects one of them
 when the program runs. 256 bits need AVX2 and FMA, 512 bits need the features of
-AVX-512 in `x86-64-v4`. Versions that can't be used, or are always replaced by a
-wider one with options such as `-march=x86-64-v3`, are not linked. On other targets
+AVX-512 in `x86-64-v4`. On RISC-V there is one more version of 4 lanes, all but one
+need `v`, and the wider ones `zvl256b` or `zvl512b`. CPUs without vectors use the
+version that is left.
+
+Versions that can't be used, or are always replaced by a wider one with options such
+as `-march=x86-64-v3` or `-march=rv64gcv_zvl256b`, are not linked. On other targets
 only the version of 128 bits is: NEON has no larger registers, and the ones of SVE
-and RISC-V are not used yet.
+are not used yet.
 
 - The code can use any values from outside of it, except for vectors, and can't take
   or return them. Use arrays, pointers and numbers, or a class that contains them
@@ -348,7 +363,8 @@ such methods.
 
 - C functions cannot take or return vectors of 256 or 512 bits, because C passes
   them in memory. It is an error when linking. They can on x86-64, if the program
-  is compiled for CPUs with registers of that size.
+  is compiled for CPUs with registers of that size. On RISC-V it is an error for
+  vectors of all sizes, C passes small ones as integers.
 - Constructors of a class cannot differ only by signedness of lanes of vectors, or
   by using a mask in place of a vector.
 - Vectors cannot be passed to variadic C functions, or used in signatures of
@@ -359,5 +375,6 @@ such methods.
 - Vectors work on targets without vector registers, but LLVM splits them to single
   values.
 - On targets other than x86-64 and AArch64 a method with `@targetFeatures` cannot
-  take or return any vectors, or call methods that do, as with
-  [wide vectors](#wide-vectors) on x86-64. LLVM intrinsics can be called.
+  take or return any vectors, or call methods that do. LLVM intrinsics can be
+  called. RISC-V allows vectors that fit in registers of every CPU the program is
+  compiled for, see [Passing vectors](#passing-vectors).
