@@ -344,11 +344,14 @@ object Spliterators {
           if (trySplitUsageRatioOK(count, batchSize)) buf
           else Arrays.copyOf(buf, count)
 
-        Spliterators.spliterator(
+        new SpliteratorFromArrayObject[T](
           batch, // of AnyRef Objects
           0,
           count,
-          additionalCharacteristics
+          additionalCharacteristics,
+          comparatorSource =
+            if (isMaskSet(additionalCharacteristics, Spliterator.SORTED)) this
+            else null
         )
       }
     }
@@ -854,7 +857,8 @@ object Spliterators {
       array: Array[Object],
       fromIndex: Int,
       toIndex: Int,
-      additionalCharacteristics: Int
+      additionalCharacteristics: Int,
+      comparatorSource: Spliterator[T] // null if not split from a spliterator
   ) extends Spliterator[T] {
     // By contract, array == null & bounds have been checked by caller.
 
@@ -872,7 +876,8 @@ object Spliterators {
           array,
           lo,
           mid,
-          additionalCharacteristics
+          additionalCharacteristics,
+          comparatorSource
         )
       }
     }
@@ -904,6 +909,15 @@ object Spliterators {
       additionalCharacteristics |
         sizedCharacteristicsMask
     }
+
+    /* Only ask comparatorSource when called. A SORTED AbstractSpliterator
+     * which does not override getComparator() throws, but can still be split.
+     */
+    override def getComparator(): Comparator[_ >: T] =
+      if (!isMaskSet(additionalCharacteristics, Spliterator.SORTED))
+        throw new IllegalStateException()
+      else if (comparatorSource == null) null // natural order
+      else comparatorSource.getComparator()
   }
 
   def spliterator[T](
@@ -916,7 +930,8 @@ object Spliterators {
       array,
       0,
       array.size,
-      additionalCharacteristics
+      additionalCharacteristics,
+      comparatorSource = null
     )
   }
 
@@ -933,7 +948,8 @@ object Spliterators {
       array,
       fromIndex,
       toIndex,
-      additionalCharacteristics
+      additionalCharacteristics,
+      comparatorSource = null
     )
   }
 

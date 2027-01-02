@@ -34,6 +34,24 @@ class TreeSetComparatorTest {
     assertSame(cmp, new TreeSet[String](cmp).comparator())
   }
 
+  @Test def spliteratorTrySplitKeepsComparator_issue5704(): Unit = {
+    def check(cmp: Comparator[String]): Unit = {
+      val ts = new TreeSet[String](cmp)
+      ts.addAll(ju.Arrays.asList("a", "b", "c", "d", "e", "f", "g", "h"))
+
+      val spliter = ts.spliterator()
+      assertSame("source", cmp, spliter.getComparator())
+
+      val split = spliter.trySplit()
+      assertTrue("SORTED", split.hasCharacteristics(ju.Spliterator.SORTED))
+      assertSame("split", cmp, split.getComparator())
+      assertSame("nested split", cmp, split.trySplit().getComparator())
+    }
+
+    check(null) // natural order
+    check(ju.Collections.reverseOrder[String]())
+  }
+
 }
 
 class TreeSetWithoutNullTest extends TreeSetTest(new TreeSetFactory) {

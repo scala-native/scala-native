@@ -978,6 +978,17 @@ class SpliteratorsTest {
     assertEquals("forEachRemaining estimateSize", 0, spliter.estimateSize())
   }
 
+  @Test def spliteratorOfTypeFromArraySorted(): Unit = {
+    val elements = Array[Object]("Eurus", "Kaikias", "Lips", "Zephyrus")
+
+    // An array given as SORTED is taken to be in natural order.
+    val spliter: Spliterator[String] =
+      Spliterators.spliterator(elements, Spliterator.SORTED)
+
+    assertNull("getComparator", spliter.getComparator())
+    assertNull("split getComparator", spliter.trySplit().getComparator())
+  }
+
   @Test def spliteratorFromPrimitiveIteratorOfDouble(): Unit = {
     type T = Double
     val expectedElements = Array(
