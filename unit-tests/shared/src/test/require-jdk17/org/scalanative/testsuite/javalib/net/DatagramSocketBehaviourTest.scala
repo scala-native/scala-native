@@ -483,6 +483,40 @@ class DatagramSocketBehaviourTest {
     } finally ds.close()
   }
 
+  // macOS and the BSDs move a disconnected socket to the wildcard address.
+  @Test def disconnectKeepsBoundAddress(): Unit = withSockets(2) { ss =>
+    val Array(a, b) = ss
+    val before = a.getLocalSocketAddress()
+    a.connect(b.getLocalSocketAddress())
+    a.disconnect()
+    assertEquals(before, a.getLocalSocketAddress())
+    val other = nonLoopbackIPv4()
+    assumeTrue("no other IPv4 address", other != null)
+    val c = new DatagramSocket()
+    try {
+      try c.send(packet("far", new InetSocketAddress(other, a.getLocalPort())))
+      catch { case _: IOException => () }
+      a.setSoTimeout(SettleMillis.toInt)
+      assertThrows(classOf[SocketTimeoutException], receiveString(a))
+    } finally c.close()
+    a.setSoTimeout(Bound.toInt)
+    b.send(packet("near", before))
+    assertEquals("near", receiveString(a))
+  }
+
+  private def nonLoopbackIPv4(): InetAddress = {
+    val nis = NetworkInterface.getNetworkInterfaces() // null on Windows
+    var found: InetAddress = null
+    while (found == null && nis != null && nis.hasMoreElements()) {
+      val addrs = nis.nextElement().getInetAddresses()
+      while (found == null && addrs.hasMoreElements()) {
+        val a = addrs.nextElement()
+        if (a.isInstanceOf[Inet4Address] && !a.isLoopbackAddress()) found = a
+      }
+    }
+    found
+  }
+
   @Test def disconnectWhenClosedOrUnconnected(): Unit = {
     val ds = bound()
     ds.disconnect() // not connected: no-op
