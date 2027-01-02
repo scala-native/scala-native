@@ -24,11 +24,11 @@ object PipeParkingTest {
   }
 }
 
-class PipeParkingTest {
+class PipeParkingTest extends ReadersParkFixture {
   import PipeParkingTest._
 
   @Test def virtualPipeReadersDoNotPinCarriers(): Unit =
-    SocketChannelParkingTest.checkReadersPark[Pipes, Closeable](
+    checkReadersPark[Pipes, Closeable](
       listen = _ => new Pipes,
       connect = s => { s.last = Pipe.open(); s.last.sink() },
       accept = _.last.source(),
