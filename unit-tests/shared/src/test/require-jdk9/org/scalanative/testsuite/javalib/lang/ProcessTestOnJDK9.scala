@@ -67,26 +67,24 @@ class ProcessTestOnJDK9 {
     assertFalse(proc.isAlive())
   }
 
-  private val commandForDestruction: Seq[String] =
+  private val commandForInfo: Seq[String] =
     if (isWindows) Seq("ping", "-n", "20", "127.0.0.1")
     else {
       val cmd = processSleep(20).command()
       (0 until cmd.size()).map(cmd.get)
     }
 
-  private def processForDestruction(): Process = {
-    /* Ensure child process stays alive long enough to generate
-     * either info() or be 'destroy'ed.
-     */
+  private def processForInfo(): Process = {
+    // Ensure child process stays alive long enough to generate info().
     if (isWindows) {
-      val proc = processForCommand(commandForDestruction: _*).start()
+      val proc = processForCommand(commandForInfo: _*).start()
       proc.getInputStream().read()
       proc
     } else processSleep(20).start()
   }
 
   @Test def processInfo(): Unit = {
-    val proc = processForDestruction()
+    val proc = processForInfo()
     try {
       // On Android the forked child may not have called exec yet
       def execed(info: ProcessHandle.Info) =
@@ -115,7 +113,7 @@ class ProcessTestOnJDK9 {
         else isSleep(cmd)
       )
       // On windows first argument would be ping
-      val expectedArgs = commandForDestruction.tail
+      val expectedArgs = commandForInfo.tail
       assertEquals(
         expectedArgs,
         info.arguments().get().toSeq.takeRight(expectedArgs.size)

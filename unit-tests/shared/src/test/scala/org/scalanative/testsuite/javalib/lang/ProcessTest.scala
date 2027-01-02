@@ -547,29 +547,6 @@ class ProcessTest {
     }
   }
 
-  private def processForDestruction(): Process = {
-    /* Return a Process that is suitable to receive a SIGTERM or SIGKILL
-     * signal and return that signal as its exit code.
-     *
-     * The process must not complete on its own before the signal is
-     * delivered, that would give an "unexpected" exit code.
-     *
-     * On Unix there is no need to wait until the process has called one of the
-     * 'exec' family. start() returns after that, except on Android, where
-     * Scala Native forks. There a signal delivered before 'exec' terminates
-     * the child with the same exit code.
-     *
-     * See Issue #2759 for an extended discussion.
-     */
-
-    if (isWindows) {
-      val proc = processForCommand("ping", "-n", "20", "127.0.0.1").start()
-      // `cmd` has started `ping` when there is a byte of output.
-      proc.getInputStream().read()
-      proc
-    } else processSleep(20).start()
-  }
-
   @Test def destroy(): Unit = {
     val proc = processForDestruction()
 
