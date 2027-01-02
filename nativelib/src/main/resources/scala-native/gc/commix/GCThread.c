@@ -10,10 +10,6 @@
 #include <errno.h>
 #include <stdlib.h>
 #include "State.h"
-#ifndef _WIN32
-#include <signal.h>
-#include <pthread.h>
-#endif
 
 #ifdef _WIN32
 #define LastError GetLastError()
@@ -112,19 +108,7 @@ static inline void GCThread_sweepMaster(GCThread *thread, Heap *heap,
     Stats_RecordEvent(stats, event_concurrent_sweep, start_ns, end_ns);
 }
 
-// Shutdown signal handlers run managed code, never on a GC thread
-static void GCThread_blockShutdownSignals(void) {
-#ifndef _WIN32
-    sigset_t signals;
-    sigemptyset(&signals);
-    sigaddset(&signals, SIGINT);
-    sigaddset(&signals, SIGTERM);
-    pthread_sigmask(SIG_BLOCK, &signals, NULL);
-#endif
-}
-
 void *GCThread_loop(void *arg) {
-    GCThread_blockShutdownSignals();
     GCThread *thread = (GCThread *)arg;
     Heap *heap = thread->heap;
     semaphore_t start = heap->gcThreads.startWorkers;
@@ -166,7 +150,6 @@ void *GCThread_loop(void *arg) {
 }
 
 void *GCThread_loopMaster(void *arg) {
-    GCThread_blockShutdownSignals();
     GCThread *thread = (GCThread *)arg;
     Heap *heap = thread->heap;
     semaphore_t start = heap->gcThreads.startMaster;

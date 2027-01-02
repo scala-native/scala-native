@@ -52,9 +52,8 @@ HANDLE AllocationCounter_createThread(AllocationCounter_CreateThreadFn create,
                                       RoutineArgs args, DWORD creationFlags,
                                       DWORD *threadId);
 #else
-typedef int (*AllocationCounter_CreateThreadFn)(pthread_t *,
-                                                const pthread_attr_t *,
-                                                void *(*)(void *), void *);
+// The thread starts with signals blocked, see nativeThreadStart.h
+typedef pthread_create_fn AllocationCounter_CreateThreadFn;
 int AllocationCounter_createThread(AllocationCounter_CreateThreadFn create,
                                    pthread_t *thread, pthread_attr_t *attr,
                                    ThreadStartRoutine routine,

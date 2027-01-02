@@ -418,6 +418,9 @@ object NativeThread {
   private[scalanative] object NativeThreadStart {
     @name("scalanative_NativeThread_start_fn")
     def fn(): ThreadStartRoutine = extern
+
+    @name("scalanative_NativeThread_restoreSignals")
+    def restoreSignals(): Unit = extern
   }
 
   @noinline
@@ -440,6 +443,8 @@ object NativeThread {
     Fence.thread()
     TLS.currentThreadInfo().isInitialized = true
     try {
+      if (isMultithreadingEnabled && !isWindows)
+        NativeThreadStart.restoreSignals()
       // Ensure Java Thread already assigned the Native Thread instance
       // Otherwise park/unpark events might be lost
       while (thread.getState() == Thread.State.NEW) onSpinWait()

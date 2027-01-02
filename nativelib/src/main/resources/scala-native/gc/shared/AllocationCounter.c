@@ -1,6 +1,7 @@
 #if defined(SCALANATIVE_GC_BOEHM) || defined(SCALANATIVE_GC_NONE)
 
 #include "shared/AllocationCounter.h"
+#include "nativeThreadStart.h"
 #include <errno.h>
 #include <stdlib.h>
 
@@ -107,13 +108,17 @@ void AllocationCounter_unregister(void) {
 typedef struct {
     ThreadStartRoutine routine;
     RoutineArgs args;
+    signal_mask_t signalMask; // of the creator
 } ThreadStart;
 
 static ThreadRoutineReturnType WINAPI threadStart(void *arg) {
     ThreadStart start = *(ThreadStart *)arg;
     free(arg);
     AllocationCounter_register();
+    scalanative_NativeThread_inheritSignals(&start.signalMask, start.routine);
     ThreadRoutineReturnType result = start.routine(start.args);
+    // The GC forgets this thread next
+    scalanative_blockSignals(NULL);
     AllocationCounter_unregister();
     return result;
 }
@@ -122,7 +127,7 @@ static ThreadStart *newThreadStart(ThreadStartRoutine routine,
                                    RoutineArgs args) {
     ThreadStart *start = malloc(sizeof(ThreadStart));
     if (start != NULL)
-        *start = (ThreadStart){routine, args};
+        *start = (ThreadStart){.routine = routine, .args = args};
     return start;
 }
 
@@ -152,12 +157,11 @@ int AllocationCounter_createThread(AllocationCounter_CreateThreadFn create,
                                    pthread_t *thread, pthread_attr_t *attr,
                                    ThreadStartRoutine routine,
                                    RoutineArgs args) {
-    if (!GC_METRICS_ENABLED)
-        return create(thread, attr, routine, args);
     ThreadStart *start = newThreadStart(routine, args);
     if (start == NULL)
         return EAGAIN;
-    int status = create(thread, attr, threadStart, start);
+    int status = thread_createSignalsBlocked(create, thread, attr, threadStart,
+                                             start, &start->signalMask);
     if (status != 0)
         free(start);
     return status;

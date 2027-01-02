@@ -7,8 +7,8 @@
  *
  * Flow: SafepointTrapHandler -> prepare_redirect() -> [kernel returns] ->
  * scalanative_gc_safepoint_poll_trampoline -> run_yield() -> branch to
- * safepointResumePc. Unsupported OS/arch: prepare_redirect returns false and
- * the handler calls Synchronizer_yield() directly.
+ * the last of safepointResumePcs. Unsupported OS/arch: prepare_redirect returns
+ * false and the handler calls Synchronizer_yield() directly.
  */
 
 #if defined(__APPLE__)
@@ -57,7 +57,12 @@ void scalanative_gc_safepoint_poll_run_yield(void) {
 
 uintptr_t scalanative_gc_safepoint_load_resume_pc(void) {
     MutatorThread *self = currentMutatorThread;
-    return (self != NULL) ? self->safepointResumePc : (uintptr_t)0;
+    if (self == NULL || self->safepointResumePcsCount == 0)
+        return 0;
+    uintptr_t pc = self->safepointResumePcs[self->safepointResumePcsCount - 1];
+    // Only now can a signal handler reuse the slot
+    self->safepointResumePcsCount--;
+    return pc;
 }
 
 void scalanative_gc_safepoint_poll_trampoline(void);
@@ -147,10 +152,12 @@ static void redirectTo(ucontext_t *uc, void (*target)(void)) {
 bool scalanative_gc_safepoint_prepare_redirect(void *uap, void *mutatorThread) {
 #ifndef SN_UC_UNSUPPORTED
     MutatorThread *self = (MutatorThread *)mutatorThread;
-    if (uap == NULL || self == NULL)
+    if (uap == NULL || self == NULL ||
+        self->safepointResumePcsCount == SAFEPOINT_RESUME_PCS)
         return false;
     ucontext_t *uc = (ucontext_t *)uap;
-    self->safepointResumePc = SN_UC_GET_PC(uc);
+    self->safepointResumePcs[self->safepointResumePcsCount] = SN_UC_GET_PC(uc);
+    self->safepointResumePcsCount++;
     redirectTo(uc, scalanative_gc_safepoint_poll_trampoline);
     return true;
 #else

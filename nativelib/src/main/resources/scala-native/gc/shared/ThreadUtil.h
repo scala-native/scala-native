@@ -2,6 +2,7 @@
 #define COMMIX_THREAD_UTIL_H
 
 #include "shared/GCTypes.h"
+#include "signalMask.h"
 #include <stdbool.h>
 
 #ifdef _WIN32
@@ -47,7 +48,17 @@ typedef pthread_rwlock_t rwlock_t;
 typedef sem_t *semaphore_t;
 #endif
 
+// For threads of the runtime itself: signals are blocked in them
 bool thread_create(thread_t *ref, routine_fn routine, void *data);
+#ifndef _WIN32
+typedef int (*pthread_create_fn)(pthread_t *, const pthread_attr_t *,
+                                 routine_fn, void *);
+// Calls `create` for a thread that starts with signals blocked. Stores the mask
+// of the caller in `creatorMask`, unless NULL; the new thread may free it.
+int thread_createSignalsBlocked(pthread_create_fn create, pthread_t *thread,
+                                const pthread_attr_t *attr, routine_fn routine,
+                                void *data, signal_mask_t *creatorMask);
+#endif
 thread_id thread_getid();
 bool thread_equals(thread_id l, thread_id r);
 void thread_yield();

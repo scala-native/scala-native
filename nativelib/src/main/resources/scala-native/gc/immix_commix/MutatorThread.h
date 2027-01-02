@@ -24,6 +24,8 @@
 #define GC_WAKEUP_CONDVAR
 #endif
 
+#define SAFEPOINT_RESUME_PCS 4
+
 // Set in stackTop while becoming Managed without the thread list lock
 #define MutatorThread_admittingTag ((intptr_t)1)
 
@@ -63,8 +65,10 @@ typedef struct {
 #endif
     ThreadInfo *threadInfo;
 #ifdef SCALANATIVE_GC_USE_YIELDPOINT_TRAPS
-    /* Faulting PC when using deferred safepoint trampoline (POSIX). */
-    uintptr_t safepointResumePc;
+    /* Faulting PCs when using deferred safepoint trampoline (POSIX). More than
+     * one if a signal handler interrupts the trampoline and faults too. */
+    volatile uintptr_t safepointResumePcs[SAFEPOINT_RESUME_PCS];
+    volatile int safepointResumePcsCount;
 #endif
 } MutatorThread;
 

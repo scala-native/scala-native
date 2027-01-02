@@ -14,6 +14,7 @@
 #include "string_constants.h"
 #include "stackOverflowGuards.h"
 #include "nativeThreadTLS.h"
+#include "signalMask.h"
 #include "StackTrace.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -479,7 +480,8 @@ static void setupSignalHandler(int signal) {
 #ifndef SCALANATIVE_NO_SIGALTSTACK
     sa.sa_flags |= SA_ONSTACK;
 #endif
-    sigemptyset(&sa.sa_mask);
+    // Another handler could fault too, e.g. at a safepoint trap
+    scalanative_blockableSignals(&sa.sa_mask);
     if (sigaddset(&sa.sa_mask, signal) == -1) {
         perror(SN_ERROR_MSG("StackOverflowHandler failed to set signal mask"));
         exit(EXIT_FAILURE);

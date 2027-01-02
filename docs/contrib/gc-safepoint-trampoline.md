@@ -19,8 +19,12 @@ In that family of VMs, the usual approach is: in the handler, **only** classify 
 Scala Native follows the same *idea* on POSIX (with its own `ucontext` + assembly trampoline):
 
 1. **`SafepointTrapHandler`** (in `gc/immix/Synchronizer.c` and `gc/commix/Synchronizer.c`) decides whether `SIGSEGV` / `SIGBUS` (macOS) is our trap fault (page match, etc.).
-2. **`scalanative_gc_safepoint_prepare_redirect(uap, mutator)`** (`gc/shared/SafepointPollTrampoline.c`) stores the faulting **instruction pointer** in `MutatorThread.safepointResumePc` and sets the **`ucontext` PC** to **`scalanative_gc_safepoint_poll_trampoline`**.
-3. When the kernel returns from the signal, the thread runs the **assembly trampoline**, which saves registers, calls **`Synchronizer_yield()`** via `scalanative_gc_safepoint_poll_run_yield`, restores registers, and **branches to `safepointResumePc`**. By then the trap is disarmed, so the retried volatile load succeeds.
+2. **`scalanative_gc_safepoint_prepare_redirect(uap, mutator)`** (`gc/shared/SafepointPollTrampoline.c`) stores the faulting **instruction pointer** in `MutatorThread.safepointResumePcs` and sets the **`ucontext` PC** to **`scalanative_gc_safepoint_poll_trampoline`**.
+3. When the kernel returns from the signal, the thread runs the **assembly trampoline**, which saves registers, calls **`Synchronizer_yield()`** via `scalanative_gc_safepoint_poll_run_yield`, restores registers, and **branches to the stored address**. By then the trap is disarmed, so the retried volatile load succeeds.
+
+### Signal handlers written in Scala
+
+Such a handler polls the trap as well. The trap handler blocks other signals with `sa_mask`, because a fault while `SIGSEGV` is blocked ends the process. A blocked signal is delivered as soon as the trampoline is entered, so its handler can fault before the first resume address is used: the addresses are kept in a small stack.
 
 ### x86_64: red zone, scratch registers and stack alignment
 
