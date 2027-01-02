@@ -513,8 +513,13 @@ object NetDatagram {
       try {
         NetOptions.set(next, ipv6, SSO.SO_REUSEPORT, java.lang.Boolean.TRUE)
         Net.bind(next, ipv6, local)
-        nfd.use(_ => next.use(nfd.replaceWith))
-      } finally NetOptions.set(nfd, ipv6, SSO.SO_REUSEPORT, reusePort)
+        NetOptions.set(next, ipv6, SSO.SO_REUSEPORT, reusePort)
+        nfd.use(_ => next.use(nfd.replaceWith)) // last: nothing fails after it
+      } catch {
+        case e: Throwable =>
+          NetOptions.set(nfd, ipv6, SSO.SO_REUSEPORT, reusePort)
+          throw e
+      }
     } finally next.close()
   }
 

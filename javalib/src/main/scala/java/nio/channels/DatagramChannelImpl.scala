@@ -204,6 +204,7 @@ private[channels] final class DatagramChannelImpl private (
       NetDatagram.replaceSocket(nfd, family, local) { next =>
         memberships.forEach(rejoin(next, _))
       }
+      remoteAddr = null
       SelectorImpl.descriptorReplaced(this)
     }
 
