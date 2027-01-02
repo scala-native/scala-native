@@ -3,7 +3,7 @@ package org.scalanative.testsuite.javalib.net
 import java.io.IOException
 import java.net._
 import java.nio.channels.DatagramChannel
-import java.util.concurrent.{CompletableFuture, TimeUnit}
+import java.util.concurrent.CountDownLatch
 
 import org.junit.Assert._
 import org.junit.Assume._
@@ -19,6 +19,7 @@ import scala.scalanative.junit.utils.AssumesHelper.assumeMultithreadingIsEnabled
  * host has no multicast-capable IPv4 interface or cannot send to a group.
  */
 class MulticastSocketDeliveryTest {
+  import DatagramSocketBehaviourTest.{Outcome, awaitInReceive}
 
   private lazy val iface: NetworkInterface = {
     val all =
@@ -213,20 +214,40 @@ class MulticastSocketDeliveryTest {
     val tx = sender(ni)
     try {
       val port = rx.getLocalPort()
-      val got = new CompletableFuture[String]()
-      val receiver = new Thread(() => {
-        try got.complete(poll(rx, 10000))
-        catch { case e: Throwable => got.completeExceptionally(e) }
-        ()
-      })
-      receiver.setDaemon(true)
-      receiver.start()
-      Thread.sleep(200) // most likely blocked in receive now
+      rx.setSoTimeout(10000)
+      val p = new DatagramPacket(new Array[Byte](64), 64)
+      val r = new Outcome(rx.receive(p))
+      awaitInReceive(r.thread, p)
       rx.joinGroup(new InetSocketAddress(g, 0), ni)
       assertEquals(port, rx.getLocalPort())
       sendOrSkip(tx, "late", new InetSocketAddress(g, port))
-      assertEquals("late", got.get(15, TimeUnit.SECONDS))
+      r.finish()
+      assertNull(r.failure)
+      assertEquals("late", new String(p.getData(), 0, p.getLength(), "UTF-8"))
     } finally { rx.close(); tx.close() }
+  }
+
+  /* On FreeBSD before 16 the first IPv4 join replaces the socket's channel. */
+  @Test def concurrentJoinGroup(): Unit = {
+    assumeMultithreadingIsEnabled()
+    val ni = assumeIface()
+    (1 to 20).foreach { _ =>
+      val rx = new MulticastSocket(0)
+      try {
+        val go = new CountDownLatch(1)
+        val base = group().getAddress()
+        val joins = (1 to 4).map { i =>
+          base(3) = i.toByte
+          val g = new InetSocketAddress(InetAddress.getByAddress(base), 0)
+          new Outcome({ go.await(); rx.joinGroup(g, ni) })
+        }
+        go.countDown()
+        joins.foreach { j =>
+          j.finish()
+          if (j.failure != null) throw j.failure
+        }
+      } finally rx.close()
+    }
   }
 
   @Test def loopbackModeDisablesLoopback(): Unit = {

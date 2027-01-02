@@ -2,7 +2,7 @@ package org.scalanative.testsuite.javalib.net
 
 import java.io.{FileDescriptor, IOException}
 import java.net._
-import java.util.concurrent.{CountDownLatch, TimeUnit}
+import java.util.concurrent.TimeUnit
 
 import org.junit.Assert._
 import org.junit.Assume._
@@ -47,13 +47,48 @@ object DatagramSocketBehaviourTest {
     new String(p.getData(), p.getOffset(), p.getLength(), "UTF-8")
   }
 
+  /** Waits until platform thread `t` is blocked in `DatagramSocket.receive(p)`.
+   *  The JVM shows that in its stack trace. Scala Native has none for another
+   *  thread, but its receive holds the monitor of `p`.
+   */
+  def awaitInReceive(t: Thread, p: DatagramPacket): Unit = {
+    val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Bound)
+    def check(): Unit = {
+      assertTrue("receive returned", t.isAlive())
+      assertTrue("not in receive", System.nanoTime() - deadline < 0)
+      Thread.sleep(1)
+    }
+    if (Platform.executingInJVM) {
+      def blocked = {
+        val st = t.getStackTrace()
+        st.nonEmpty && st.head.isNativeMethod() && st.exists { e =>
+          e.getClassName() == "java.net.DatagramSocket" &&
+          e.getMethodName() == "receive"
+        }
+      }
+      while (!blocked) check()
+    } else {
+      var blocked = false
+      while (!blocked) {
+        check()
+        val w = new Thread(() => p.synchronized(()))
+        w.setDaemon(true)
+        w.start()
+        while (!blocked && w.isAlive()) {
+          Thread.sleep(10) // longer than any use of the monitor but receive's
+          blocked = w.getState() == Thread.State.BLOCKED
+        }
+      }
+      // From there to the system call nothing can be observed.
+      Thread.sleep(50)
+    }
+  }
+
   /** Runs `op` on a new platform thread. */
   final class Outcome(op: => Any) {
     @volatile var failure: Throwable = _
     @volatile var result: Any = _
-    val started = new CountDownLatch(1)
     val thread: Thread = new Thread(() => {
-      started.countDown()
       try result = op
       catch { case e: Throwable => failure = e }
     })
@@ -156,9 +191,9 @@ class DatagramSocketBehaviourTest {
     assumeMultithreadingIsEnabled()
     val ds = ss(0)
     ds.setSoTimeout(0)
-    val r = new Outcome(ds.receive(new DatagramPacket(new Array[Byte](8), 8)))
-    r.started.await()
-    Thread.sleep(SettleMillis)
+    val p = new DatagramPacket(new Array[Byte](8), 8)
+    val r = new Outcome(ds.receive(p))
+    awaitInReceive(r.thread, p)
     ds.close()
     r.assertFailed(classOf[SocketException])
   }
@@ -167,17 +202,18 @@ class DatagramSocketBehaviourTest {
     withSockets(2) { ss =>
       assumeMultithreadingIsEnabled()
       val Array(a, b) = ss
-      val r = new Outcome(receiveString(a))
-      r.started.await()
-      Thread.sleep(SettleMillis)
+      val p = new DatagramPacket(new Array[Byte](64), 64)
+      val r = new Outcome(a.receive(p))
+      awaitInReceive(r.thread, p)
       r.thread.interrupt()
+      // Time for a wrong return; a correct receive passes however long it is.
       Thread.sleep(SettleMillis)
       assertTrue("receive returned after interrupt", r.thread.isAlive())
       assertFalse(a.isClosed())
       b.send(packet("still", a.getLocalSocketAddress()))
       r.finish()
       assertNull(r.failure)
-      assertEquals("still", r.result)
+      assertEquals("still", new String(p.getData(), 0, p.getLength(), "UTF-8"))
     }
 
   @Test def closedSocketState(): Unit = {
@@ -349,14 +385,27 @@ class DatagramSocketBehaviourTest {
     assertEquals("open", if (first == "stranger") receiveString(a) else first)
   }
 
-  @Test def connectDiscardsQueuedDatagrams(): Unit = withSockets(3) { ss =>
-    val Array(a, b, c) = ss
-    c.send(packet("stranger", a.getLocalSocketAddress()))
-    b.send(packet("stale", a.getLocalSocketAddress()))
-    Thread.sleep(SettleMillis)
-    a.connect(b.getLocalSocketAddress())
-    b.send(packet("fresh", a.getLocalSocketAddress()))
-    assertEquals("fresh", receiveString(a))
+  /* A datagram that arrives only after connect is rightly received, and nothing
+   * shows when one is queued. So a stale one means another try, with more time
+   * to arrive; without the discard every try receives it.
+   */
+  @Test def connectDiscardsQueuedDatagrams(): Unit = {
+    def firstReceived(settleMillis: Long): String = withSockets(3) { ss =>
+      val Array(a, b, c) = ss
+      c.send(packet("stranger", a.getLocalSocketAddress()))
+      b.send(packet("stale", a.getLocalSocketAddress()))
+      Thread.sleep(settleMillis)
+      a.connect(b.getLocalSocketAddress())
+      b.send(packet("fresh", a.getLocalSocketAddress()))
+      receiveString(a)
+    }
+    var settle = 10L
+    var first = firstReceived(settle)
+    while (first == "stale" && settle < 2000) {
+      settle *= 4
+      first = firstReceived(settle)
+    }
+    assertEquals("fresh", first)
   }
 
   @Test def connectedToNamedAddress(): Unit = withSockets(2) { ss =>

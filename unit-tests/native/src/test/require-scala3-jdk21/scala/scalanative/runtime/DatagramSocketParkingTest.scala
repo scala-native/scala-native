@@ -36,6 +36,24 @@ object DatagramSocketParkingTest {
     }
   }
 
+  /** Waits up to `Bound` until all `threads` are parked at once. */
+  def awaitParked(threads: scala.Array[Thread]): Unit = {
+    val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Bound)
+    def running = threads.find { t =>
+      t.getState() match {
+        case Thread.State.WAITING | Thread.State.TIMED_WAITING => false
+        case _                                                 => true
+      }
+    }
+    var t = running
+    while (t.isDefined) {
+      if (System.nanoTime() - deadline > 0 || !t.get.isAlive())
+        fail(s"${t.get} did not park (state ${t.get.getState()})")
+      Thread.sleep(1)
+      t = running
+    }
+  }
+
   def aliveThreads(): Int =
     NativeThread.Registry.aliveThreadsIterator.asScala.size
 }
@@ -62,15 +80,13 @@ class DatagramSocketParkingTest {
       Thread.ofVirtual().start(() => ()).join()
       val before = aliveThreads()
 
-      val parked = new CountDownLatch(n)
       val done = new CountDownLatch(n)
       val got = new AtomicInteger()
       val from = sender.getLocalPort()
       val failures = new ConcurrentLinkedQueue[java.lang.Throwable]()
-      sockets.foreach { ds =>
+      val receivers = sockets.map { ds =>
         Thread.ofVirtual().start { () =>
           try {
-            parked.countDown()
             val p = new DatagramPacket(new scala.Array[Byte](4), 4)
             // macOS also delivers other tests' multicast to this port.
             while ({ ds.receive(p); p.getPort() != from }) ()
@@ -79,8 +95,7 @@ class DatagramSocketParkingTest {
           finally done.countDown()
         }
       }
-      assertTrue(parked.await(Bound, TimeUnit.MILLISECONDS))
-      Thread.sleep(300)
+      awaitParked(receivers)
 
       val probeStart = System.nanoTime()
       val probe = new CompletableFuture[java.lang.Long]()
