@@ -2,13 +2,14 @@ package org.scalanative.testsuite.javalib.nio.channels
 
 import java.io.IOException
 import java.net.{
-  Inet4Address, Inet6Address, InetAddress, InetSocketAddress,
+  Inet4Address, Inet6Address, InetAddress, InetSocketAddress, NetworkInterface,
   PortUnreachableException, SocketException, StandardProtocolFamily,
   StandardSocketOptions
 }
 import java.nio.ByteBuffer
 import java.nio.channels._
 import java.nio.channels.spi.SelectorProvider
+import java.util.concurrent.{CountDownLatch, TimeUnit}
 import java.util.concurrent.atomic.AtomicBoolean
 
 import org.junit.Assert._
@@ -484,13 +485,16 @@ class DatagramChannelTest {
     withTwo { (a, b) =>
       val to = addr(b)
       val stop = new AtomicBoolean(false)
+      val sending = new CountDownLatch(100)
       val sender = new Thread(() =>
         while (!stop.get())
-          try a.send(bytes("x"), to)
+          try { a.send(bytes("x"), to); sending.countDown() }
           catch { case _: IOException => () } // e.g. ENOBUFS
       )
       sender.start()
       try {
+        assertTrue(sending.await(Bound, TimeUnit.MILLISECONDS))
+        receiveSoon(b, ByteBuffer.allocate(4))
         b.connect(addr(a))
         assertTrue(b.isConnected())
       } finally {
@@ -498,6 +502,19 @@ class DatagramChannelTest {
         sender.join()
       }
     }
+  }
+
+  @Test def connectDiscardsMoreThanReceiveBuffer(): Unit = withTwo { (a, b) =>
+    val c = bound4()
+    try {
+      var i = 0
+      while (i < 300) { c.send(bytes("x"), addr(b)); i += 1 }
+      Thread.sleep(SettleMillis)
+      b.setOption(StandardSocketOptions.SO_RCVBUF, Integer.valueOf(128))
+      b.connect(addr(a))
+      b.configureBlocking(false)
+      assertNull(b.receive(ByteBuffer.allocate(4)))
+    } finally c.close()
   }
 
   @Test def connectToPortZero(): Unit = {
@@ -595,6 +612,68 @@ class DatagramChannelTest {
     a.disconnect()
     a.close()
     a.disconnect()
+  }
+
+  @Test def disconnectKeepsBoundAddress(): Unit = withTwo { (a, b) =>
+    val before = addr(a)
+    a.setOption(StandardSocketOptions.SO_RCVBUF, Integer.valueOf(54320))
+    a.setOption(StandardSocketOptions.SO_BROADCAST, java.lang.Boolean.TRUE)
+    a.setOption(StandardSocketOptions.IP_MULTICAST_TTL, Integer.valueOf(7))
+    val reusePort =
+      a.supportedOptions().contains(StandardSocketOptions.SO_REUSEPORT)
+    a.connect(addr(b))
+    a.disconnect()
+    assertEquals(before, addr(a))
+    assertEquals(54320, a.getOption(StandardSocketOptions.SO_RCVBUF))
+    assertEquals(true, a.getOption(StandardSocketOptions.SO_BROADCAST))
+    assertEquals(7, a.getOption(StandardSocketOptions.IP_MULTICAST_TTL))
+    if (reusePort)
+      assertEquals(false, a.getOption(StandardSocketOptions.SO_REUSEPORT))
+    b.send(bytes("free"), before)
+    val buf = ByteBuffer.allocate(8)
+    assertEquals(addr(b), a.receive(buf)) // blocking
+    assertEquals("free", string(buf))
+
+    // Not reachable through the address of another interface.
+    firstNonLoopbackIPv4().foreach { other =>
+      val c = open4()
+      try {
+        try c.send(bytes("far"), new InetSocketAddress(other, before.getPort))
+        catch { case _: IOException => () }
+        Thread.sleep(SettleMillis)
+        a.configureBlocking(false)
+        assertNull(a.receive(ByteBuffer.allocate(8)))
+      } finally c.close()
+    }
+  }
+
+  private def firstNonLoopbackIPv4(): Option[InetAddress] = {
+    val nis = NetworkInterface.getNetworkInterfaces() // null on Windows
+    var found: Option[InetAddress] = None
+    while (found.isEmpty && nis != null && nis.hasMoreElements()) {
+      val addrs = nis.nextElement().getInetAddresses()
+      while (found.isEmpty && addrs.hasMoreElements())
+        addrs.nextElement() match {
+          case a: Inet4Address if !a.isLoopbackAddress() => found = Some(a)
+          case _                                         => ()
+        }
+    }
+    found
+  }
+
+  @Test def disconnectKeepsSelectorRegistration(): Unit = withTwo { (a, b) =>
+    val sel = Selector.open()
+    try {
+      a.configureBlocking(false)
+      val key = a.register(sel, SelectionKey.OP_READ)
+      assertEquals(0, sel.selectNow()) // registers the descriptor
+      a.connect(addr(b))
+      a.disconnect()
+      assertEquals(0, sel.selectNow())
+      b.send(bytes("x"), addr(a))
+      assertEquals(1, sel.select(Bound))
+      assertTrue(key.isReadable())
+    } finally sel.close()
   }
 
   @Test def disconnectDualStackFromIPv4Peer(): Unit = {

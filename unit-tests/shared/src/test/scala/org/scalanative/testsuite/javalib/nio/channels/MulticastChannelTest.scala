@@ -12,6 +12,8 @@ import org.junit.Assert._
 import org.junit.Assume._
 import org.junit.Test
 
+import org.scalanative.testsuite.utils.Platform
+
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
 
 /* MulticastChannel.join and MembershipKey on IPv4 DatagramChannels. Tests
@@ -273,6 +275,23 @@ class MulticastChannelTest {
       assertEquals("to-group", poll(rx, Bound))
       key.drop()
     } finally tx.close()
+  }
+
+  @Test def disconnectKeepsMembership(): Unit = {
+    assumeFalse("no bind to a group address", Platform.isWindows)
+    val ni = assumeIface()
+    val g = group()
+    val rx = open4()
+    val tx = sender(ni)
+    try {
+      rx.bind(new InetSocketAddress(g, 0))
+      val key = rx.join(g, ni)
+      rx.connect(tx.getLocalAddress())
+      rx.disconnect()
+      assertTrue(key.isValid())
+      sendOrSkip(tx, "to-group", new InetSocketAddress(g, port(rx)))
+      assertEquals("to-group", poll(rx, Bound))
+    } finally { tx.close(); rx.close() }
   }
 
   @Test def sourceSpecificMembershipReceivesFromSource(): Unit = withChannel {

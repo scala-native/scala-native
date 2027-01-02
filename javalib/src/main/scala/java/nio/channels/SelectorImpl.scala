@@ -120,6 +120,20 @@ private[channels] final class SelectorImpl(selProvider: SelectorProvider)
       if (selecting && !Thread.holdsLock(this)) wakeup()
     }
 
+  /** `key`'s descriptor now names another socket, which the queue does not
+   *  watch: arms it again, also for a selection in progress.
+   */
+  private[channels] def descriptorReplaced(key: SelectionKeyImpl): Unit = {
+    registration {
+      if (attached(key) && key.armed >= 0 && !queue.isClosed) {
+        try queue.unregister(key.fd.toLong)
+        catch { case _: IllegalStateException => () } // closed meanwhile
+        key.armed = -1
+      }
+    }
+    refreshInterest(key)
+  }
+
   /** The channel of `key` is closing: removes its descriptor from the queue
    *  before the descriptor is released and its number reused. The key itself
    *  stays in the key set until the next selection deregisters it.
@@ -342,6 +356,12 @@ private[channels] object SelectorImpl {
   /** Called by a [[SelChImpl]] channel whose readiness mapping changed. */
   def refreshInterest(ch: AbstractSelectableChannel): Unit =
     foreachKey(ch)(k => k.sel.refreshInterest(k))
+
+  /** Called by a [[SelChImpl]] channel after it put another socket behind its
+   *  descriptor.
+   */
+  def descriptorReplaced(ch: AbstractSelectableChannel): Unit =
+    foreachKey(ch)(k => k.sel.descriptorReplaced(k))
 
   /** Called by a closing [[SelChImpl]] channel before it releases its
    *  descriptor: removes the descriptor from every selector's queue.

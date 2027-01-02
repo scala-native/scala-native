@@ -446,10 +446,20 @@ object NetDatagram {
     else Net.ssize(Calls.sendmsg(fd, msg, 0))
   }
 
+  /** The receive buffer's size in bytes, as the system counts it. */
+  def receiveBuffer(nfd: NetFd): Int =
+    nfd.use(Net.intOption(_, socket.SOL_SOCKET, socket.SO_RCVBUF))
+
   /** Connects to `target` (a UDP connect never waits) and discards the
    *  datagrams queued before: they may come from other senders.
+   *  `pastReceiveBuffer` is the largest [[receiveBuffer]] the socket had.
    */
-  def connect(nfd: NetFd, target: InetSocketAddress, family: Net.Family): Unit =
+  def connect(
+      nfd: NetFd,
+      target: InetSocketAddress,
+      family: Net.Family,
+      pastReceiveBuffer: Int
+  ): Unit =
     nfd.use { fd =>
       val sa = stackalloc[sockaddr_storage]()
       val salen = Net.encode(target, family == Net.Family.Inet6, sa)
@@ -458,19 +468,20 @@ object NetDatagram {
       while (rc != 0 && Net.lastError() == EINTR)
         rc = Calls.connect(fd, to, salen)
       if (rc != 0) throw Net.connectException(Net.lastError())
-      discardQueued(nfd, fd)
+      discardQueued(nfd, fd, Math.max(pastReceiveBuffer, receiveBuffer(nfd)))
       reportPortUnreachable(fd, true)
     }
 
   /* Never waits; an error pending from earlier sends is taken and dropped
-   * too. The receive buffer's size in bytes bounds how many datagrams can be
-   * queued, so a peer that keeps sending cannot hold connect.
+   * too. Takes at most `limit` datagrams, so that a peer that keeps sending
+   * cannot hold connect: the receive buffer's size in bytes bounds how many can
+   * be queued.
    */
-  private def discardQueued(nfd: NetFd, fd: Int): Unit = {
+  private def discardQueued(nfd: NetFd, fd: Int, limit: Int): Unit = {
     val flags = Net.dontWait
     if (flags == 0 && nfd.inBlockingMode) nfd.leaveBlockingMode()
     val buf = stackalloc[Byte]()
-    var left = Net.intOption(fd, socket.SOL_SOCKET, socket.SO_RCVBUF)
+    var left = limit
     var more = true
     while (more && left > 0) {
       left -= 1
@@ -479,6 +490,44 @@ object NetDatagram {
         val err = Net.lastError()
         err == EINTR || err == ECONNREFUSED
       }
+    }
+  }
+
+  /** Puts a new socket bound to `local`, with the same options, behind `nfd`;
+   *  `prepare` may set up more on it. The port is never free meanwhile: both
+   *  sockets hold it, by SO_REUSEPORT. The caller excludes every other
+   *  operation. Not on Windows.
+   */
+  def replaceSocket(
+      nfd: NetFd,
+      family: Net.Family,
+      local: InetSocketAddress
+  )(prepare: NetFd => Unit): Unit = {
+    val ipv6 = family == Net.Family.Inet6
+    val reusePort = NetOptions.get(nfd, ipv6, SSO.SO_REUSEPORT)
+    val next = new NetFd(open(family), stream = false)
+    try {
+      copyOptions(nfd, next, family)
+      prepare(next)
+      NetOptions.set(nfd, ipv6, SSO.SO_REUSEPORT, java.lang.Boolean.TRUE)
+      try {
+        NetOptions.set(next, ipv6, SSO.SO_REUSEPORT, java.lang.Boolean.TRUE)
+        Net.bind(next, ipv6, local)
+        nfd.use(_ => next.use(nfd.replaceWith))
+      } finally NetOptions.set(nfd, ipv6, SSO.SO_REUSEPORT, reusePort)
+    } finally next.close()
+  }
+
+  private def copyOptions(from: NetFd, to: NetFd, family: Net.Family): Unit = {
+    val ipv6 = family == Net.Family.Inet6
+    options.forEach { name =>
+      if (name == SSO.IP_MULTICAST_IF) {
+        val ni = multicastInterface(from, family)
+        if (ni != null) setMulticastOption(to, family, name, ni)
+      } else if (isMulticastOption(name)) {
+        val value = getMulticastOption(from, family, name)
+        setMulticastOption(to, family, name, value)
+      } else NetOptions.set(to, ipv6, name, NetOptions.get(from, ipv6, name))
     }
   }
 

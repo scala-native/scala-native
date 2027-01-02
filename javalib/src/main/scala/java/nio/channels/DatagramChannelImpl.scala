@@ -37,6 +37,9 @@ private[channels] final class DatagramChannelImpl private (
   @volatile private var remoteAddr: InetSocketAddress = null
   // The address bound before connect, which disconnect returns to.
   private var boundBeforeConnect: InetSocketAddress = null
+  // The largest SO_RCVBUF replaced so far, under which datagrams may have been
+  // queued; guarded by stateLock.
+  private var pastReceiveBuffer = 0
   // The interface set with IP_MULTICAST_IF, read back as given.
   @volatile private var multicastIf: NetworkInterface = null
 
@@ -88,6 +91,9 @@ private[channels] final class DatagramChannelImpl private (
         if (name == StandardSocketOptions.IP_MULTICAST_IF)
           multicastIf = value.asInstanceOf[NetworkInterface]
       } else {
+        if (name == StandardSocketOptions.SO_RCVBUF)
+          pastReceiveBuffer =
+            Math.max(pastReceiveBuffer, NetDatagram.receiveBuffer(nfd))
         NetOptions.set(nfd, ipv6, name, value)
         /* On Apple and the BSDs, SO_REUSEADDR lets UDP sockets share a port
          * only for multicast addresses; SO_REUSEPORT makes it general, as on
@@ -149,7 +155,7 @@ private[channels] final class DatagramChannelImpl private (
             throw new SocketException("Can't connect to port 0")
           if (localAddr == null) bindTo(Net.anyAddress(ipv6, 0))
           val before = localAddr
-          NetDatagram.connect(nfd, target, family)
+          NetDatagram.connect(nfd, target, family, pastReceiveBuffer)
           boundBeforeConnect = before
           remoteAddr = target
           localAddr = Net.localAddress(nfd)
@@ -160,9 +166,10 @@ private[channels] final class DatagramChannelImpl private (
     this
   }
 
-  /* After the association is dissolved the socket is bound to the wildcard
-   * address again. Linux also unbinds the port unless bind(2) named one;
-   * the channel's port is then bound again, so its address is kept.
+  /* The channel keeps the address it had before connect. Linux unbinds the
+   * port unless bind(2) named one, so it is bound again. Apple and the BSDs
+   * move the socket to the wildcard address, where it would receive from every
+   * interface, and cannot bind it again: see restoreAddress.
    */
   def disconnect(): DatagramChannel = {
     locked(readLock) {
@@ -172,17 +179,40 @@ private[channels] final class DatagramChannelImpl private (
             NetDatagram.disconnect(nfd, family)
             remoteAddr = null
             val now = Net.localAddress(nfd)
+            localAddr = now
             val before = boundBeforeConnect
             if (now.getPort == 0 && before != null) bindTo(before)
-            else if (before != null && now.getPort == before.getPort &&
-                now.getAddress.isAnyLocalAddress())
-              localAddr = before // Apple and the BSDs drop a bound address
-            else localAddr = now
+            else if (before != null && now.getAddress.isAnyLocalAddress() &&
+                !before.getAddress.isAnyLocalAddress())
+              restoreAddress(before)
           }
         }
       }
     }
     this
+  }
+
+  /* Puts a new socket bound to `local`, with the options and memberships of
+   * the old one, behind the channel's descriptor. Datagrams still queued are
+   * dropped. Under all three locks.
+   */
+  private def restoreAddress(local: InetSocketAddress): Unit =
+    if (!isWindows) {
+      NetDatagram.replaceSocket(nfd, family, local) { next =>
+        memberships.forEach(rejoin(next, _))
+      }
+      localAddr = Net.localAddress(nfd)
+      SelectorImpl.descriptorReplaced(this)
+    }
+
+  private def rejoin(next: NetFd, key: MembershipKeyImpl): Unit = {
+    import NetDatagram.MembershipOp._
+    def apply(op: NetDatagram.MembershipOp, source: InetAddress): Unit =
+      NetDatagram
+        .membership(next, family, op, key.group(), key.networkInterface(), source)
+    val source = key.sourceAddress()
+    apply(if (source == null) Join else JoinSource, source)
+    key.blocked.forEach(apply(Block, _))
   }
 
   // Unconnected IO
