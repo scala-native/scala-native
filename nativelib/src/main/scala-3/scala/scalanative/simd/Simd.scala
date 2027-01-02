@@ -74,6 +74,58 @@ object Simd extends SimdOps {
     case 32 => 64
   }
 
+  /** Lanes of vectors of 128 bits, which registers of every CPU hold. */
+  private[scalanative] type LanesIn128[T <: Lane] <: Lanes = T match {
+    case Byte | UByte          => 16
+    case Short | UShort        => 8
+    case Int | UInt | Float    => 4
+    case Long | ULong | Double => 2
+  }
+  private[scalanative] type LanesIn256[T <: Lane] = Twice[LanesIn128[T]]
+  private[scalanative] type LanesIn512[T <: Lane] = Twice[LanesIn256[T]]
+
+  /** Creates vectors with lanes of type `T`, whose number `N` is fixed for a
+   *  given shape. `Simd.best` passes the one for the CPU, and names of vectors
+   *  are shapes too, such as `Int32x4`.
+   *
+   *  ```scala sc:compile
+   *  val ones: Simd[4, Int] = Simd[4, Int].splat(1)
+   *  val same: Int32x4 = Int32x4.splat(1)
+   *  ```
+   */
+  type Shape[T <: Lane] = SimdShape[? <: Lanes, T]
+
+  /** Code that works with vectors of any size with lanes of type `T`, run by
+   *  `Simd.best`. It is a compute kernel: a loop written once and compiled for
+   *  specific hardware. It has to be an object, because `apply` is inlined.
+   *
+   *  Code used in one place can be a lambda, see `Simd.best`. It can't
+   *  implement this trait, because `apply` has a type parameter.
+   *
+   *  `A` and `R` cannot be vectors, or contain them: these are passed in a
+   *  different way depending on the CPU. Use arrays, pointers and numbers.
+   *
+   *  ```scala sc:compile
+   *  object Sum extends Simd.Kernel[Int, Array[Int], Int] {
+   *    inline def apply[N <: Simd.Lanes](xs: Array[Int]): Int = {
+   *      val s = Simd[N, Int]
+   *      var acc = s.zero
+   *      var i = 0
+   *      while (i <= xs.length - s.lanes) {
+   *        acc = acc + s.load(xs, i)
+   *        i += s.lanes
+   *      }
+   *      acc.sum // of whole vectors only
+   *    }
+   *  }
+   *
+   *  def sum(xs: Array[Int]): Int = Simd.best(Sum)(xs)
+   *  ```
+   */
+  trait Kernel[T <: Lane, A, R] {
+    inline def apply[N <: Lanes](input: A): R
+  }
+
   /** Supported vectors and their representation. The first case never applies,
    *  it makes the type erase to `Object` when `N` or `T` is not known. The
    *  erasure of value classes alone depends on what the compiler has already

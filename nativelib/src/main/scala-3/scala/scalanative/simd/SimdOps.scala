@@ -11,9 +11,13 @@
 package scala.scalanative
 package simd
 
-import scala.compiletime.{constValue, erasedValue}
+import scala.annotation.targetName
+import scala.compiletime.{constValue, erasedValue, error, summonFrom}
 
-import scala.scalanative.runtime.{GenericSimdIntrinsics => Intrinsics, SimdLanes, SimdSupport, toRawPtr}
+import scala.scalanative.annotation.TargetFeature.X86
+import scala.scalanative.annotation.targetFeatures
+import scala.scalanative.meta.CpuFeatures
+import scala.scalanative.runtime.{GenericSimdIntrinsics => Intrinsics, IsVector, SimdLanes, SimdSupport, toRawPtr}
 import scala.scalanative.unsafe.Ptr
 import scala.scalanative.unsigned.{UByte, UInt, ULong, UShort}
 
@@ -81,12 +85,96 @@ private[scalanative] trait SimdOps {
         Intrinsics.make[Simd[N, T], T](v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, v16, v17, v18, v19, v20, v21, v22, v23, v24, v25, v26, v27, v28, v29, v30, v31, v32, v33, v34, v35, v36, v37, v38, v39, v40, v41, v42, v43, v44, v45, v46, v47, v48, v49, v50, v51, v52, v53, v54, v55, v56, v57, v58, v59, v60, v61, v62, v63)
     }
 
+  /** Methods that create vectors of this type, such as `Simd[4, Int].splat(1)`. */
+  inline def apply[N <: Lanes, T <: Lane]: SimdShape[N, T] = new SimdShape[N, T]
+
   /** A vector with the same value in all lanes. */
   inline def splat[N <: Lanes, T <: Lane](value: T): Simd[N, T] =
     Intrinsics.splat[Simd[N, T], Bits[T]](SimdLanes.toBits[T](value))
 
   inline def zero[N <: Lanes, T <: Lane]: Simd[N, T] =
     Intrinsics.zero[Simd[N, T]]()
+
+  /** The number of lanes as a value. */
+  inline def lanes[N <: Lanes]: Int = constValue[N]
+
+  /** Runs the kernel with the largest vectors that fit in registers of the CPU,
+   *  of 128, 256 or 512 bits.
+   *
+   *  The kernel is compiled for each of these sizes. The CPU is asked when the
+   *  program runs, unless the answer is known at link time. Versions that are
+   *  never used are not linked, only the one of 128 bits is left on targets
+   *  other than x86.
+   *
+   *  Each call contains all versions of the kernel, so put whole loops in it,
+   *  and call it from a method if it is used many times.
+   */
+  inline def best[T <: Lane, A, R](inline kernel: Kernel[T, A, R])(input: A): R = {
+    rejectVectors[A]
+    runOnCpu[R](
+      kernel.apply[LanesIn512[T]](input),
+      kernel.apply[LanesIn256[T]](input),
+      kernel.apply[LanesIn128[T]](input)
+    )
+  }
+
+  /** Runs code with the largest vectors that fit in registers of the CPU, without
+   *  a separate [[Simd.Kernel]]. Its argument creates vectors of this size, with
+   *  lanes of type `T`:
+   *
+   *  ```scala sc:compile
+   *  def sum(xs: Array[Int]): Int =
+   *    Simd.best[Int] { (s: Simd.Shape[Int]) =>
+   *      var acc = s.zero
+   *      var i = 0
+   *      while (i <= xs.length - s.lanes) {
+   *        acc = acc + s.load(xs, i)
+   *        i += s.lanes
+   *      }
+   *      var result = acc.sum
+   *      while (i < xs.length) { result += xs(i); i += 1 }
+   *      result
+   *    }
+   *  ```
+   *
+   *  The code has to be a literal function. It can use values defined outside of
+   *  it, except for vectors. In an `inline` method use a kernel instead.
+   */
+  transparent inline def best[T <: Lane]: SimdBest[T] = new SimdBest[T]
+
+  /** Runs the version of code for the largest registers of the CPU. Features of the
+   *  CPU are detected once, here it is only a test of bits in memory. They are the
+   *  same as in `TargetFeatures.vectorSize` of tools.
+   */
+  private[scalanative] inline def runOnCpu[R](
+      inline with512: R,
+      inline with256: R,
+      inline with128: R
+  ): R = {
+    rejectVectors[R]
+
+    // `f` is the foundation: lanes of 32 and 64 bits. `bw` adds 8 and 16 bits, `dq`
+    // more operations on 64 bits, `vl` smaller vectors. Code can mix all of them.
+    @targetFeatures(X86.avx512f, X86.avx512bw, X86.avx512dq, X86.avx512vl, X86.fma)
+    def in512(): R = with512
+
+    @targetFeatures(X86.avx2, X86.fma)
+    def in256(): R = with256
+
+    // NEON has only 128 bits. Larger registers of SVE and RISC-V are not used yet.
+    if (CpuFeatures.hasAllOf(X86.avx512f, X86.avx512bw, X86.avx512dq, X86.avx512vl, X86.fma))
+      in512()
+    else if (CpuFeatures.hasAllOf(X86.avx2, X86.fma)) in256()
+    else with128
+  }
+
+  /** Vectors are passed in a different way by methods with other features. */
+  private[scalanative] inline def rejectVectors[A]: Unit =
+    summonFrom {
+      case _: IsVector[A] =>
+        error("Simd.best cannot take or return vectors, use arrays, pointers and numbers")
+      case _ => ()
+    }
 
   /** Reads the lanes from memory. */
   inline def load[N <: Lanes, T <: Lane](ptr: Ptr[T]): Simd[N, T] =
@@ -99,6 +187,10 @@ private[scalanative] trait SimdOps {
   /** Reads the lanes from elements of an array starting at `offset`. */
   inline def load[N <: Lanes, T <: Lane](array: Array[Bits[T]], offset: Int): Simd[N, T] =
     Intrinsics.load[Simd[N, T]](SimdLanes.elements[T](array, offset, constValue[N]))
+
+  @targetName("loadImmutable")
+  inline def load[N <: Lanes, T <: Lane](array: IArray[Bits[T]], offset: Int): Simd[N, T] =
+    load[N, T](array.asInstanceOf[Array[Bits[T]]], offset)
 
   extension [N <: Lanes, T <: Lane](vector: Simd[N, T]) {
 

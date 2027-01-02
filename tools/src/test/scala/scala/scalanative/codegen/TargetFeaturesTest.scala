@@ -208,17 +208,36 @@ class TargetFeaturesTest extends CodeGenSpec {
     import Linked._
     val arm = "CpuFeatures.has(AArch64.sha2)"
     val x86 = "CpuFeatures.has(X86.avx)"
-    assertLinked(config(Arm))(arm -> Both, x86 -> Portable)
-    assertLinked(config(X86))(arm -> Portable, x86 -> Both)
+    val size16 = "LinktimeInfo.target.vectorSize == 16"
+    assertLinked(config(Arm))(arm -> Both, x86 -> Portable, size16 -> Fast)
+    assertLinked(config(X86))(arm -> Portable, x86 -> Both, size16 -> Fast)
     assertLinked(config(X86_32))(arm -> Portable, x86 -> Both)
-    assertLinked(config(RiscV))(arm -> Portable, x86 -> Portable)
-    assertLinked(config(X86, Seq("-mavx2")))(arm -> Portable, x86 -> Fast)
+    assertLinked(config(RiscV))(
+      arm -> Portable,
+      x86 -> Portable,
+      size16 -> Fast
+    )
+    // Vectors of 32 bytes need FMA too
+    assertLinked(config(X86, Seq("-mavx2")))(
+      arm -> Portable,
+      x86 -> Fast,
+      size16 -> Fast
+    )
     val armWithSha2 = config(Arm, Seq("-march=armv8-a+sha2"))
     assertLinked(armWithSha2)(arm -> Fast, x86 -> Portable)
     // Same with LTO
     assertLinked(armWithSha2.andThen(_.withLTO(LTO.thin)))(arm -> Fast)
     // Every Mac with an Arm CPU has it
     assertLinked(config("arm64-apple-macosx11.0.0"))(arm -> Fast)
+  }
+
+  @Test def vectorSizeOfTarget(): Unit = {
+    def check(options: String*)(expected: Int): Unit =
+      assertLinked(config(X86, options))(
+        s"LinktimeInfo.target.vectorSize == $expected" -> Linked.Fast
+      )
+    check("-march=x86-64-v3")(32)
+    check("-march=x86-64-v4")(64)
   }
 
   @Test def checksInConditions(): Unit = {
@@ -241,7 +260,13 @@ class TargetFeaturesTest extends CodeGenSpec {
       s"!flag && $present" -> Both,
       s"$isArm && $present" -> Fast,
       s"$isArm && flag && $absent" -> Portable,
-      s"!LinktimeInfo.isWindows && $present && !$absent" -> Fast
+      s"!LinktimeInfo.isWindows && $present && !$absent" -> Fast,
+      "CpuFeatures.hasAllOf(AArch64.sha2)" -> Fast,
+      "CpuFeatures.hasAllOf(AArch64.sha2, X86.sha)" -> Portable,
+      "CpuFeatures.hasAllOf(X86.sha, AArch64.sha3)" -> Portable,
+      "CpuFeatures.hasAllOf(AArch64.sha2, AArch64.sha3)" -> Both,
+      "!CpuFeatures.hasAllOf(X86.sha, AArch64.sha3)" -> Fast,
+      "flag && CpuFeatures.hasAllOf(AArch64.sha2, X86.sha)" -> Portable
     )
   }
 

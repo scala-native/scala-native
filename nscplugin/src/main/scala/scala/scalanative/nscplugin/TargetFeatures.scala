@@ -4,8 +4,8 @@ package nscplugin
 import scala.scalanative.nir.LinktimeCondition.SimpleCondition
 import scala.scalanative.nir.TargetFeature.{Checkable, LinktimeProperty}
 
-/** Arguments of `scala.scalanative.annotation.targetFeatures` and
- *  `scala.scalanative.meta.CpuFeatures.has`, for both Scala 2 and Scala 3. An
+/** Arguments of `scala.scalanative.annotation.targetFeatures` and methods of
+ *  `scala.scalanative.meta.CpuFeatures`, for both Scala 2 and Scala 3. An
  *  argument is None if it is not a constant.
  */
 private[nscplugin] object TargetFeatures {

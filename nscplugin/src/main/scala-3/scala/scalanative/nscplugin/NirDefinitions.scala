@@ -396,6 +396,7 @@ final class NirDefinitions()(using ctx: Context) {
   @tu lazy val JavaUtilServiceLoaderLoadInstalled = JavaUtilServiceLoader.requiredMethod("loadInstalled")
   @tu lazy val CpuFeaturesModule = requiredModule("scala.scalanative.meta.CpuFeatures")
   @tu lazy val CpuFeatures_has = CpuFeaturesModule.requiredMethod("has")
+  @tu lazy val CpuFeatures_hasAllOf = CpuFeaturesModule.requiredMethod("hasAllOf")
   @tu lazy val CpuFeatures_isDetected = CpuFeaturesModule.requiredMethod("isDetected")
 
   @tu lazy val LinktimeIntrinsics = JavaUtilServiceLoaderLoad ++ Seq(JavaUtilServiceLoaderLoadInstalled)

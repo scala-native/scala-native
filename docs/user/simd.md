@@ -83,7 +83,7 @@ in an `Array[Int]` instead. A field can hold a vector, but not a `@volatile` one
 ## Wide vectors
 
 Registers of 128 bits are in every x86-64 and AArch64 CPU. Larger ones exist only
-on x86-64: of 256 bits with AVX, with integer operations since AVX2, and of 512
+on x86: of 256 bits with AVX, with integer operations since AVX2, and of 512
 bits with AVX-512. A program is not compiled for them by default, so a vector of
 256 bits takes two registers there. It gives the same results, and can still be
 faster than 128 bits, because the CPU executes independent instructions at once.
@@ -116,7 +116,21 @@ def fastSum(xs: Array[Int]): Int =
 
 The alternative is to compile the whole program for newer CPUs, with
 `-march=x86-64-v3` in `NativeConfig.compileOptions` for AVX2, or
-`-march=x86-64-v4` for AVX-512.
+`-march=x86-64-v4` for AVX-512. `LinktimeInfo.target.vectorSize` is the size in
+bytes of the largest vectors that fit in one register of all these CPUs: 16, 32
+or 64. Only the chosen branch is linked:
+
+``` scala
+import scala.scalanative.meta.LinktimeInfo
+
+def fastSum(xs: Array[Int]): Int =
+  if (LinktimeInfo.target.vectorSize >= 32) sumOf8Lanes(xs)
+  else sumOf4Lanes(xs)
+```
+
+It does not depend on the CPU that runs the program, or on features of the method
+that uses it. In Scala 3 [`Simd.best`](#the-best-size-for-the-cpu) selects the size
+by the CPU too, for code written once.
 
 Methods compiled for AVX pass these vectors in different registers than other
 ones. Because of that, on x86-64:
@@ -141,6 +155,8 @@ val ints: Simd[4, Int] = v.to[Int]
 ```
 
 `Simd(1f, 2f, 3f, 4f)` is the same vector, its shape follows from the arguments.
+Without arguments `Simd[4, Float]` is the shape itself, with the methods that
+`Float32x4` has, such as `Simd[4, Float].splat(1f)` or `Simd[4, Float].load(xs, 0)`.
 
 It allows writing code once for vectors of different sizes. The shape has to be
 known when compiling, so such methods have to be `inline`:
@@ -152,9 +168,62 @@ inline def scale[N <: Simd.Lanes, T <: Simd.FloatingLane](
 scale(Float32x4.splat(2f), 3f)
 ```
 
-Only the shapes listed in the table above exist, others are compile errors. The
-type of `toBitMask` depends on `N`, it is `Mask.Bits[N]`: `Long` for 64 lanes and
-`Int` for fewer of them.
+`Simd.lanes[N]` is the number of lanes as a value. Only the shapes listed in the
+table above exist, others are compile errors. The type of `toBitMask` depends on
+`N`, it is `Mask.Bits[N]`: `Long` for 64 lanes and `Int` for fewer of them.
+
+### The best size for the CPU
+
+`Simd.best` runs code written this way with the largest vectors that fit in
+registers of the CPU:
+
+``` scala
+def sum(xs: Array[Int]): Int =
+  Simd.best[Int] { (s: Simd.Shape[Int]) =>
+    var acc = s.zero
+    var i = 0
+    while (i <= xs.length - s.lanes) {
+      acc = acc + s.load(xs, i)
+      i += s.lanes
+    }
+    var result = acc.sum
+    while (i < xs.length) { result += xs(i); i += 1 }
+    result
+  }
+```
+
+`Int` is the type of lanes. `s` is the shape of vectors, with methods that create
+them. Its type can be left out, as in `Simd.best[Int] { s => ... }`. `s.N` is the
+number of lanes as a type, to call `inline` methods that take it.
+
+`Simd.Kernel` is for code used in many places. It is an object with the type of
+lanes, of the argument and of the result:
+
+``` scala
+object Sum extends Simd.Kernel[Int, Array[Int], Int] {
+  // as above, with val s = Simd[N, Int]
+  inline def apply[N <: Simd.Lanes](xs: Array[Int]): Int = ???
+}
+
+def sum(xs: Array[Int]): Int = Simd.best(Sum)(xs)
+```
+
+On x86 the loop is compiled three times, for 4, 8 and 16 lanes. The wider ones
+are methods with target features, and `CpuFeatures.hasAllOf` selects one of them
+when the program runs. 256 bits need AVX2 and FMA, 512 bits need the features of
+AVX-512 in `x86-64-v4`. Versions that can't be used, or are always replaced by a
+wider one with options such as `-march=x86-64-v3`, are not linked. On other targets
+only the version of 128 bits is: NEON has no larger registers, and the ones of SVE
+and RISC-V are not used yet.
+
+- The code can use any values from outside of it, except for vectors, and can't take
+  or return them. Use arrays, pointers and numbers, or a class that contains them
+  for more than one argument of a kernel.
+- A lambda can't be used in an `inline` method, where the shape is not known in time.
+  Use a kernel there.
+- Every use of `Simd.best` contains all versions of the code. Put whole loops in it,
+  and use it in a method that other code calls.
+- On some CPUs 512 bits are not faster than 256, because they lower the clock speed.
 
 ## Instructions of a specific CPU
 

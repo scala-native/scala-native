@@ -258,5 +258,6 @@ abstract class NirPrimitives {
         code
       )
     addPrimitive(CpuFeatures_has, CPU_FEATURE_CHECK)
+    addPrimitive(CpuFeatures_hasAllOf, CPU_FEATURE_CHECK)
   }
 }

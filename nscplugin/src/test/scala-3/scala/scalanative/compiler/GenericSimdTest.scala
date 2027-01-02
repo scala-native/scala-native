@@ -4,6 +4,7 @@ package compiler
 import org.junit.Assert._
 import org.junit.Test
 
+import scala.scalanative.NIRCompiler
 import scala.scalanative.linker._
 import scala.scalanative.nir.{Op, Type}
 
@@ -67,12 +68,13 @@ class GenericSimdTest {
       """|object Test {
          |  def constant: Simd[4, Int] = Simd[4, Int](1, 2, 3, 4)
          |  def splat: Int8x16 = Int8x16.splat(1)
+         |  def splatOfShape: Int8x16 = Simd[16, Byte].splat(1)
          |  def mask: Mask[2, Long] = Mask[2, Long](true, false)
          |  def mixed(n: Int): Int32x4 = Int32x4(1, n, 3, 4)
          |}"""
     )
   ) { defns =>
-    for (name <- Seq("constant", "splat", "mask"))
+    for (name <- Seq("constant", "splat", "splatOfShape", "mask"))
       assertEquals(name, Nil, ops(findMethod(defns, name)))
     ops(findMethod(defns, "mixed")) match {
       case Seq(Op.VectorInsert(vec, _: nir.Val.Local, nir.Val.Int(1))) =>
@@ -138,6 +140,35 @@ class GenericSimdTest {
     }
     assertEquals(Some(Seq(Type.Ptr, Type.Ptr)), call.map(_.map(_.ty)))
   }
+
+  @Test def rejectsVectorsInBest(): Unit = {
+    def kernel(input: String, result: String, arg: String, value: String) =
+      s"""|object K extends Simd.Kernel[Int, $input, $result] {
+          |  inline def apply[N <: Simd.Lanes](input: $input): $result = $value
+          |}
+          |object Test { def f = Simd.best(K)($arg) }"""
+    def lambda(value: String) =
+      s"""|object Test {
+          |  def f = Simd.best[Int] { s => $value }
+          |}"""
+    def rejected(code: String) =
+      assertRejected("Simd.best cannot take or return")(code)
+    rejected(kernel("Mask8x32", "Int", "Int8x32.zero === Int8x32.zero", "1"))
+    rejected(kernel("Int", "Float64x8", "1", "Float64x8.zero"))
+    rejected(lambda("Int32x4.zero"))
+    rejected(lambda("Int32x4.zero === Int32x4.zero"))
+    NIRCompiler(_.compile(source(kernel("Int", "Int", "1", "input"))))
+    NIRCompiler(_.compile(source(lambda("()"))))
+  }
+
+  /** The shape is not known in a lambda that is used in an `inline` method. */
+  @Test def rejectsLambdasInInlineMethods(): Unit =
+    assertRejected("is not a constant type") {
+      """|object Test {
+         |  inline def f: Int = Simd.best[Int] { s => s.lanes }
+         |  def g: Int = f
+         |}"""
+    }
 
   @Test def rejectsSwizzleOfMissingShapes(): Unit =
     assertRejected("is not a supported vector") {

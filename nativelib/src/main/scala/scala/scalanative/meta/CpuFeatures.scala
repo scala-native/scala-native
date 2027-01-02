@@ -25,8 +25,16 @@ object CpuFeatures {
    */
   def has(feature: String): Boolean = intrinsic
 
-  /** Runtime part of `has`, called by code that the compiler plugin generates.
-   *  See nir.TargetFeature.Detection for the parameters.
+  /** Whether the CPU has each of the features, the same as calls of [[has]]
+   *  joined with `&&`. Use it before calling a method that needs more than one.
+   *
+   *  @param features
+   *    at least one constant, see [[has]], a sequence can't be passed as `_*`
+   */
+  def hasAllOf(features: String*): Boolean = intrinsic
+
+  /** Runtime part of the checks, called by code that the compiler plugin
+   *  generates. See nir.TargetFeature.Detection for the parameters.
    */
   @alwaysinline
   private[scalanative] def isDetected(
