@@ -4,6 +4,20 @@
 #include <stdatomic.h>
 #include <stdlib.h>
 
+#if !(defined SCALANATIVE_GC_COMMIX ||                                         \
+      defined SCALANATIVE_MULTITHREADING_ENABLED)
+
+// If neither multithreading nor Commix GC is enabled, there's no concurrency
+// so we don't need to involve actual mutexes.
+
+INLINE
+bool mutex_init(mutex_t *ref) { return true; }
+
+INLINE bool mutex_lock(mutex_t *ref) { return true; }
+
+INLINE bool mutex_unlock(mutex_t *ref) { return true; }
+#else
+
 INLINE
 bool thread_create(thread_t *ref, routine_fn routine, void *data) {
 #ifdef _WIN32
@@ -194,3 +208,6 @@ bool rwlock_unlockRead(rwlock_t *ref) {
     return pthread_rwlock_unlock(ref) == 0;
 #endif
 }
+
+#endif
+//(defined SCALANATIVE_GC_COMMIX || defined SCALANATIVE_MULTITHREADING_ENABLED)
