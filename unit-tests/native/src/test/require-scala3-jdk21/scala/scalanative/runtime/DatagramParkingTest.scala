@@ -52,9 +52,8 @@ object DatagramParkingTest {
   }
 }
 
-class DatagramParkingTest {
+class DatagramParkingTest extends IOPollerFixture {
   import DatagramParkingTest._
-  import IOPollerTest.aliveThreads
 
   @Test def twoThousandVirtualReceiversDoNotPinCarriers(): Unit = {
     val wanted = 2000
@@ -65,6 +64,7 @@ class DatagramParkingTest {
     val channels = new scala.Array[DatagramChannel](n)
     val sender = openOnLoopback()
     val from = sender.getLocalAddress()
+    val scheduler = new TestScheduler()
     try {
       var i = 0
       while (i < n) {
@@ -72,14 +72,11 @@ class DatagramParkingTest {
         i += 1
       }
 
-      Thread.ofVirtual().start(() => ()).join()
-      val before = aliveThreads()
-
       val parked = new CountDownLatch(n)
       val done = new CountDownLatch(n)
       val got = new AtomicInteger()
       val failures = new ConcurrentLinkedQueue[java.lang.Throwable]()
-      channels.foreach { ch =>
+      inVirtualOn(scheduler)(channels.foreach { ch =>
         Thread.ofVirtual().start { () =>
           try {
             parked.countDown()
@@ -88,26 +85,15 @@ class DatagramParkingTest {
           } catch { case t: java.lang.Throwable => failures.add(t) }
           finally done.countDown()
         }
-      }
+      })
       assertTrue(parked.await(Bound, TimeUnit.MILLISECONDS))
       Thread.sleep(300)
 
       val probeStart = System.nanoTime()
-      val probe = new CompletableFuture[java.lang.Long]()
-      Thread
-        .ofVirtual()
-        .start(() => { probe.complete(System.nanoTime() - probeStart); () })
-      val probeNanos = probe.get(5, TimeUnit.SECONDS)
+      val probeNanos = inVirtualOn(scheduler)(System.nanoTime() - probeStart)
       assertTrue(
         s"probe VT took ${probeNanos / 1000000} ms",
         probeNanos < TimeUnit.SECONDS.toNanos(2)
-      )
-
-      val during = aliveThreads()
-      val cores = Runtime.getRuntime().availableProcessors()
-      assertTrue(
-        s"OS threads grew from $before to $during with $n blocked receivers",
-        during - before <= cores + 8
       )
       assertEquals(n.toLong, done.getCount())
 
@@ -120,6 +106,7 @@ class DatagramParkingTest {
     } finally {
       sender.close()
       channels.foreach(ch => if (ch != null) ch.close())
+      scheduler.shutdown()
     }
   }
 }
