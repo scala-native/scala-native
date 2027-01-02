@@ -37,35 +37,23 @@ class VirtualThreadUnparkOrderTest {
     val workerBlocked = new CountDownLatch(1)
     val spinnerGaveUp = new AtomicBoolean(false)
     val wakerIdentityRestored = new AtomicBoolean(false)
-    val previous = VirtualThread.defaultScheduler
-    // Select the scheduler only while constructing these threads. Each VT keeps
-    // its scheduler, so the rest of the suite can use the original default.
-    val (owner, waker, spinner) = try {
-      VirtualThread.setDefaultScheduler(scheduler)
-      val owner = Thread
-        .ofVirtual()
-        .unstarted(() => {
-          while (!wakeRequested.get()) LockSupport.park()
-          ownerRan.set(true)
-        })
-      val waker = Thread
-        .ofVirtual()
-        .unstarted(() => {
-          val current = Thread.currentThread()
-          wakeRequested.set(true)
-          LockSupport.unpark(owner)
-          wakerIdentityRestored.set(Thread.currentThread() eq current)
-        })
-      val spinner = Thread
-        .ofVirtual()
-        .unstarted(() => {
-          val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
-          while (!ownerRan.get() && System.nanoTime() < deadline)
-            Thread.onSpinWait()
-          spinnerGaveUp.set(!ownerRan.get())
-        })
-      (owner, waker, spinner)
-    } finally VirtualThread.setDefaultScheduler(previous)
+    // Each VT keeps the scheduler it was created with
+    val owner = CustomScheduler.unstarted(scheduler) {
+      while (!wakeRequested.get()) LockSupport.park()
+      ownerRan.set(true)
+    }
+    val waker = CustomScheduler.unstarted(scheduler) {
+      val current = Thread.currentThread()
+      wakeRequested.set(true)
+      LockSupport.unpark(owner)
+      wakerIdentityRestored.set(Thread.currentThread() eq current)
+    }
+    val spinner = CustomScheduler.unstarted(scheduler) {
+      val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+      while (!ownerRan.get() && System.nanoTime() < deadline)
+        Thread.onSpinWait()
+      spinnerGaveUp.set(!ownerRan.get())
+    }
 
     try {
       owner.start()

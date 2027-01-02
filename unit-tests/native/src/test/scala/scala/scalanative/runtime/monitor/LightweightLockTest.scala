@@ -327,7 +327,13 @@ class LightweightLockTest {
       inflateGarbage(perBatch)
       System.gc()
     }
-    val added = MonitorTable.size - before
+    def added = MonitorTable.size - before
+    // Other tests can have monitors in the table for some time
+    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
+    while (added >= 3 * perBatch && System.nanoTime() < deadline) {
+      System.gc()
+      inflateGarbage(1)
+    }
     // Dropped by the first inflation after a collection: what stays was
     // created since the last but one collection
     assertTrue(
@@ -342,7 +348,9 @@ class LightweightLockTest {
     val peak = MonitorTable.capacity
     // A collection during the burst may have purged it already
     assumeTrue(s"capacity $peak after the burst", peak >= 2048)
-    for (_ <- 0 until 8) {
+    // Other tests can keep the table full for some time
+    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
+    while (MonitorTable.capacity > peak / 4 && System.nanoTime() < deadline) {
       System.gc()
       inflateGarbage(1) // purges and resizes
     }

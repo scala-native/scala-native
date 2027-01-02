@@ -87,6 +87,23 @@ object ProcessUtils {
     } else processForCommand("sleep", seconds.toString())
   }
 
+  /** A process that runs until it is destroyed. Its output shows that it has
+   *  started: NetBSD can lose a signal sent before that. See issue #2759.
+   */
+  def processForDestruction(): Process =
+    if (isWindows) {
+      val proc = processForCommand("ping", "-n", "20", "127.0.0.1").start()
+      // `cmd` has started `ping` when there is a byte of output.
+      proc.getInputStream().read()
+      proc
+    } else {
+      val proc = processForCommand("cat").start()
+      proc.getOutputStream().write('x')
+      proc.getOutputStream().flush()
+      assertEquals("echo of cat", 'x'.toInt, proc.getInputStream().read())
+      proc
+    }
+
   // `sleep` may be a link to a multicall binary, e.g. on Termux
   private lazy val sleepPaths: Set[String] =
     (sys.env.getOrElse("PATH", "").split(':') :+ unixBinDir)

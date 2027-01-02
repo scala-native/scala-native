@@ -57,22 +57,15 @@ class PlatformUnparkCompensationTest {
       }
     }
 
-    val previous = VirtualThread.defaultScheduler
-    val threads = new scala.Array[Thread](2)
-    try {
-      for (i <- 0 until 2) {
-        VirtualThread.setDefaultScheduler(scheduler(i))
-        threads(i) = Thread
-          .ofVirtual()
-          .unstarted(() => {
-            LockSupport.unpark(targets(i))
-            // Check that compensation works again after unpark.
-            val attempted = Blocker.begin()
-            Blocker.end(attempted)
-            done.countDown()
-          })
+    val threads = scala.Array.tabulate(2) { i =>
+      CustomScheduler.unstarted(scheduler(i)) {
+        LockSupport.unpark(targets(i))
+        // Check that compensation works again after unpark.
+        val attempted = Blocker.begin()
+        Blocker.end(attempted)
+        done.countDown()
       }
-    } finally VirtualThread.setDefaultScheduler(previous)
+    }
 
     try {
       threads.foreach(_.start())

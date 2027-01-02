@@ -23,7 +23,7 @@ class SelectorTest {
   )(disturb: Thread => Unit): Blocked = {
     assumeMultithreadingIsEnabled()
     val b = new Blocked("select")(op)
-    Thread.sleep(SettleMillis)
+    b.settle()
     assertFalse("select returned before it was disturbed", b.done)
     disturb(b.thread)
     b.assertSucceeded()
@@ -120,7 +120,7 @@ class SelectorTest {
     val sel = Selector.open()
     inThread {
       val b = new Blocked("select")(sel.select())
-      Thread.sleep(SettleMillis)
+      b.settle()
       sel.close()
       b.awaitDone()
       // Either it returned normally or saw the close.

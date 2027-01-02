@@ -100,7 +100,7 @@ class SocketChannelVirtualThreadTest {
 
   @Test def closeWakesVirtualReader(): Unit = withPair { (_, b) =>
     val reader = vblocked("vreader")(b.read(ByteBuffer.allocate(4)))
-    Thread.sleep(SettleMillis)
+    reader.settle()
     assertFalse(reader.done)
     b.close()
     reader.assertFailedWith(classOf[AsynchronousCloseException])
@@ -108,14 +108,14 @@ class SocketChannelVirtualThreadTest {
 
   @Test def closeWakesVirtualAcceptor(): Unit = withServer { server =>
     val acceptor = vblocked("vacceptor")(server.accept())
-    Thread.sleep(SettleMillis)
+    acceptor.settle()
     server.close()
     acceptor.assertFailedWith(classOf[AsynchronousCloseException])
   }
 
   @Test def interruptWakesVirtualReader(): Unit = withPair { (_, b) =>
     val reader = vblocked("vreader")(b.read(ByteBuffer.allocate(4)))
-    Thread.sleep(SettleMillis)
+    reader.settle()
     reader.thread.interrupt()
     reader.assertFailedWith(classOf[ClosedByInterruptException])
     assertTrue("interrupt status must be kept", reader.interruptedAtEnd)
@@ -124,7 +124,7 @@ class SocketChannelVirtualThreadTest {
 
   @Test def interruptWakesVirtualAcceptor(): Unit = withServer { server =>
     val acceptor = vblocked("vacceptor")(server.accept())
-    Thread.sleep(SettleMillis)
+    acceptor.settle()
     acceptor.thread.interrupt()
     acceptor.assertFailedWith(classOf[ClosedByInterruptException])
     assertTrue(acceptor.interruptedAtEnd)

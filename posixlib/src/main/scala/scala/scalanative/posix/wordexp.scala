@@ -67,6 +67,8 @@ object wordexp {
 
   /// Methods
 
+  // Can start a shell and wait for its output
+  @blocking
   def wordexp(
       pattern: CString,
       expansion: Ptr[wordexp_t],

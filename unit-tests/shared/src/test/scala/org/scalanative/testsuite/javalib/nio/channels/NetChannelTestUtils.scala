@@ -213,6 +213,9 @@ object NetChannelTestUtils {
       started.await(Bound, TimeUnit.MILLISECONDS)
     )
 
+    /** Gives `op` time to block. */
+    def settle(millis: Long = SettleMillis): Unit = Thread.sleep(millis)
+
     def awaitDone(): Unit = {
       thread.join(Bound)
       assertTrue(s"$name did not return", done)

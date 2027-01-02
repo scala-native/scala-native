@@ -93,7 +93,11 @@ class ProcessInheritTest {
       (proc, f)
     }
 
-    val (proc, tmpFile) = if (isWindows) windowsImpl() else unixImpl()
+    // Other threads must not print while the standard output is redirected
+    val (proc, tmpFile) = System.out.synchronized {
+      System.out.flush()
+      if (isWindows) windowsImpl() else unixImpl()
+    }
     assertTrue(proc.waitFor(30, TimeUnit.SECONDS))
     val out = readInputStream(new FileInputStream(tmpFile.toFile))
 

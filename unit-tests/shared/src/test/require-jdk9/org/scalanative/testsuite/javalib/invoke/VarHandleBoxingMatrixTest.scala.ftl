@@ -1,4 +1,5 @@
 <#include "VarHandleCommon.ftl">
+<#assign matrix = "Boxing">
 <#list primitives as T>
 <#assign targets = [
   {"label": "Object", "type": "AnyRef", "allowed": true},
@@ -8,6 +9,7 @@
   {"label": "String", "type": "String", "allowed": false},
   {"label": "WrongWrapper", "type": (T == "Int")?then("java.lang.Long", "java.lang.Integer"), "allowed": false}
 ]>
+<@defineFixture T />
 class VarHandle${T}${shape}BoxingMatrixTest {
 <#list targets as target>
 <#list reads + exchange + compareExchange + target.allowed?then(numeric, []) as method>

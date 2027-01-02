@@ -58,16 +58,7 @@ class VirtualThreadMonitorEnterStateTest {
       }
     }
 
-    val previous = VirtualThread.defaultScheduler
-    val vt =
-      try {
-        VirtualThread.setDefaultScheduler(scheduler)
-        Thread
-          .ofVirtual()
-          .unstarted(() => {
-            lock.synchronized {}
-          })
-      } finally VirtualThread.setDefaultScheduler(previous)
+    val vt = CustomScheduler.unstarted(scheduler)(lock.synchronized {})
 
     try {
       lock.synchronized {

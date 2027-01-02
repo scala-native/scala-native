@@ -1,9 +1,10 @@
 package org.scalanative.testsuite.javalib.nio.channels
 
-import java.net.{ConnectException, InetAddress, InetSocketAddress}
+import java.net.{InetAddress, InetSocketAddress}
 import java.nio.ByteBuffer
 import java.nio.channels.SelectionKey._
 import java.nio.channels._
+import java.util.concurrent.atomic.AtomicInteger
 
 import org.junit.Assert._
 import org.junit.Assume._
@@ -21,12 +22,15 @@ class SelectorEchoTest {
   final val Bound = 60000L // ms
   final val Rounds = 3
   final val MessageSize = 256
-  final val MaxConnectAttempts = 50
+
+  /* Connections waiting to be accepted. A full accept queue resets connections,
+   * even established ones, and some systems cap it at 128.
+   */
+  final val MaxPending = 64
 
   /** Per-client state: what it sent and what came back. */
   final class Client(val id: Int) {
     var round = 0
-    var attempts = 0
     var out: ByteBuffer = _
     val in = ByteBuffer.allocate(MessageSize)
 
@@ -43,6 +47,7 @@ class SelectorEchoTest {
   private def serve(
       server: ServerSocketChannel,
       sel: Selector,
+      accepted: AtomicInteger,
       stop: () => Boolean
   ): Unit = {
     server.configureBlocking(false)
@@ -56,6 +61,7 @@ class SelectorEchoTest {
         if (key.isValid() && key.isAcceptable()) {
           var ch = server.accept()
           while (ch != null) {
+            accepted.incrementAndGet()
             ch.configureBlocking(false)
             ch.register(sel, OP_READ, ByteBuffer.allocate(4096))
             ch = server.accept()
@@ -95,52 +101,43 @@ class SelectorEchoTest {
     server.bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), n)
     val addr = server.getLocalAddress()
     val serverSel = Selector.open()
+    val accepted = new AtomicInteger()
     @volatile var stopping = false
     val serverThread =
-      new Blocked("echo-server")(serve(server, serverSel, () => stopping))
+      new Blocked("echo-server")(
+        serve(server, serverSel, accepted, () => stopping)
+      )
 
     val sel = Selector.open()
     val clients = new Array[SocketChannel](n)
 
-    /* A full accept queue resets new connections on some systems (FreeBSD
-     * caps the backlog at kern.ipc.soacceptqueue), so a reset connect is
-     * retried with a fresh channel.
-     */
-    def connect(c: Client): Unit = {
-      var done = false
-      while (!done) {
-        if (clients(c.id) != null) clients(c.id).close()
-        val ch = SocketChannel.open()
-        clients(c.id) = ch
-        ch.configureBlocking(false)
-        try {
-          if (ch.connect(addr)) ch.register(sel, OP_WRITE, c)
-          else ch.register(sel, OP_CONNECT, c)
-          done = true
-        } catch { case e: ConnectException => retried(c, e) }
-      }
-    }
-    def retried(c: Client, e: ConnectException): Unit = {
-      c.attempts += 1
-      if (c.attempts > MaxConnectAttempts) throw e
-      Thread.sleep(10)
+    val deadline = System.currentTimeMillis() + Bound
+    def checkProgress(state: => String): Unit = {
+      if (serverThread.failure != null) throw serverThread.failure
+      assertTrue(
+        s"echo timed out: $state",
+        System.currentTimeMillis() < deadline
+      )
     }
 
     try {
       var i = 0
       while (i < n) {
-        connect(new Client(i))
+        while (i - accepted.get() >= MaxPending) {
+          checkProgress(s"${accepted.get()} of $i clients accepted")
+          Thread.sleep(1)
+        }
+        val ch = SocketChannel.open()
+        clients(i) = ch
+        ch.configureBlocking(false)
+        val ops = if (ch.connect(addr)) OP_WRITE else OP_CONNECT
+        ch.register(sel, ops, new Client(i))
         i += 1
       }
 
       var finished = 0
-      val deadline = System.currentTimeMillis() + Bound
       while (finished < n) {
-        if (serverThread.failure != null) throw serverThread.failure
-        assertTrue(
-          s"echo timed out: $finished of $n clients done",
-          System.currentTimeMillis() < deadline
-        )
+        checkProgress(s"$finished of $n clients done")
         sel.select(1000)
         val it = sel.selectedKeys().iterator()
         while (it.hasNext()) {
@@ -149,13 +146,7 @@ class SelectorEchoTest {
           val ch = key.channel().asInstanceOf[SocketChannel]
           val c = key.attachment().asInstanceOf[Client]
           if (key.isConnectable()) {
-            val connected =
-              try ch.finishConnect()
-              catch {
-                case e: ConnectException =>
-                  retried(c, e); connect(c); false
-              }
-            if (connected) key.interestOps(OP_WRITE)
+            if (ch.finishConnect()) key.interestOps(OP_WRITE)
           } else {
             if (key.isWritable()) {
               if (c.out == null) c.out = c.message()

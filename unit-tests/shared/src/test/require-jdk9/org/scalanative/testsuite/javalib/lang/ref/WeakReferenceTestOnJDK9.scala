@@ -62,11 +62,16 @@ class WeakReferenceTestOnJDK9 {
         timeoutSeconds: Int = 60
     ): Unit = {
       val deadline = System.currentTimeMillis() + timeoutSeconds * 1000L
+      // Does not leave the referent on the stack, which would keep it alive
+      @noinline def isCollected(): Boolean = fOuterRef eq null
       @tailrec def loopOuter(): Unit = {
-        val outer = fOuterRef
-        if (outer ne null) {
+        val collected = Platform.belowStackPadding(isCollected())
+        Platform.clobberStack()
+        if (!collected) {
           if (System.currentTimeMillis() >= deadline)
-            fail(s"$clue - WeakReference not collected (${fOuterClue(outer)}")
+            fail(
+              s"$clue - WeakReference not collected (${fOuterClue(fOuterRef)}"
+            )
 
           // Give GC something to collect
           locally {

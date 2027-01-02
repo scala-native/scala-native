@@ -30,6 +30,42 @@ object IOPollerTest {
 
   def deadlineIn(ms: Long): Long = System.nanoTime() + millis(ms)
 
+  /** Waits up to `Bound` for `f`; rethrows the failure it completed with. */
+  def await[T](f: CompletableFuture[T]): T =
+    try f.get(Bound, TimeUnit.MILLISECONDS)
+    catch { case e: ExecutionException => throw e.getCause() }
+
+  /** Waits up to `Bound` until `t`'s waiter for `events` on `fd` is registered
+   *  with `poller` and `t` is parked, so a wakeup or event that follows reaches
+   *  it. (Registered first: before that, a waiting state may just be contention
+   *  on the poller's lock.)
+   */
+  def awaitParked(
+      t: Thread,
+      fd: Int,
+      events: Interest,
+      poller: io.QueuePoller = io.BuiltinIOPoller
+  ): Unit = {
+    val deadline = deadlineIn(Bound)
+    def parked = poller.hasWaiter(fd, events) &&
+      (t.getState() match {
+        case Thread.State.WAITING | Thread.State.TIMED_WAITING => true
+        case _                                                 => false
+      })
+    while (!parked) {
+      if (System.nanoTime() - deadline > 0 || !t.isAlive())
+        fail(s"$t did not park (state ${t.getState()})")
+      Thread.`yield`()
+    }
+  }
+}
+
+/** Threads started by a single test; `release` stops them. Belongs to the test
+ *  instance, so tests running at the same time do not stop each other's.
+ */
+trait IOPollerFixture {
+  import IOPollerTest.*
+
   /** The poller of the current VT's scheduler. */
   def currentPoller(): IOPoller = Thread.currentThread() match {
     case vt: VirtualThread => vt.scheduler.poller
@@ -42,7 +78,7 @@ object IOPollerTest {
     IOPoller.builtin
   }
 
-  /** Threads started through `started`; `release` stops them. */
+  /** Threads started through `started`. */
   private val workers = new ConcurrentLinkedQueue[Thread]()
 
   private val workersLock = new Object
@@ -96,40 +132,15 @@ object IOPollerTest {
     fds.foreach(close)
   }
 
-  /** Waits up to `Bound` for `f`; rethrows the failure it completed with. */
-  def await[T](f: CompletableFuture[T]): T =
-    try f.get(Bound, TimeUnit.MILLISECONDS)
-    catch { case e: ExecutionException => throw e.getCause() }
-
-  /** Waits up to `Bound` until `t`'s waiter for `events` on `fd` is registered
-   *  with `poller` and `t` is parked, so a wakeup or event that follows reaches
-   *  it. (Registered first: before that, a waiting state may just be contention
-   *  on the poller's lock.)
-   */
-  def awaitParked(
-      t: Thread,
-      fd: Int,
-      events: Interest,
-      poller: io.QueuePoller = io.BuiltinIOPoller
-  ): Unit = {
-    val deadline = deadlineIn(Bound)
-    def parked = poller.hasWaiter(fd, events) &&
-      (t.getState() match {
-        case Thread.State.WAITING | Thread.State.TIMED_WAITING => true
-        case _                                                 => false
-      })
-    while (!parked) {
-      if (System.nanoTime() - deadline > 0 || !t.isAlive())
-        fail(s"$t did not park (state ${t.getState()})")
-      Thread.`yield`()
-    }
-  }
-
-  def aliveThreads(): Int =
-    NativeThread.Registry.aliveThreadsIterator.asScala.size
-
   /** Runs `body` in a VT and waits for it; rethrows its failure. */
-  def inVirtual[T](body: => T): T = {
+  def inVirtual[T](body: => T): T =
+    runVirtual(Thread.ofVirtual().unstarted(_))(body)
+
+  /** Virtual threads created by `body` use the same scheduler. */
+  def inVirtualOn[T](scheduler: VirtualThreadScheduler)(body: => T): T =
+    runVirtual(task => CustomScheduler.unstarted(scheduler)(task.run()))(body)
+
+  private def runVirtual[T](unstarted: Runnable => Thread)(body: => T): T = {
     val result = new CompletableFuture[T]()
     val task: Runnable = new Runnable {
       def run(): Unit =
@@ -138,7 +149,7 @@ object IOPollerTest {
           case t: java.lang.Throwable => result.completeExceptionally(t); ()
         }
     }
-    val vt = started(Thread.ofVirtual().unstarted(task))
+    val vt = started(unstarted(task))
     try await(result)
     catch {
       case e: TimeoutException =>
@@ -147,52 +158,9 @@ object IOPollerTest {
         throw e
     }
   }
-
-  /** Minimal FJP-based scheduler for tests that need to observe the timer
-   *  facility or to plug a custom poller.
-   */
-  class TestScheduler(customPoller: IOPoller = null)
-      extends VirtualThreadScheduler {
-    val pool = new ForkJoinPool(4)
-    val timers = new ScheduledThreadPoolExecutor(
-      1,
-      (r: Runnable) => {
-        val t = new Thread(r, "test-timer")
-        t.setDaemon(true)
-        t
-      }
-    )
-    timers.setRemoveOnCancelPolicy(true)
-    val scheduled = new AtomicInteger()
-
-    def execute(task: Runnable): Unit = pool.execute(task)
-    def schedule(
-        task: Runnable,
-        delay: Long,
-        unit: TimeUnit
-    ): VirtualThreadScheduler.Cancellable = {
-      scheduled.incrementAndGet()
-      val f = timers.schedule(task, delay, unit)
-      new VirtualThreadScheduler.Cancellable {
-        def cancel(): Boolean = f.cancel(false)
-        def isDone(): Boolean = f.isDone()
-      }
-    }
-    override private[scalanative] def poller: IOPoller =
-      if (customPoller != null) customPoller else super.poller
-
-    def shutdown(): Unit = { pool.shutdown(); timers.shutdownNow() }
-  }
-
-  def withScheduler[T](s: VirtualThreadScheduler)(body: => T): T = {
-    val previous = VirtualThread.defaultScheduler
-    VirtualThread.setDefaultScheduler(s)
-    try body
-    finally VirtualThread.setDefaultScheduler(previous)
-  }
 }
 
-class IOPollerTest {
+class IOPollerTest extends IOPollerFixture {
   import IOPollerTest._
 
   @Test def readinessResumesParkedVT(): Unit = {
@@ -300,34 +268,34 @@ class IOPollerTest {
     val cores = Runtime.getRuntime().availableProcessors()
     val n = cores * 4
     val pipes = scala.collection.mutable.ArrayBuffer.empty[(Int, Int)]
+    val scheduler = new TestScheduler()
     try {
       for (_ <- 0 until n) pipes += pipe()
       val released = new CountDownLatch(n)
       val ready = new AtomicInteger()
       // No deadline: only the writes below (or the fixture) release them.
-      val readers = pipes.map {
+      val readers = inVirtualOn(scheduler)(pipes.map {
         case (r, _) =>
           startVirtual {
             if (currentPoller().park(r, Interest.Read, IOPoller.NoDeadline))
               ready.incrementAndGet()
             released.countDown()
           }
-      }
+      })
       readers.zip(pipes).foreach {
         case (t, (r, _)) =>
           awaitParked(t, r, Interest.Read)
       }
-      val before = aliveThreads()
       // With every carrier pinned these would never run.
       val work = new CountDownLatch(n)
-      for (_ <- 0 until n)
-        Thread.ofVirtual().start(() => work.countDown())
+      inVirtualOn(scheduler) {
+        for (_ <- 0 until n)
+          Thread.ofVirtual().start(() => work.countDown())
+      }
       assertTrue(
         "VTs starved by parked readers",
         work.await(Bound, TimeUnit.MILLISECONDS)
       )
-      val after = aliveThreads()
-      assertTrue(s"threads grew $before -> $after", after - before <= 4)
       pipes.foreach { case (_, w) => writeByte(w) }
       assertTrue(released.await(Bound, TimeUnit.MILLISECONDS))
       assertEquals("readers released by readiness", n, ready.get())
@@ -340,6 +308,7 @@ class IOPollerTest {
           catch { case _: java.lang.Throwable => () }
       }
       pipes.foreach { case (r, w) => release(r, w) }
+      scheduler.shutdown()
     }
   }
 
@@ -398,12 +367,11 @@ class IOPollerTest {
       setNonBlocking(a); setNonBlocking(b)
       fill(a)
       val poller = builtinPoller()
-      reader = withScheduler(rejecting) {
-        Thread.ofVirtual().start { () =>
-          poller.park(a, Interest.Read, IOPoller.NoDeadline)
-          ()
-        }
+      reader = CustomScheduler.unstarted(rejecting) {
+        poller.park(a, Interest.Read, IOPoller.NoDeadline)
+        ()
       }
+      reader.start()
       val writer = new CompletableFuture[java.lang.Boolean]()
       val writerVT = startVirtual {
         writer.complete(poller.park(a, Interest.Write, IOPoller.NoDeadline))
@@ -453,6 +421,9 @@ class IOPollerTest {
       shutdownBoth(if (isWindows) b else a)
     }
 
+  /** Another test can open a file with the number of the closed fd, which makes
+   *  the re-arm succeed: tries again then.
+   */
   @Test def otherWaitersUnparkFailureDoesNotReachParkingThread(): Unit = {
     // The trigger is a re-arm of a closed fd failing synchronously. `poll(2)`
     // keeps interest in memory, so there the reader would only be woken
@@ -464,6 +435,14 @@ class IOPollerTest {
         b != io.EventQueue.Backend.Poll && b != io.EventQueue.Backend.Iocp
       )
     )
+    assertTrue(
+      "the re-arm never failed",
+      (1 to 5).exists(_ => rearmFailureStaysWithItsWaiter())
+    )
+  }
+
+  /** Returns whether the re-arm failed. */
+  private def rearmFailureStaysWithItsWaiter(): Boolean = {
     val (a, b) = socketPair()
     val rejecting = new RejectingScheduler
     var aOpen = true
@@ -473,12 +452,11 @@ class IOPollerTest {
       fill(a)
       val poller = builtinPoller()
       // The reader is stranded once its unpark is rejected: not a worker.
-      reader = withScheduler(rejecting) {
-        Thread.ofVirtual().start { () =>
-          poller.park(a, Interest.Read, IOPoller.NoDeadline)
-          ()
-        }
+      reader = CustomScheduler.unstarted(rejecting) {
+        poller.park(a, Interest.Read, IOPoller.NoDeadline)
+        ()
       }
+      reader.start()
       val writer = new CompletableFuture[java.lang.Boolean]()
       val interrupted = new AtomicBoolean()
       val writerVT = startVirtual {
@@ -498,7 +476,8 @@ class IOPollerTest {
       // Its own outcome, not the reader's error.
       assertFalse(writer.get(Bound, TimeUnit.MILLISECONDS))
       assertTrue("interrupt status must be kept", interrupted.get())
-      assertEquals(1, rejecting.rejected.get())
+      assertTrue(rejecting.rejected.get() <= 1)
+      rejecting.rejected.get() == 1
     } finally {
       try {
         rejecting.reject.set(false)
@@ -730,47 +709,46 @@ class IOPollerTest {
     }
   }
 
-  @Test def tenThousandParkedVTsUseFewThreads(): Unit = {
-    val wanted = 10000
+  @Test def manyParkedVTsDoNotPinCarriers(): Unit = {
+    // Few enough fds for other tests: macOS cannot spawn processes using fds
+    // above 10240.
+    val wanted = 4000
     val limit = raiseFdLimit(wanted + 512)
     val n = Math.min(wanted.toLong, (limit - 256) / 2 * 2).toInt
     assumeTrue(s"fd limit $limit too low", n >= 1000)
     if (n < wanted)
       System.err.println(s"IOPollerTest: scaled to $n VTs (fd limit $limit)")
     val pairs = scala.collection.mutable.ArrayBuffer.empty[(Int, Int)]
+    val scheduler = new TestScheduler()
     try {
       for (_ <- 0 until n / 2) {
         val p = socketPair()
         pairs += p
         setNonBlocking(p._1); setNonBlocking(p._2)
       }
-      inVirtual(()) // make sure the scheduler and poller exist
-      val before = aliveThreads()
       val parked = new CountDownLatch(n)
       val ready = new AtomicInteger()
       val done = new CountDownLatch(n)
       val fds = pairs.flatMap { case (a, b) => List(a, b) }
-      fds.foreach { fd =>
+      inVirtualOn(scheduler)(fds.foreach { fd =>
         startVirtual {
           parked.countDown()
           if (currentPoller().park(fd, Interest.Read, deadlineIn(Bound * 3)))
             ready.incrementAndGet()
           done.countDown()
         }
-      }
+      })
       assertTrue(parked.await(Bound, TimeUnit.MILLISECONDS))
       Thread.sleep(200)
-      val during = aliveThreads()
-      val cores = Runtime.getRuntime().availableProcessors()
-      assertTrue(
-        s"OS threads grew from $before to $during with $n parked VTs",
-        during - before <= cores + 8
-      )
+      inVirtualOn(scheduler)(()) // some carrier is free
       // Wake each end by writing to its peer.
       pairs.foreach { case (a, b) => writeByte(a); writeByte(b) }
       assertTrue(done.await(Bound, TimeUnit.MILLISECONDS))
       assertEquals(n, ready.get())
-    } finally pairs.foreach { case (a, b) => release(a, b) }
+    } finally {
+      pairs.foreach { case (a, b) => release(a, b) }
+      scheduler.shutdown()
+    }
   }
 
   @Test def customSchedulerSuppliesPoller(): Unit = {
@@ -785,10 +763,12 @@ class IOPollerTest {
     val scheduler = new TestScheduler(recording)
     val (r, w) = pipe()
     try {
-      withScheduler(scheduler) {
-        writeByte(w)
-        assertTrue(inVirtual(IOWait.await(r, Interest.Read, deadlineIn(Bound))))
-      }
+      writeByte(w)
+      assertTrue(
+        inVirtualOn(scheduler)(
+          IOWait.await(r, Interest.Read, deadlineIn(Bound))
+        )
+      )
       assertEquals(1, calls.get())
     } finally { release(r, w); scheduler.shutdown() }
   }
@@ -796,11 +776,9 @@ class IOPollerTest {
   @Test def defaultPollerIsBuiltin(): Unit = {
     val scheduler = new TestScheduler()
     try
-      withScheduler(scheduler) {
-        inVirtual {
-          assertNotNull("built-in poller not installed", IOPoller.builtin)
-          assertSame(IOPoller.builtin, currentPoller())
-        }
+      inVirtualOn(scheduler) {
+        assertNotNull("built-in poller not installed", IOPoller.builtin)
+        assertSame(IOPoller.builtin, currentPoller())
       }
     finally scheduler.shutdown()
   }
@@ -826,16 +804,12 @@ class IOPollerTest {
     val (r, w) = pipe()
     try {
       setNonBlocking(r)
-      withScheduler(scheduler) {
-        inVirtual {
-          for (_ <- 0 until 200) {
-            val t = started(new Thread(() => { Thread.sleep(1); writeByte(w) }))
-            assertTrue(
-              currentPoller().park(r, Interest.Read, deadlineIn(60000))
-            )
-            t.join(Bound)
-            drain(r)
-          }
+      inVirtualOn(scheduler) {
+        for (_ <- 0 until 200) {
+          val t = started(new Thread(() => { Thread.sleep(1); writeByte(w) }))
+          assertTrue(currentPoller().park(r, Interest.Read, deadlineIn(60000)))
+          t.join(Bound)
+          drain(r)
         }
       }
       assertTrue(

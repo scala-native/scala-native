@@ -6,9 +6,11 @@ import java.nio.channels._
 import java.util.concurrent.CountDownLatch
 
 import org.junit.Assert._
+import org.junit.Assume.assumeFalse
 import org.junit.Test
 
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
+import org.scalanative.testsuite.utils.Platform
 
 import scala.scalanative.junit.utils.AssumesHelper._
 
@@ -31,6 +33,17 @@ class SocketChannelAsyncCloseTest {
     runner.thread.join(TestBound)
     if (!runner.done) fail(s"$test is stuck ($step)\n${threadDump()}")
     runner.assertSucceeded()
+  }
+
+  /* For a close or interrupt racing with the start of an operation: the JDK
+   * may miss the wakeup on NetBSD, then both threads are stuck in the kernel.
+   */
+  private def boundedRace(test: String)(body: => Unit): Unit = {
+    assumeFalse(
+      "JDK on NetBSD",
+      Platform.executingInJVM && Platform.isNetBSD
+    )
+    bounded(test)(body)
   }
 
   private def connectPair(
@@ -56,7 +69,7 @@ class SocketChannelAsyncCloseTest {
   @Test def closeWakesBlockedRead(): Unit =
     bounded("closeWakesBlockedRead")(withPair { (_, b) =>
       val reader = blockedRead(b)
-      Thread.sleep(SettleMillis)
+      reader.settle()
       assertFalse(reader.done)
       b.close()
       reader.assertFailedWith(classOf[AsynchronousCloseException])
@@ -66,7 +79,7 @@ class SocketChannelAsyncCloseTest {
   @Test def closeWakesBlockedWrite(): Unit =
     bounded("closeWakesBlockedWrite")(withPair { (a, _) =>
       val writer = blockedWrite(a)
-      Thread.sleep(SettleMillis * 3)
+      writer.settle(SettleMillis * 3)
       assertFalse(writer.done)
       a.close()
       // The JDK may finish the blocked write short and fail the next one.
@@ -76,7 +89,7 @@ class SocketChannelAsyncCloseTest {
   @Test def closeWakesBlockedAccept(): Unit =
     bounded("closeWakesBlockedAccept")(withServer { server =>
       val acceptor = new Blocked("acceptor")(server.accept())
-      Thread.sleep(SettleMillis)
+      acceptor.settle()
       assertFalse(acceptor.done)
       server.close()
       acceptor.assertFailedWith(classOf[AsynchronousCloseException])
@@ -88,7 +101,7 @@ class SocketChannelAsyncCloseTest {
       val ch = SocketChannel.open()
       val target = new InetSocketAddress("10.255.255.1", 9)
       val connector = new Blocked("connector")(ch.connect(target))
-      Thread.sleep(SettleMillis * 3)
+      connector.settle(SettleMillis * 3)
       if (!connector.done) {
         ch.close()
         connector.assertFailedWith(classOf[AsynchronousCloseException])
@@ -98,7 +111,7 @@ class SocketChannelAsyncCloseTest {
   @Test def closedChannelReleasesItsPort(): Unit =
     bounded("closedChannelReleasesItsPort")(withPair { (a, b) =>
       val reader = blockedRead(b)
-      Thread.sleep(SettleMillis)
+      reader.settle()
       b.close()
       reader.awaitDone()
       // The peer sees EOF once the deferred close has happened.
@@ -109,7 +122,7 @@ class SocketChannelAsyncCloseTest {
   @Test def interruptClosesChannelAndKeepsStatus(): Unit =
     bounded("interruptClosesChannelAndKeepsStatus")(withPair { (_, b) =>
       val reader = blockedRead(b)
-      Thread.sleep(SettleMillis)
+      reader.settle()
       reader.thread.interrupt()
       reader.assertFailedWith(classOf[ClosedByInterruptException])
       assertTrue("interrupt status must be kept", reader.interruptedAtEnd)
@@ -119,7 +132,7 @@ class SocketChannelAsyncCloseTest {
   @Test def interruptWakesBlockedAccept(): Unit =
     bounded("interruptWakesBlockedAccept")(withServer { server =>
       val acceptor = new Blocked("acceptor")(server.accept())
-      Thread.sleep(SettleMillis)
+      acceptor.settle()
       acceptor.thread.interrupt()
       acceptor.assertFailedWith(classOf[ClosedByInterruptException])
       assertTrue(acceptor.interruptedAtEnd)
@@ -152,7 +165,8 @@ class SocketChannelAsyncCloseTest {
       // closes the channel, so the writer sees AsynchronousCloseException.
       val reader = blockedRead(b)
       val writer = blockedWrite(b)
-      Thread.sleep(SettleMillis * 3)
+      reader.settle()
+      writer.settle(SettleMillis * 3)
       reader.thread.interrupt()
       reader.assertFailedWith(classOf[ClosedByInterruptException])
       // As in closeWakesBlockedWrite, the JDK may fail the next write instead.
@@ -165,7 +179,7 @@ class SocketChannelAsyncCloseTest {
 
   // Close racing with threads entering a blocking read or accept.
   @Test def closeRacingWithReadNeverHangs(): Unit =
-    bounded("closeRacingWithReadNeverHangs")(withServer { server =>
+    boundedRace("closeRacingWithReadNeverHangs")(withServer { server =>
       val rounds = 300
       var i = 0
       while (i < rounds) {
@@ -186,7 +200,7 @@ class SocketChannelAsyncCloseTest {
     })
 
   @Test def closeRacingWithAcceptNeverHangs(): Unit =
-    bounded("closeRacingWithAcceptNeverHangs") {
+    boundedRace("closeRacingWithAcceptNeverHangs") {
       var i = 0
       while (i < 300) {
         step = s"round $i, bind"
@@ -207,7 +221,7 @@ class SocketChannelAsyncCloseTest {
     }
 
   @Test def interruptRacingWithReadNeverHangs(): Unit =
-    bounded("interruptRacingWithReadNeverHangs")(withServer { server =>
+    boundedRace("interruptRacingWithReadNeverHangs")(withServer { server =>
       var i = 0
       while (i < 300) {
         val (a, b) = connectPair(server, i)
@@ -231,7 +245,7 @@ class SocketChannelAsyncCloseTest {
     bounded("blockedReadStillGetsData")(withPair { (a, b) =>
       val reader =
         new Blocked("reader")(assertEquals("ping", string(readFully(b, 4))))
-      Thread.sleep(SettleMillis)
+      reader.settle()
       a.write(bytes("ping"))
       reader.assertSucceeded()
     })
@@ -240,7 +254,7 @@ class SocketChannelAsyncCloseTest {
    * busy: the close it causes must not wait for the interrupted thread.
    */
   @Test def interruptWhileReaderAndWriterAreBusy(): Unit =
-    bounded("interruptWhileReaderAndWriterAreBusy") {
+    boundedRace("interruptWhileReaderAndWriterAreBusy") {
       var round = 0
       while (round < 100) {
         step = s"round $round, connect and accept"
@@ -292,11 +306,12 @@ class SocketChannelAsyncCloseTest {
    * then must not deadlock with the close it causes.
    */
   @Test def interruptsWhileManyAcceptsStart(): Unit =
-    bounded("interruptsWhileManyAcceptsStart") {
+    boundedRace("interruptsWhileManyAcceptsStart") {
       val rounds = 1000
       // Slow machines (QEMU) do fewer rounds, so that only a stuck worker
-      // misses the limit of its join.
-      val end = System.nanoTime() + 20000000000L
+      // misses the limit of its join. Thousands of listeners can also take all
+      // socket buffers on Windows.
+      val end = System.nanoTime() + 5000000000L
       val stuck = new java.util.concurrent.atomic.AtomicInteger
       val failure = new java.util.concurrent.atomic.AtomicReference[Throwable]
       def failed = stuck.get() != 0 || failure.get() != null

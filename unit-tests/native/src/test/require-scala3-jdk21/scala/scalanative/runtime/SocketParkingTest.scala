@@ -12,9 +12,9 @@ object SocketParkingTest {
     SocketChannelParkingTest.checkRuntime()
 }
 
-class SocketParkingTest {
-  @Test def fiveThousandVirtualSocketReadersDoNotPinCarriers(): Unit =
-    SocketChannelParkingTest.checkReadersPark[ServerSocket, Socket](
+class SocketParkingTest extends ReadersParkFixture {
+  @Test def manyVirtualSocketReadersDoNotPinCarriers(): Unit =
+    checkReadersPark[ServerSocket, Socket](
       listen = new ServerSocket(0, _, InetAddress.getLoopbackAddress()),
       connect = s => new Socket(s.getInetAddress(), s.getLocalPort()),
       accept = _.accept(),

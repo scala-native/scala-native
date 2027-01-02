@@ -24,6 +24,7 @@ object LocaleTest {
     )
 
     if (!LinktimeInfo.isWindows) {
+      ProcessLocale.acquire()
       val entryLocale = setlocale(LC_ALL, null)
       assertNotNull(
         "setlocale() could not determine locale at start of test.",
@@ -56,7 +57,7 @@ object LocaleTest {
 
   @AfterClass
   def afterClass(): Unit = {
-    if (!LinktimeInfo.isWindows) {
+    if (!LinktimeInfo.isWindows) try {
       savedLocale.map { sl =>
         errno = 0
         // restore Locale as recorded on entry
@@ -67,7 +68,7 @@ object LocaleTest {
         if (restoredLocale == null)
           fail("setlocale() was unable to restore the locale.")
       }
-    }
+    } finally ProcessLocale.release()
   }
 }
 
