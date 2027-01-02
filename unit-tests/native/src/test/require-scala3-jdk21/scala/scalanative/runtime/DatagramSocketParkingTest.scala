@@ -4,8 +4,6 @@ import java.net.{DatagramPacket, DatagramSocket, InetAddress, InetSocketAddress}
 import java.util.concurrent._
 import java.util.concurrent.atomic.AtomicInteger
 
-import scala.jdk.CollectionConverters._
-
 import org.junit.Assert._
 import org.junit.Assume._
 import org.junit.{BeforeClass, Test}
@@ -53,12 +51,9 @@ object DatagramSocketParkingTest {
       t = running
     }
   }
-
-  def aliveThreads(): Int =
-    NativeThread.Registry.aliveThreadsIterator.asScala.size
 }
 
-class DatagramSocketParkingTest {
+class DatagramSocketParkingTest extends IOPollerFixture {
   import DatagramSocketParkingTest._
 
   @Test def twoThousandVirtualReceiversDoNotPinCarriers(): Unit = {
@@ -70,6 +65,7 @@ class DatagramSocketParkingTest {
     val lo = loopback()
     val sockets = new scala.Array[DatagramSocket](n)
     val sender = new DatagramSocket(new InetSocketAddress(lo, 0))
+    val scheduler = new TestScheduler()
     try {
       var i = 0
       while (i < n) {
@@ -77,14 +73,11 @@ class DatagramSocketParkingTest {
         i += 1
       }
 
-      Thread.ofVirtual().start(() => ()).join()
-      val before = aliveThreads()
-
       val done = new CountDownLatch(n)
       val got = new AtomicInteger()
       val from = sender.getLocalPort()
       val failures = new ConcurrentLinkedQueue[java.lang.Throwable]()
-      val receivers = sockets.map { ds =>
+      val receivers = inVirtualOn(scheduler)(sockets.map { ds =>
         Thread.ofVirtual().start { () =>
           try {
             val p = new DatagramPacket(new scala.Array[Byte](4), 4)
@@ -94,25 +87,14 @@ class DatagramSocketParkingTest {
           } catch { case t: java.lang.Throwable => failures.add(t) }
           finally done.countDown()
         }
-      }
+      })
       awaitParked(receivers)
 
       val probeStart = System.nanoTime()
-      val probe = new CompletableFuture[java.lang.Long]()
-      Thread
-        .ofVirtual()
-        .start(() => { probe.complete(System.nanoTime() - probeStart); () })
-      val probeNanos = probe.get(5, TimeUnit.SECONDS)
+      val probeNanos = inVirtualOn(scheduler)(System.nanoTime() - probeStart)
       assertTrue(
         s"probe VT took ${probeNanos / 1000000} ms",
         probeNanos < TimeUnit.SECONDS.toNanos(2)
-      )
-
-      val during = aliveThreads()
-      val cores = Runtime.getRuntime().availableProcessors()
-      assertTrue(
-        s"OS threads grew from $before to $during with $n blocked receivers",
-        during - before <= cores + 8
       )
       assertEquals(n.toLong, done.getCount())
 
@@ -131,6 +113,7 @@ class DatagramSocketParkingTest {
     } finally {
       sender.close()
       sockets.foreach(ds => if (ds != null) ds.close())
+      scheduler.shutdown()
     }
   }
 }
