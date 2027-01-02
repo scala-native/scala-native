@@ -237,6 +237,44 @@ static struct sigaction *resolvePreviousSignalHandler(int sig) {
     }
 }
 
+#ifdef __linux__
+#include <errno.h>
+#ifndef MADV_GUARD_INSTALL
+#define MADV_GUARD_INSTALL 102
+#define MADV_GUARD_REMOVE 103
+#endif
+// Set once the kernel refused a guard region: older than 6.13.
+static atomic_bool guardRegionsRefused;
+#endif
+
+int scalanative_StackOverflowGuards_installRegion(void *low, size_t size) {
+#ifdef __linux__
+    // Guard regions live in the page tables: the stack stays a single
+    // mapping, which can merge with its neighbours.
+    if (!atomic_load_explicit(&guardRegionsRefused, memory_order_relaxed)) {
+        if (madvise(low, size, MADV_GUARD_INSTALL) == 0)
+            return 1;
+        if (errno == EINVAL)
+            atomic_store_explicit(&guardRegionsRefused, true,
+                                  memory_order_relaxed);
+        else // protection does not open what was installed before it failed
+            madvise(low, size, MADV_GUARD_REMOVE);
+    }
+#endif
+    return mprotect(low, size, PROT_NONE) == 0 ? 0 : -1;
+}
+
+int scalanative_StackOverflowGuards_protectRegion(void *low, size_t size,
+                                                  bool advised, bool closed) {
+#ifdef __linux__
+    if (advised)
+        return madvise(low, size,
+                       closed ? MADV_GUARD_INSTALL : MADV_GUARD_REMOVE);
+#endif
+    (void)advised;
+    return mprotect(low, size, closed ? PROT_NONE : PROT_READ | PROT_WRITE);
+}
+
 // [stackGuardLow, stackGuardPage] when set, the guard page alone otherwise.
 static void *stackGuardStart() {
     void *low = currentThreadInfo.stackGuardLow;
@@ -253,20 +291,58 @@ static bool inStackGuard(ThreadInfo *info, void *addr) {
             isInRange(addr, info->stackGuardLow, info->stackGuardPage));
 }
 
-static void protectStackGuardPage() {
+static void closeStackGuard(void *low, size_t size) {
+    if (scalanative_StackOverflowGuards_protectRegion(
+            low, size, currentThreadInfo.stackGuardAdvised, true) == -1) {
+        perror(SN_FATAL_ERROR_MSG("StackOverflowHandler guard "
+                                  "protection failed"));
+        // _exit rather than exit: reachable from the signal handler.
+        _exit(EXIT_FAILURE);
+    }
+}
+
+// `sp` is the lowest address this stack is used at by the caller.
+static void protectStackGuardPage(void *sp) {
+    if (currentThreadInfo.stackGuardAdvised) {
+        // Closing a guard region discards what it holds. A later check closes
+        // what is left open here.
+        size_t page = resolvePageSize();
+        char *guardPage = currentThreadInfo.stackGuardPage;
+        char *guardEnd = guardPage + page;
+        // Elsewhere, as on the heap fragment of a multi-shot continuation,
+        // frames of this stack may still be inside the guard.
+        if (!isInRange(sp, guardEnd, currentThreadInfo.stackBottom))
+            return;
+        if ((char *)sp - page < guardEnd) {
+            // What is below `sp`, as the frames of this call or a red zone,
+            // can reach into the last page: close the rest, which is enough
+            // to detect the next overflow.
+            char *low = stackGuardStart();
+            if (!currentThreadInfo.stackGuardLastPageOpen && low < guardPage) {
+                closeStackGuard(low, (size_t)(guardPage - low));
+                currentThreadInfo.stackGuardLastPageOpen = true;
+            }
+            return;
+        }
+        currentThreadInfo.stackGuardLastPageOpen = false;
+    }
     // Cleared first: next to the guard the frames of this call are inside it.
     // They fault as soon as it is closed, and the handler opens it again.
     scalanative_StackOverflowGuards_setGuardOpen(&currentThreadInfo, false);
-    protectOrExit(stackGuardStart(), stackGuardLength(), PROT_NONE,
-                  SN_FATAL_ERROR_MSG("StackOverflowHandler guard "
-                                     "protection failed"));
+    closeStackGuard(stackGuardStart(), stackGuardLength());
 }
 static bool openStackGuardPage() {
     if (currentThreadInfo.stackGuardPage == NULL)
         return false;
-    protectOrExit(stackGuardStart(), stackGuardLength(), PROT_READ | PROT_WRITE,
-                  SN_FATAL_ERROR_MSG("StackOverflowHandler guard "
-                                     "unprotection failed"));
+    if (scalanative_StackOverflowGuards_protectRegion(
+            stackGuardStart(), stackGuardLength(),
+            currentThreadInfo.stackGuardAdvised, false) == -1) {
+        perror(SN_FATAL_ERROR_MSG("StackOverflowHandler guard "
+                                  "unprotection failed"));
+        // _exit rather than exit: reachable from the signal handler.
+        _exit(EXIT_FAILURE);
+    }
+    currentThreadInfo.stackGuardLastPageOpen = false;
     return true;
 }
 static void unprotectStackGuardPage() {
@@ -318,7 +394,7 @@ static void setupStackOverflowGuards() {
     assert(currentThreadInfo.stackGuardPage > currentThreadInfo.stackTop);
     assert(currentThreadInfo.stackGuardPage < currentThreadInfo.stackBottom);
 
-    protectStackGuardPage();
+    protectStackGuardPage(__builtin_frame_address(0));
 }
 
 static void stackOverflowHandler(int sig, siginfo_t *info, void *context) {
@@ -536,7 +612,7 @@ void scalanative_StackOverflowGuards_reset() {
     setPendingStackOverflow(false);
     if (inStackGuard(&info, curStackTop))
         return; // still unwinding
-    protectStackGuardPage();
+    protectStackGuardPage(curStackTop);
 }
 
 #endif // Unix
@@ -555,9 +631,9 @@ void scalanative_StackOverflowGuards_closeGuardIfLeft() {
     // is still inside it. Close it once this stack is back above the guard;
     // code running elsewhere, as a multi-shot continuation resumed from a
     // heap fragment does, may still have frames of this stack inside it.
-    if (scalanative_StackOverflowGuards_isAboveOpenGuard(
-            __builtin_frame_address(0)))
-        protectStackGuardPage();
+    void *sp = __builtin_frame_address(0);
+    if (scalanative_StackOverflowGuards_isAboveOpenGuard(sp))
+        protectStackGuardPage(sp);
 #endif
 }
 
@@ -571,11 +647,11 @@ bool scalanative_StackOverflowGuards_isAboveOpenGuard(void *sp) {
     return isInRange(sp, guardEnd, currentThreadInfo.stackBottom);
 }
 
-bool scalanative_StackOverflowGuards_closeGuardOffStack() {
+bool scalanative_StackOverflowGuards_closeGuardOffStack(void *sp) {
     if (isInRange(__builtin_frame_address(0), currentThreadInfo.stackTop,
                   currentThreadInfo.stackBottom))
         return false;
-    protectStackGuardPage();
+    protectStackGuardPage(sp);
     return true;
 }
 #endif
@@ -599,6 +675,7 @@ void scalanative_StackOverflowGuards_close() {
     openStackGuardPage();
     currentThreadInfo.stackGuardPage = NULL;
     currentThreadInfo.stackGuardLow = NULL;
+    currentThreadInfo.stackGuardAdvised = false;
 #ifndef SCALANATIVE_NO_SIGALTSTACK
     if (currentThreadInfo.signalHandlerStack) {
         // Unregister before freeing: a late signal (e.g. GC safepoint trap)

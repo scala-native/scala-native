@@ -188,9 +188,9 @@ bool scalanative_gc_safepoint_handle_stack_overflow_poll(void *uap,
     // the stack is back above it: here, or by run_yield if this handler runs
     // on the thread's stack, once the frames of run_yield are above it too.
     SN_UC_SET_PC(uc, next);
-    if (scalanative_StackOverflowGuards_isAboveOpenGuard(
-            (void *)SN_UC_GET_SP(uc)) &&
-        !scalanative_StackOverflowGuards_closeGuardOffStack())
+    void *sp = (void *)SN_UC_GET_SP(uc);
+    if (scalanative_StackOverflowGuards_isAboveOpenGuard(sp) &&
+        !scalanative_StackOverflowGuards_closeGuardOffStack(sp))
         scalanative_gc_safepoint_prepare_redirect(uap, mutatorThread);
     return true;
 #else

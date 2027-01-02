@@ -116,6 +116,7 @@ typedef struct StackBounds {
     void *guardLow;
     size_t size;
     size_t maxSize;
+    bool guardAdvised; // ThreadInfo.stackGuardAdvised
 } StackBounds;
 
 typedef enum {
@@ -204,6 +205,8 @@ struct Coroutine {
     bool pendingOverflow;
     // ThreadInfo.stackGuardOpen while this stack does not run.
     bool guardOpen;
+    // ThreadInfo.stackGuardLastPageOpen while this stack does not run.
+    bool guardLastPageOpen;
 #ifdef _WIN32
     TebStack teb;
     // ThreadInfo.lastResortGuard while this stack does not run.
@@ -461,9 +464,10 @@ static void reusePages(Coroutine *coroutine) { (void)coroutine; }
 #else
 // Low to high: an inaccessible page, room to handle a stack overflow, the
 // guard page that detects one (stackOverflowGuards.c), then the stack and
-// the coroutine itself. The room stays inaccessible until an overflow, so a
-// stack is two mappings to the system: Linux limits their number. Returns
-// NULL when the system refuses the mapping.
+// the coroutine itself. The room stays inaccessible until an overflow. With
+// mprotect a stack is two mappings to the system, and Linux limits their
+// number; a guard region (Linux 6.13+) keeps it one mapping, shared with its
+// neighbours. Returns NULL when the system refuses the mapping.
 static Coroutine *mapCoroutine(void) {
     size_t page = resolvePageSize();
     size_t size = STACK_SIZE + page;
@@ -478,7 +482,9 @@ static Coroutine *mapCoroutine(void) {
         return NULL;
     char *top = low + page;
     char *guardPage = top + scalanative_StackOverflowGuards_size();
-    if (mprotect(low, (size_t)(guardPage + page - low), PROT_NONE) != 0) {
+    int advised = scalanative_StackOverflowGuards_installRegion(
+        low, (size_t)(guardPage + page - low));
+    if (advised < 0) {
         munmap(low, size);
         return NULL;
     }
@@ -492,16 +498,30 @@ static Coroutine *mapCoroutine(void) {
                                       .guardPage = guardPage,
                                       .guardLow = top,
                                       .size = usable,
-                                      .maxSize = usable};
+                                      .maxSize = usable,
+                                      .guardAdvised = advised == 1};
     AsanFiber_init(&coroutine->asan, coroutine->bounds.top,
                    coroutine->bounds.bottom);
     coroutine->slot = acquireSlot();
     return coroutine;
 }
 
+static bool releasePages(Coroutine *coroutine);
+
 static void unmapCoroutine(Coroutine *coroutine) {
-    releaseSlot(coroutine->slot);
-    munmap(coroutine->mapping, STACK_SIZE + resolvePageSize());
+    StackSlot *slot = coroutine->slot;
+    if (munmap(coroutine->mapping, STACK_SIZE + resolvePageSize()) == 0) {
+        releaseSlot(slot);
+        return;
+    }
+    // A stack inside a mapping shared with its neighbours cannot be unmapped
+    // at the limit of mappings: kept for reuse, above the pool's capacity.
+    releasePages(coroutine);
+    lock(&sharedPoolLock);
+    coroutine->returnTo = sharedPool;
+    sharedPool = coroutine;
+    sharedPoolSize++;
+    unlock(&sharedPoolLock);
 }
 
 // Advises the system about the memory of a free stack, except the page of
@@ -617,8 +637,11 @@ static void destroy(ThreadState *thread, Coroutine *coroutine) {
         char *guardLow = coroutine->bounds.guardLow;
         char *guardEnd =
             (char *)coroutine->bounds.guardPage + resolvePageSize();
-        mprotect(guardLow, (size_t)(guardEnd - guardLow), PROT_NONE);
+        scalanative_StackOverflowGuards_protectRegion(
+            guardLow, (size_t)(guardEnd - guardLow),
+            coroutine->bounds.guardAdvised, true);
         coroutine->guardOpen = false;
+        coroutine->guardLastPageOpen = false;
     }
 #endif
     coroutine->pendingOverflow = false;
@@ -1090,7 +1113,8 @@ static void captureBounds(ThreadState *thread, Coroutine *coroutine) {
                                       .guardPage = info->stackGuardPage,
                                       .guardLow = info->stackGuardLow,
                                       .size = info->stackSize,
-                                      .maxSize = info->maxStackSize};
+                                      .maxSize = info->maxStackSize,
+                                      .guardAdvised = info->stackGuardAdvised};
 }
 
 static void applyBounds(ThreadState *thread, Coroutine *coroutine) {
@@ -1101,6 +1125,7 @@ static void applyBounds(ThreadState *thread, Coroutine *coroutine) {
     info->stackGuardLow = coroutine->bounds.guardLow;
     info->stackSize = coroutine->bounds.size;
     info->maxStackSize = coroutine->bounds.maxSize;
+    info->stackGuardAdvised = coroutine->bounds.guardAdvised;
 }
 
 // The page a scan of the parked stack has to skip. The guard region of a
@@ -1139,9 +1164,9 @@ static void *scanTop(Coroutine *coroutine) {
     void *low = coroutine->bounds.guardLow;
     if (isInRange(sp, low, coroutine->bounds.bottom))
         return sp;
-    return coroutine->guardOpen ? low
-                                : (void *)((char *)coroutine->bounds.guardPage +
-                                           resolvePageSize());
+    if (!coroutine->guardOpen)
+        return (char *)coroutine->bounds.guardPage + resolvePageSize();
+    return coroutine->guardLastPageOpen ? coroutine->bounds.guardPage : low;
 #endif
 }
 
@@ -1170,6 +1195,7 @@ static ThreadState *arrive(Coroutine *self) {
     scalanative_StackOverflowGuards_setPending(thread->info,
                                                self->pendingOverflow);
     scalanative_StackOverflowGuards_setGuardOpen(thread->info, self->guardOpen);
+    thread->info->stackGuardLastPageOpen = self->guardLastPageOpen;
 #ifdef _WIN32
     thread->info->lastResortGuard = self->lastResortGuard;
 #endif
@@ -1194,6 +1220,7 @@ switchTo(ThreadState *thread, Coroutine *self, Coroutine *target) {
         captureBounds(thread, self);
     self->pendingOverflow = thread->info->pendingStackOverflowException;
     self->guardOpen = thread->info->stackGuardOpen;
+    self->guardLastPageOpen = thread->info->stackGuardLastPageOpen;
     target->from = self;
     AsanFiber_leave(&self->asan, &target->asan);
 #ifdef _WIN32

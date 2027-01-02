@@ -21,6 +21,15 @@ void scalanative_StackOverflowGuards_setup(bool isMainThread);
 void scalanative_StackOverflowGuards_reset();
 void scalanative_StackOverflowGuards_close();
 void scalanative_StackOverflowGuards_check();
+#ifndef _WIN32
+/* Makes [low, low + size) inaccessible, with a guard region where the system
+ * has them (Linux 6.13+), else with mprotect. Returns whether it is a guard
+ * region, or -1 on failure. */
+int scalanative_StackOverflowGuards_installRegion(void *low, size_t size);
+/* Opens or closes a region made by installRegion; 0 on success. */
+int scalanative_StackOverflowGuards_protectRegion(void *low, size_t size,
+                                                  bool advised, bool closed);
+#endif
 /* Protects the guard again once the stack is back above it; the part of the
  * check that does not throw. */
 void scalanative_StackOverflowGuards_closeGuardIfLeft();
@@ -30,10 +39,11 @@ __attribute__((noreturn)) void scalanative_StackOverflowGuards_throwPending();
 #ifndef _WIN32
 /* Whether `sp` is above the open guard of this thread, which can be closed. */
 bool scalanative_StackOverflowGuards_isAboveOpenGuard(void *sp);
-/* Closes the open guard, which the stack is back above, unless this runs on
- * the thread's own stack: from a signal handler on the sigaltstack, no frame
- * of this call is inside the guard. */
-bool scalanative_StackOverflowGuards_closeGuardOffStack();
+/* Closes the open guard, which the stack is back above at `sp`, unless this
+ * runs on the thread's own stack: from a signal handler on the sigaltstack, no
+ * frame of this call is inside the guard. A guard region stays open in its
+ * last page while `sp` is next to it. */
+bool scalanative_StackOverflowGuards_closeGuardOffStack(void *sp);
 #endif
 
 /* The page that recursive methods poll with trap-based yield points, set by
