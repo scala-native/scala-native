@@ -252,7 +252,8 @@ private[net] final class ImplDatagramSocket(impl: DatagramSocketImpl)
       case IP_MULTICAST_TTL =>
         i.implSetTimeToLive(v.asInstanceOf[Integer].intValue())
       case IP_MULTICAST_IF => i.setOption(SocketOptions.IP_MULTICAST_IF2, v)
-      case _               => i.setOption(SocketOptions.IP_MULTICAST_LOOP, v)
+      case _               =>
+        i.setOption(SocketOptions.IP_MULTICAST_LOOP, negated(v))
     }
   }
 
@@ -262,10 +263,15 @@ private[net] final class ImplDatagramSocket(impl: DatagramSocketImpl)
     val v: AnyRef = name match {
       case IP_MULTICAST_TTL => Integer.valueOf(i.implGetTimeToLive())
       case IP_MULTICAST_IF  => i.getOption(SocketOptions.IP_MULTICAST_IF2)
-      case _                => i.getOption(SocketOptions.IP_MULTICAST_LOOP)
+      case _                =>
+        negated(i.getOption(SocketOptions.IP_MULTICAST_LOOP))
     }
     v.asInstanceOf[T]
   }
+
+  // The older loopback option is true when loopback is disabled.
+  private def negated(v: AnyRef): java.lang.Boolean =
+    java.lang.Boolean.valueOf(!v.asInstanceOf[java.lang.Boolean].booleanValue())
 
   override def joinGroup(
       mcastaddr: SocketAddress,
