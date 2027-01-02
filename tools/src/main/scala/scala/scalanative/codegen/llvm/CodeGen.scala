@@ -71,8 +71,6 @@ object CodeGen {
       .map(_.toSeq)
   }
 
-  private final val EmptyPath = "__empty"
-
   /** Generate code for given assembly.
    *
    *  @param lowerDefinitions
@@ -101,18 +99,16 @@ object CodeGen {
       val outputDir = VirtualDirectory.real(outputDirPath)
       val sourceCodeCache = new SourceCodeCache(config)
 
-      def outputFileId(defn: nir.Defn): String =
-        defn.pos.source.directory
-          .getOrElse(EmptyPath)
+      val modules = ModulePartition(assembly)
 
       // Partition into multiple LLVM IR files proportional to number
       // of available processors. This prevents LLVM from optimizing
       // across IR module boundary unless LTO is turned on.
       def separate(): IRGenerators =
-        partitionBy(assembly, procs)(outputFileId).toSeq.map {
-          case (id, defns) =>
+        partitionBy(modules, procs)(_.id).toSeq.map {
+          case (id, modules) =>
             Future {
-              val sorted = defns.sortBy(_.name)
+              val sorted = modules.flatMap(_.defns).sortBy(_.name)
               Impl(env, sorted, sourceCodeCache, definitions())
                 .gen(id.toString, outputDir)
             }
@@ -123,24 +119,8 @@ object CodeGen {
         val ctx = new IncrementalCodeGenContext(config, meta)
         ctx.collectFromPreviousState()
 
-        // Partition into multiple LLVM IR files per Scala source file originated from.
-        // We previously partitioned LLVM IR files by package.
-        // However, this caused issues with the Darwin linker when generating N_OSO symbols,
-        // if a single Scala source file generates multiple LLVM IR files with the compilation unit DIEs
-        // referencing the same Scala source file.
-        // Because, the Darwin linker distinguishes compilation unit DIEs (debugging information entries)
-        // by their DW_AT_name, DW_comp_dir attribute, and the object files' timestamps.
-        // If the CU DIEs and timestamps are duplicated, the Darwin linker cannot distinguish the DIEs,
-        // and one of the duplicates will be ignored.
-        // As a result, the N_OSO symbol (which points to the object file path) is missing in the final binary,
-        // and dsymutil fails to link some debug symbols from object files.
-        // see: https://github.com/scala-native/scala-native/issues/3458#issuecomment-1701036738
-        //
-        // To address this issue, we partition into multiple LLVM IR files per Scala source file originated from.
-        // This will ensure that each LLVM IR file only references a single Scala source file,
-        // which will prevent the Darwin linker failing to generate N_OSO symbols.
-        val llvmIRGenerators = assembly.groupBy(outputFileId).toSeq.map {
-          case (dir, unlowered) =>
+        val llvmIRGenerators = modules.map {
+          case ModulePartition(id, unlowered, _) =>
             Future {
               // The reuse of a file is decided by its lowered definitions
               val lower = definitions()
@@ -148,26 +128,21 @@ object CodeGen {
                 case defn: nir.Defn.Define => lower(defn)
                 case defn                  => defn
               }
-              val hash = dir.hashCode().toHexString
               val extension =
                 ir.ModuleWriter(config.compilerConfig.emitTextualIR)
                   .fileExtension
-              val outFile = outputDirPath.resolve(s"$hash.$extension")
-              val ownerDirectory = outFile.getParent()
+              val outFile = outputDirPath.resolve(s"$id.$extension")
 
-              ctx.addEntry(hash, defns)
+              ctx.addEntry(id, defns)
               // Also if the output is missing, e.g. removed by a build in the
               // other format
-              if (ctx.shouldCompile(hash) || !Files.exists(outFile)) {
+              if (ctx.shouldCompile(id) || !Files.exists(outFile)) {
                 val sorted = defns.sortBy(_.name)
-                if (!Files.exists(ownerDirectory))
-                  Files.createDirectories(ownerDirectory)
                 Impl(env, sorted, sourceCodeCache, identity)
-                  .gen(hash, outputDir)
+                  .gen(id, outputDir)
               } else {
-                assert(ownerDirectory.toFile.exists())
                 config.logger.debug(
-                  s"Content of directory in $dir has not changed, skiping generation of $hash.$extension"
+                  s"Definitions of $id.$extension have not changed, skipping its generation"
                 )
                 outFile
               }

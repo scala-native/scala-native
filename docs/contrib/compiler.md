@@ -50,8 +50,11 @@ You can inspect the `.ll` files in the directories below
 the directory layout, names of files and their specific content may
 change.
 
-All definitions are generated into 1 or N=(number of CPUs) `*.ll` files.
-A Linux example on system with 4 CPUs:
+The definitions of each source directory are generated into a separate file,
+or into several files if there is a lot of code: then each of them has the
+definitions of some of the source files. Without incremental compilation, all
+definitions are generated into 1 or N=(number of CPUs) `*.ll` files. A Linux
+example on system with 4 CPUs:
 
     $ # on command line, with project root as current working directory.
     $ find sandbox/.3/target -name "*.ll"
