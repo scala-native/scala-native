@@ -8,7 +8,6 @@ import org.junit.Assume._
 import org.junit.{BeforeClass, Test}
 
 import scala.scalanative.junit.utils.AssumesHelper
-import scala.scalanative.meta.LinktimeInfo.isWindows
 
 /* Virtual threads blocked reading pipes park on fd readiness, so thousands
  * of them leave the scheduler responsive.
@@ -16,7 +15,6 @@ import scala.scalanative.meta.LinktimeInfo.isWindows
 object PipeParkingTest {
   @BeforeClass def checkRuntime(): Unit = {
     AssumesHelper.assumeSupportsVirtualThreads()
-    assumeFalse("no pipe channels on Windows yet", isWindows)
   }
 
   // Stands in for a server: each connect opens a pipe, accept takes its source.

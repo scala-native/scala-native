@@ -20,6 +20,15 @@ object NetChannelTestUtils {
   /** How long a thread is given to block before it is disturbed. */
   final val SettleMillis = 100L
 
+  /** Polls `cond` until it holds or Bound passes. */
+  def eventually(what: String)(cond: => Boolean): Unit = {
+    val deadline = System.currentTimeMillis() + Bound
+    while (!cond) {
+      if (System.currentTimeMillis() > deadline) fail(s"timed out: $what")
+      Thread.sleep(5)
+    }
+  }
+
   def loopback: InetAddress = InetAddress.getLoopbackAddress()
 
   def newServer(): ServerSocketChannel = {

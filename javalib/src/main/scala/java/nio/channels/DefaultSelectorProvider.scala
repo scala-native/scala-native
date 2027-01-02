@@ -9,18 +9,19 @@ import scala.scalanative.nio.net.Net
 /* The system-wide default provider. */
 private[channels] object DefaultSelectorProvider extends SelectorProvider {
 
-  /** Whether a channel of `family` uses an IPv6 socket. */
-  private def isIPv6(family: ProtocolFamily): Boolean = {
+  private def familyOf(family: ProtocolFamily): Net.Family = {
     Objects.requireNonNull(family, "'family' is null")
-    if (family == StandardProtocolFamily.INET) false
-    else if (family == StandardProtocolFamily.INET6) {
-      if (!Net.ipv6Available)
+    family match {
+      case StandardProtocolFamily.INET                       => Net.Family.Inet
+      case StandardProtocolFamily.INET6 if Net.ipv6Available => Net.Family.Inet6
+      case StandardProtocolFamily.INET6                      =>
         throw new UnsupportedOperationException("IPv6 not available")
-      true
-    } else
-      throw new UnsupportedOperationException(
-        s"Protocol family not supported: $family"
-      )
+      case StandardProtocolFamily.UNIX => Net.Family.Unix
+      case _                           =>
+        throw new UnsupportedOperationException(
+          s"Protocol family not supported: $family"
+        )
+    }
   }
 
   def openPipe(): Pipe = PipeImpl.open(this)
@@ -28,16 +29,16 @@ private[channels] object DefaultSelectorProvider extends SelectorProvider {
   def openSelector(): AbstractSelector = new SelectorImpl(this)
 
   def openSocketChannel(): SocketChannel =
-    SocketChannelImpl.open(this, Net.ipv6Available)
+    SocketChannelImpl.open(this, Net.Family.of(Net.ipv6Available))
 
   override def openSocketChannel(family: ProtocolFamily): SocketChannel =
-    SocketChannelImpl.open(this, isIPv6(family))
+    SocketChannelImpl.open(this, familyOf(family))
 
   def openServerSocketChannel(): ServerSocketChannel =
-    ServerSocketChannelImpl.open(this, Net.ipv6Available)
+    ServerSocketChannelImpl.open(this, Net.Family.of(Net.ipv6Available))
 
   override def openServerSocketChannel(
       family: ProtocolFamily
   ): ServerSocketChannel =
-    ServerSocketChannelImpl.open(this, isIPv6(family))
+    ServerSocketChannelImpl.open(this, familyOf(family))
 }

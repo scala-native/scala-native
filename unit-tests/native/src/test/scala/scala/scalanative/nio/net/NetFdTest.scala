@@ -9,6 +9,7 @@ import org.junit.Test
 
 import org.scalanative.testsuite.javalib.nio.channels.NetChannelTestUtils._
 
+import scala.scalanative.libc.stdlib
 import scala.scalanative.meta.LinktimeInfo.{isMultithreadingEnabled, isWindows}
 import scala.scalanative.runtime.IOPoller
 import scala.scalanative.runtime.io.IOTestUtils
@@ -96,6 +97,76 @@ class NetFdTest {
         reader.assertFailedWith(classOf[ClosedChannelException])
       } finally releaseReader(reader, w)
       i += 1
+    }
+  }
+
+  /* A stream socket on every platform (on Windows the only fd that blocks):
+   * close ends a blocking read made through the net core.
+   */
+  private def socketReader(nfd: NetFd): Blocked =
+    new Blocked("socket-reader")(nfd.use { _ =>
+      fail(s"read returned ${readSocket(nfd)}")
+    })
+
+  private def readSocket(nfd: NetFd): Int = {
+    val buf = stdlib.malloc(1)
+    try Net.read(nfd, buf, 1, blocking = true)
+    finally stdlib.free(buf)
+  }
+
+  @Test def closeEndsBlockingSocketRead(): Unit = {
+    assumeTrue("needs threads", isMultithreadingEnabled)
+    val (a, b) = Net.openSocketPair()
+    val nfd = new NetFd(a)
+    try {
+      nfd.enterBlockingMode()
+      assertTrue("blocking mode", nfd.inBlockingMode)
+      val reader = socketReader(nfd)
+      Thread.sleep(100) // into recv
+      nfd.close()
+      // AsynchronousCloseException, or its superclass if close came first.
+      reader.assertFailedWith(classOf[ClosedChannelException])
+    } finally Net.closeFd(b)
+  }
+
+  @Test def closeRacingWithBlockingSocketReadNeverHangs(): Unit = {
+    assumeTrue("needs threads", isMultithreadingEnabled)
+    var i = 0
+    while (i < 300) {
+      val (a, b) = Net.openSocketPair()
+      val nfd = new NetFd(a)
+      try {
+        nfd.enterBlockingMode()
+        val reader = socketReader(nfd)
+        if ((i & 1) == 0) Thread.`yield`()
+        if ((i & 2) == 0) Thread.sleep(1)
+        nfd.close()
+        reader.assertFailedWith(classOf[ClosedChannelException])
+      } finally Net.closeFd(b)
+      i += 1
+    }
+  }
+
+  // A blocked read survives the switch back to non-blocking mode.
+  @Test def blockedSocketReadSurvivesLeavingBlockingMode(): Unit = {
+    assumeTrue("needs threads", isMultithreadingEnabled)
+    val (a, b) = Net.openSocketPair()
+    val nfd = new NetFd(a)
+    try {
+      nfd.enterBlockingMode()
+      assertTrue("blocking mode", nfd.inBlockingMode)
+      @volatile var got = -100
+      val reader =
+        new Blocked("socket-reader")(nfd.use { _ => got = readSocket(nfd) })
+      Thread.sleep(100) // into recv
+      nfd.leaveBlockingModeIfOpen()
+      assertFalse("blocking mode", nfd.inBlockingMode)
+      IOTestUtils.writeByte(b)
+      reader.assertSucceeded()
+      assertEquals(1, got)
+    } finally {
+      nfd.close()
+      Net.closeFd(b)
     }
   }
 }

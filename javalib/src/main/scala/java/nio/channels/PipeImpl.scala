@@ -12,7 +12,8 @@ import scala.scalanative.runtime.io.EventQueue
 /* The default Pipe: a pipe(2) whose ends are owned by NetFds, so they share
  * the socket channels' IO loops, blocking mode, close/interrupt handling and
  * selector support. Writes never raise SIGPIPE (see FdIO): writing after the
- * source closed fails with an IOException.
+ * source closed fails with an IOException. On Windows, whose poller waits on
+ * sockets, it is a connected pair of AF_UNIX sockets instead.
  */
 private[channels] final class PipeImpl private (
     sourceCh: Pipe.SourceChannel,
@@ -24,14 +25,10 @@ private[channels] final class PipeImpl private (
 
 private[channels] object PipeImpl {
   def open(provider: SelectorProvider): Pipe = {
-    if (isWindows)
-      throw new UnsupportedOperationException(
-        "Pipe is not supported on Windows"
-      )
-    val (r, w) = FdIO.openPipe()
-    // Not stream sockets: close ends a blocked call with dup2 and a signal.
-    val source = new NetFd(r, stream = false)
-    val sink = new NetFd(w, stream = false)
+    val (r, w) = if (isWindows) Net.openSocketPair() else FdIO.openPipe()
+    // stream: whether close can end a blocked call by shutdown (sockets only).
+    val source = new NetFd(r, stream = isWindows)
+    val sink = new NetFd(w, stream = isWindows)
     // Unless opened by a virtual thread: a blocking call is one syscall.
     source.enterBlockingMode()
     sink.enterBlockingMode()
