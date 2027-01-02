@@ -2,14 +2,16 @@
      defined(__SCALANATIVE_JAVALIB_NET_CLOEXEC)) &&                            \
     !defined(_WIN32)
 
-/* Socket creation with close-on-exec set atomically where the platform can,
- * so a child spawned concurrently does not inherit the descriptor. Elsewhere
- * (Apple) the caller still sets FD_CLOEXEC right after.
+/* Socket creation and replacement with close-on-exec set atomically where the
+ * platform can, so a child spawned concurrently does not inherit the
+ * descriptor. Elsewhere (Apple) the caller still sets FD_CLOEXEC right after.
  */
 #if defined(__linux__) && !defined(_GNU_SOURCE)
-#define _GNU_SOURCE // accept4
+#define _GNU_SOURCE // accept4, dup3
 #endif
+#include <fcntl.h>
 #include <sys/socket.h>
+#include <unistd.h>
 
 int scalanative_net_socket(int domain, int type, int protocol) {
 #ifdef SOCK_CLOEXEC
@@ -25,6 +27,15 @@ int scalanative_net_accept(int fd, struct sockaddr *addr, socklen_t *len) {
     return accept4(fd, addr, len, SOCK_CLOEXEC);
 #else
     return accept(fd, addr, len);
+#endif
+}
+
+/* Puts the socket of `other` behind `fd`. */
+int scalanative_net_replace(int other, int fd) {
+#ifdef __APPLE__
+    return dup2(other, fd);
+#else
+    return dup3(other, fd, O_CLOEXEC);
 #endif
 }
 

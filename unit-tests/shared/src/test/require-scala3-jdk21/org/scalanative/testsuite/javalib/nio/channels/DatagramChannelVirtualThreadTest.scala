@@ -65,19 +65,18 @@ class DatagramChannelVirtualThreadTest {
 
   // macOS and the BSDs: disconnect puts another socket behind the descriptor.
   @Test def disconnectKeepsParkingVirtualReceiver(): Unit = withTwo { (a, b) =>
-    def receiveOne(): Unit = {
-      val r = Thread.ofVirtual().start { () =>
-        b.receive(ByteBuffer.allocate(4))
-        ()
-      }
+    def receiveOne(payload: String): Unit = {
+      val buf = ByteBuffer.allocate(16)
+      val r = vblocked("vreceiver")(b.receive(buf))
       Thread.sleep(SettleMillis)
-      a.send(bytes("x"), b.getLocalAddress())
-      assertTrue(joined(r, Bound))
+      a.send(bytes(payload), b.getLocalAddress())
+      r.assertSucceeded()
+      assertEquals(payload, string(buf))
     }
-    receiveOne()
+    receiveOne("before")
     b.connect(a.getLocalAddress())
     b.disconnect()
-    receiveOne()
+    receiveOne("after")
   }
 
   @Test def closeWakesVirtualReceiver(): Unit = withTwo { (_, b) =>

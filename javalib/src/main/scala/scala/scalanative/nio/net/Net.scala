@@ -1276,4 +1276,7 @@ private object NetCloexec {
   @name("scalanative_net_accept")
   def accept(fd: CInt, addr: Ptr[sockaddr], len: Ptr[socklen_t]): CInt =
     extern
+
+  @name("scalanative_net_replace")
+  def replace(other: CInt, fd: CInt): CInt = extern
 }

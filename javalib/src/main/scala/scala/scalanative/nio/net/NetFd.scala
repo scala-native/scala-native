@@ -279,10 +279,12 @@ final class NetFd(val fd: Int, stream: Boolean = true)
       // Before the fd names it, as the flag belongs to the socket.
       if (blockingMode && !FdIO.setNonBlocking(other, false))
         throw Net.socketException("fcntl", Net.lastError())
-      var rc = unistd.dup2(other, fd)
-      while (rc < 0 && errno.errno == errno.EINTR) rc = unistd.dup2(other, fd)
+      var rc = NetCloexec.replace(other, fd)
+      while (rc < 0 && errno.errno == errno.EINTR)
+        rc = NetCloexec.replace(other, fd)
       if (rc < 0) throw Net.socketException("dup2", Net.lastError())
-      FdIO.setCloseOnExec(fd) // cannot fail on an open fd
+      // For Apple, which has no dup3. Cannot fail on an open fd.
+      FdIO.setCloseOnExec(fd)
     } finally unlock(suspended)
   }
 
