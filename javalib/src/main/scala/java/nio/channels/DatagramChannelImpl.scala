@@ -167,17 +167,17 @@ private[channels] final class DatagramChannelImpl private (
   @inline private def arrayPtr(b: Array[Byte], off: Int, len: Int): Ptr[Byte] =
     if (len == 0) null else b.asInstanceOf[ByteArray].at(off)
 
-  /** Receives one datagram into `p` (at most `len` bytes), waiting at most
-   *  `timeoutMillis` (0: no limit).
+  /** Receives one datagram into `p` (at most `len` bytes), waiting until
+   *  `deadline` (see `Net.deadline`), which is evaluated once it is this
+   *  thread's turn to receive.
    */
   private[channels] def socketReceive(
       p: DatagramPacket,
       len: Int,
-      timeoutMillis: Int,
+      deadline: => Long,
       channelRules: Boolean
   ): Unit = socketOp(readLock, channelRules) {
     ensureBound()
-    val deadline = Net.deadline(timeoutMillis)
     val ptr = arrayPtr(p.getData(), p.getOffset(), len)
     val r = received
     NetDatagram.receive(nfd, ptr, len, blocking = true, r, deadline)

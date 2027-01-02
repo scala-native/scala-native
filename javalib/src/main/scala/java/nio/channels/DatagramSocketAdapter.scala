@@ -205,9 +205,11 @@ private[channels] final class DatagramSocketAdapter(
   override def receive(p: DatagramPacket): Unit = {
     ensureOpen()
     p.synchronized {
+      // One deadline, also if the channel is replaced meanwhile.
+      lazy val deadline = Net.deadline(timeout)
       io(
         onChannel(
-          _.socketReceive(p, p.receiveLength(), timeout, channelRules)
+          _.socketReceive(p, p.receiveLength(), deadline, channelRules)
         )
       )
     }
@@ -337,10 +339,16 @@ private[channels] final class DatagramSocketAdapter(
       ni: NetworkInterface
   ): Boolean =
     if (isFreeBSD) {
-      if (ch ne c) { ch.socketJoin(g, ni); true } // replaced meanwhile
+      def joinReplacement(): Boolean = { ch.socketJoin(g, ni); true }
+      if (ch ne c) joinReplacement()
       else
-        !channelRules && g.isInstanceOf[Inet4Address] &&
-          c.handOverToIPv4(g, ni)(ch = _)
+        try
+          !channelRules && g.isInstanceOf[Inet4Address] &&
+            c.handOverToIPv4(g, ni)(ch = _)
+        catch {
+          // Replaced meanwhile
+          case _: ClosedChannelException if ch ne c => joinReplacement()
+        }
     } else false
 
   override def leaveGroup(
