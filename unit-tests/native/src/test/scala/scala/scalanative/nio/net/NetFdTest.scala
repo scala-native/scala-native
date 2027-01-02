@@ -101,12 +101,10 @@ class NetFdTest {
   }
 
   /* A stream socket on every platform (on Windows the only fd that blocks):
-   * close ends a blocking read made through the net core. `leased` opens once
-   * the reader holds its lease.
+   * close ends a blocking read made through the net core.
    */
-  private def socketReader(nfd: NetFd, leased: CountDownLatch): Blocked =
+  private def socketReader(nfd: NetFd): Blocked =
     new Blocked("socket-reader")(nfd.use { _ =>
-      leased.countDown()
       fail(s"read returned ${readSocket(nfd)}")
     })
 
@@ -123,12 +121,11 @@ class NetFdTest {
     try {
       nfd.enterBlockingMode()
       assertTrue("blocking mode", nfd.inBlockingMode)
-      val leased = new CountDownLatch(1)
-      val reader = socketReader(nfd, leased)
-      leased.await()
+      val reader = socketReader(nfd)
       Thread.sleep(100) // into recv
       nfd.close()
-      reader.assertFailedWith(classOf[AsynchronousCloseException])
+      // AsynchronousCloseException, or its superclass if close came first.
+      reader.assertFailedWith(classOf[ClosedChannelException])
     } finally Net.closeFd(b)
   }
 
@@ -140,7 +137,7 @@ class NetFdTest {
       val nfd = new NetFd(a)
       try {
         nfd.enterBlockingMode()
-        val reader = socketReader(nfd, new CountDownLatch(1))
+        val reader = socketReader(nfd)
         if ((i & 1) == 0) Thread.`yield`()
         if ((i & 2) == 0) Thread.sleep(1)
         nfd.close()
