@@ -1,7 +1,5 @@
 package scala.scalanative.codegen
 
-import java.nio.file.Files
-
 import org.junit.Assert._
 import org.junit.Test
 
@@ -61,8 +59,7 @@ class AddressSanitizerTest extends CodeGenSpec {
         _.withSanitizer(Sanitizer.AddressSanitizer).withOptimize(optimize)
     ) {
       case (_, _, outfiles) =>
-        val lines =
-          outfiles.flatMap(p => new String(Files.readAllBytes(p)).linesIterator)
+        val lines = outfiles.flatMap(CodeGenSpec.readLines)
         val Group = "attributes (#[0-9]+) = \\{(.*)\\}".r
         val groups = lines.collect {
           case Group(id, attrs) => id -> attrs.trim.split(' ').toSet

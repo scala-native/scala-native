@@ -9,6 +9,8 @@ import scala.sys.process._
 import org.junit.Assert._
 import org.junit.{Assume, Test}
 
+import scala.scalanative.codegen.CodeGenSpec
+
 class BitcodeWriterTest {
   import BitcodeWriterTest._
 
@@ -653,7 +655,7 @@ object BitcodeWriterTest {
       .map(_.toString)
 
   /** The module LLVM reads from the file, as text. */
-  private[codegen] def disassemble(file: Path): String = {
+  private[codegen] def disassemble(file: Path): List[String] = {
     val out = file.resolveSibling(file.getFileName.toString + ".out.ll")
     val err = new StringBuilder
     val command = Seq(
@@ -671,9 +673,9 @@ object BitcodeWriterTest {
     )
     val code = command.!(ProcessLogger(_ => (), e => err.append(e).append('\n')))
     if (code != 0) fail(s"clang rejected $file:\n$err")
-    new String(Files.readAllBytes(out), UTF_8).linesIterator
+    CodeGenSpec
+      .readLines(out)
       .filterNot(l => l.startsWith("; ModuleID") || l.startsWith("source_filename"))
-      .mkString("\n")
   }
 
   /** Checks that LLVM reads the same module from the bitcode as from the text. */
@@ -688,7 +690,7 @@ object BitcodeWriterTest {
       val out = Files.newOutputStream(bc)
       try BitcodeWriter.write(m, out)
       finally out.close()
-      assertEquals(disassemble(ll), disassemble(bc))
+      assertEquals(disassemble(ll).mkString("\n"), disassemble(bc).mkString("\n"))
       // clang replaces the triple of the module by its own target: read it with llvm-dis
       if (m.triple != null) llvmDis.foreach { dis =>
         // Of the same LLVM as clang: an older one may not read opaque pointers

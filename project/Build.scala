@@ -51,7 +51,7 @@ object Build {
       testingCompiler,
       junitAsyncNative, junitAsyncJVM,
       junitTestOutputsJVM, junitTestOutputsNative,
-      tests, testsJVM, testsExt, testsExtJVM, sandbox,
+      tests, testsJVM, testsExt, testsExtJVM, sandbox, cli,
       scalaPartest, scalaPartestRuntime,
       scalaPartestTests, scalaPartestJunitTests,
       toolsBenchmarks
@@ -296,18 +296,29 @@ object Build {
     "3" -> Map("scalalib" -> "scala3lib")
   )
 
+  /** Settings of programs that run the tools on Native. */
+  private lazy val nativeToolsConfig = Def.settings(
+    nativeConfig ~= {
+      // LLDB formatter script, see `build.LLVM.embedLLDBScript`
+      _.withEmbedResources(true)
+        // Jars on the classpath are read through the zip file system
+        .withServiceProviders(
+          Map(
+            "java.nio.file.spi.FileSystemProvider" -> Seq(
+              "scala.scalanative.nio.fs.zip.ZipFileSystemProvider"
+            )
+          )
+        )
+    },
+    // The heap grows up to the limit, by default the memory of the machine, which the tests share with sbt
+    Test / envVars += Def.uncached {
+      "GC_MAXIMUM_HEAP_SIZE" -> sys.env.getOrElse("GC_MAXIMUM_HEAP_SIZE", "4G")
+    }
+  )
+
   lazy val tools = MultiScalaProject("tools", platform = MultiScalaProject.Native, idNoSuffix = true)
     .settings(
-      // Multiple check warnings due to usage of self-types
-      nativeConfig ~= { _.withCheckFatalWarnings(false) },
-      // One of the biggest blockers is lack of ZipFileSystemProvider required to operate on JARs
-      Test / test := {
-        val log = streams.value.log
-        log.warn(
-          "Unable to test tools using Scala Native yet - missing javalib dependencies / compiler integration"
-        )
-        sbt.protocol.testing.TestResult.Empty
-      }
+      nativeToolsConfig
     )
     .withJUnitPlugin
     .withNativeCompilerPlugin
@@ -357,6 +368,27 @@ object Build {
         }
       )
       .dependsOn(nirJVM, utilJVM)
+
+  // Command line interface of the linker running on Native
+  lazy val cli = MultiScalaProject("cli", platform = MultiScalaProject.Native, idNoSuffix = true)
+    .settings(
+      toolSettings,
+      noPublishSettings,
+      Compile / mainClass := Some("scala.scalanative.cli.ScalaNativeLd"),
+      nativeToolsConfig,
+      Test / parallelExecution := false,
+      Test / unmanagedResourceDirectories += (ThisBuild / baseDirectory).value / "cli" / "interface",
+      // Used to run the linked program in a separate process
+      Test / envVars += Def.uncached {
+        val program = fileConverter.value.toPath((Compile / nativeLink).value)
+        "SCALANATIVE_LD" -> program.toAbsolutePath.toString
+      }
+    )
+    .withJUnitPlugin
+    .withNativeCompilerPlugin
+    .withBuildInfo(Compile, Some("scala.scalanative.cli"))
+    .dependsOn(tools % "compile->compile;test->test", javalib)
+    .dependsOn(testInterface % "test", junitRuntime % "test")
 
   // Command line interface of the linker, used by scala-cli
   lazy val cliJVM =

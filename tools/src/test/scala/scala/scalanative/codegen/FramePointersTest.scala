@@ -1,7 +1,5 @@
 package scala.scalanative.codegen
 
-import java.nio.file.Files
-
 import org.junit.Assert._
 import org.junit.Test
 
@@ -49,9 +47,7 @@ class FramePointersTest extends CodeGenSpec {
       setupConfig = _.withTargetTriple(triple).withBuildTarget(target)
     ) {
       case (_, _, outfiles) =>
-        outfiles.exists(p =>
-          new String(Files.readAllBytes(p)).contains(FramePointer)
-        )
+        emittedIr(outfiles).contains(FramePointer)
     }
 
   @Test def keptOn64BitAarch64AndX86(): Unit =

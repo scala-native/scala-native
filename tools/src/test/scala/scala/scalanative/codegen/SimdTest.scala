@@ -21,7 +21,7 @@ class SimdTest extends CodeGenSpec {
 
   private def llvmIR(triple: String, mode: Mode = Mode.debug)(
       code: String
-  ): String =
+  ): CodeGenSpec.EmittedIr =
     codegen(
       entry = "Test",
       sources = source(code.stripMargin),
@@ -268,7 +268,8 @@ class SimdTest extends CodeGenSpec {
       "twice(Int32x4.load(ptr))",
       annotation
     )
-    def helper(ir: String) = functionLines(ir, "5Test$D6helper").head
+    def helper(ir: CodeGenSpec.EmittedIr) =
+      functionLines(ir, "5Test$D6helper").head
     def definition(triple: String, mode: Mode, annotation: String = "") =
       helper(llvmIR(triple, mode)(code(annotation)))
     // By LLVM

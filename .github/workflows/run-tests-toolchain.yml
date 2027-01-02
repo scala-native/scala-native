@@ -41,6 +41,44 @@ jobs:
         scala: ["2.13", "2.12"]
     steps: *tools-tests-steps
 
+  # The same tests of the linker, built with Scala Native
+  tools-tests-native:
+    name: Tools tests Native (${{ matrix.scala }}, ${{ matrix.tests }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        scala: ["3"]
+        tests: [codegen, other]
+    steps: &tools-tests-native-steps
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/linux-setup-env
+        with:
+          scala-version: ${{ matrix.scala }}
+      - uses: ./.github/actions/restore-build-outputs
+        with:
+          scala-version: ${{ matrix.scala }}
+      # Two parts of a similar duration, both together are `test-tools-native`
+      - name: Test code generation and linking
+        if: matrix.tests == 'codegen'
+        timeout-minutes: 75
+        run: sbt "tools${{ env.project-version }}/testOnly *.codegen.* *.linker.*"
+      - name: Test everything else
+        if: matrix.tests == 'other'
+        timeout-minutes: 75
+        run: sbt "tools${{ env.project-version }}/testOnly * -*.codegen.* -*.linker.*" "cli${{ env.project-version }}/test"
+
+  tools-tests-native-scala2:
+    name: Tools tests Native (${{ matrix.scala }}, ${{ matrix.tests }})
+    if: inputs.extended
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        scala: ["2.13", "2.12"]
+        tests: [codegen, other]
+    steps: *tools-tests-native-steps
+
   cross-compile:
     name: Cross compile (${{ matrix.scala }})
     if: inputs.extended

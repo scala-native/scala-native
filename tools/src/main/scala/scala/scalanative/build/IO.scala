@@ -2,6 +2,7 @@ package scala.scalanative
 package build
 
 import java.io.IOException
+import java.nio.charset.StandardCharsets
 import java.nio.file.attribute.{BasicFileAttributes, DosFileAttributes}
 import java.nio.file.{
   AccessDeniedException, FileSystems, FileVisitOption, FileVisitResult, Files,
@@ -206,19 +207,21 @@ private[scalanative] object IO {
     }
   }
 
-  /** Compute a SHA-1 hash of `files`. */
-  def sha1files(files: Seq[Path], bufSize: Int = 1024): Array[Byte] = {
+  /** Compute a SHA-1 hash of `files`, of their contents and paths relative to
+   *  `base`.
+   */
+  def sha1files(base: Path, files: Seq[Path]): Array[Byte] = {
     val digest = MessageDigest.getInstance("SHA-1")
-    files.foreach { file =>
-      val stream = Files.newInputStream(file)
-      val digestStream = new DigestInputStream(stream, digest)
-      val buf = new Array[Byte](bufSize)
-      try {
-        while (digestStream.read(buf, 0, bufSize) != -1) {}
-      } finally {
-        digestStream.close()
+    files
+      .map(file => base.relativize(file).toString -> file)
+      .sortBy(_._1)
+      .foreach {
+        case (name, file) =>
+          digest.update(name.getBytes(StandardCharsets.UTF_8))
+          digest.update(0.toByte)
+          // Of a fixed size, marks where the contents end
+          digest.update(sha1(file))
       }
-    }
     digest.digest()
   }
 

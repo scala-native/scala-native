@@ -2,13 +2,14 @@ package scala.scalanative
 package codegen
 package llvm
 
-import java.io.ByteArrayOutputStream
+import java.io.{BufferedOutputStream, ByteArrayOutputStream}
 import java.nio.charset.StandardCharsets.UTF_8
-import java.nio.file.{Files, Path}
+import java.nio.file.{Files, Path, StandardCopyOption}
 
 import scala.collection.immutable.SortedMap
 import scala.collection.mutable
 
+import scala.scalanative.build.IO
 import scala.scalanative.codegen.{Metadata => CodeGenMetadata}
 
 /** Names of all defined methods, used to symbolicate stack traces without debug
@@ -52,15 +53,18 @@ private[codegen] object SymbolTableCodeGen {
   )(implicit meta: CodeGenMetadata): Path = {
     val module = new Impl(env, assembly, withEntries).render()
     val writer = ir.ModuleWriter(meta.config.emitTextualIR)
-    val encoded = writer.encode(module)
-    val content =
-      java.util.Arrays.copyOfRange(encoded.array, 0, encoded.limit)
     val path = outputDir.resolve(s"$BaseName.${writer.fileExtension}")
+    // Through a file, the textual IR of a large program takes tens of megabytes
+    val written = outputDir.resolve(s"$BaseName.tmp")
+    val out = new BufferedOutputStream(Files.newOutputStream(written))
+    try writer.write(module, out)
+    finally out.close()
     def unchanged =
-      Files.exists(path) && Files.size(path) == content.length &&
-        java.util.Arrays.equals(Files.readAllBytes(path), content)
+      Files.exists(path) && Files.size(path) == Files.size(written) &&
+        java.util.Arrays.equals(IO.sha1(path), IO.sha1(written))
     // Keep the timestamp of unchanged IR, so it is not recompiled
-    if (!unchanged) Files.write(path, content)
+    if (unchanged) Files.delete(written)
+    else Files.move(written, path, StandardCopyOption.REPLACE_EXISTING)
     path
   }
 

@@ -1,8 +1,5 @@
 package scala.scalanative.codegen
 
-import java.nio.charset.StandardCharsets.UTF_8
-import java.nio.file.Files
-
 import org.junit.Assert._
 import org.junit.Test
 
@@ -32,11 +29,10 @@ class AccessMetadataTest extends CodeGenSpec {
   private def touch: (Seq[String], Map[String, String]) =
     codegen("Main", source, _.withMultithreading(true)) {
       case (_, _, outfiles) =>
-        val module = outfiles
-          .map(p => new String(Files.readAllBytes(p), UTF_8))
-          .find(_.contains("touch"))
+        val lines = outfiles
+          .map(CodeGenSpec.readLines)
+          .find(_.exists(_.contains("touch")))
           .getOrElse(throw new AssertionError("Main.touch not found"))
-        val lines = module.linesIterator.toVector
         val body = lines
           .dropWhile(l => !(l.startsWith("define") && l.contains("touch")))
           .takeWhile(_ != "}")

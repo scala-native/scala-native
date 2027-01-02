@@ -17,7 +17,9 @@ class TargetFunctionAttributesTest extends CodeGenSpec {
          |}""".stripMargin
   )
 
-  private def emitted(lto: LTO): (Seq[(String, String)], String) =
+  private def emitted(
+      lto: LTO
+  ): (Seq[(String, String)], CodeGenSpec.EmittedIr) =
     codegen(entry = "Main", sources = source, setupConfig = _.withLTO(lto)) {
       case (config, _, outfiles) =>
         (TargetFunctionAttributes(config), emittedIr(outfiles))

@@ -349,24 +349,35 @@ private[scalanative] object NativeLib {
   private def unpackNativeJar(nativelib: NativeLib): Path = {
     val target = nativelib.dest
     val source = nativelib.src
-    def unpack(): Unit = {
-      IO.deleteRecursive(target)
+    replaceIfChanged(target, "jarhash", IO.sha1(source)) {
       IO.unzip(source, target)
     }
-
-    if (Platform.isJVM) {
-      val jarhash = IO.sha1(source)
-      val jarhashPath = target.resolve("jarhash")
-      def unpacked =
-        Files.exists(target) &&
-          Files.exists(jarhashPath) &&
-          Arrays.equals(jarhash, Files.readAllBytes(jarhashPath))
-      if (!unpacked) {
-        unpack()
-        IO.write(jarhashPath, jarhash)
-      }
-    } else unpack()
     target
+  }
+
+  /** Replaces the content of `target` using `write`, unless it was written with
+   *  the same `hash` before.
+   *
+   *  @param hashFile
+   *    Name of the file in `target` which stores the hash
+   */
+  private[build] def replaceIfChanged(
+      target: Path,
+      hashFile: String,
+      hash: Array[Byte]
+  )(write: => Unit): Unit = {
+    val hashPath = target.resolve(hashFile)
+    def isUpToDate =
+      Files.exists(hashPath) &&
+        Arrays.equals(hash, Files.readAllBytes(hashPath))
+    if (!isUpToDate) {
+      IO.deleteRecursive(target)
+      // Locked files might be left, without a valid hash the next build deletes them
+      val isClean = !Files.exists(target)
+      if (!isClean) IO.write(hashPath, Array.emptyByteArray)
+      write
+      if (isClean) IO.write(hashPath, hash)
+    }
   }
 
   /** Copy project code from project `src` Path to `workDir/dest` Path where it
@@ -382,23 +393,10 @@ private[scalanative] object NativeLib {
   private def copyNativeDir(nativelib: NativeLib): Path = {
     val target = nativelib.dest
     val source = nativelib.src
-    def copy() = {
-      IO.deleteRecursive(target)
+    val files = IO.getAll(source, allFilesPattern(source))
+    replaceIfChanged(target, "fileshash", IO.sha1files(source, files)) {
       IO.copyDirectory(source, target)
     }
-    if (Platform.isJVM) {
-      val files = IO.getAll(source, allFilesPattern(source))
-      val fileshash = IO.sha1files(files)
-      val fileshashPath = target.resolve("fileshash")
-      def copied =
-        Files.exists(target) &&
-          Files.exists(fileshashPath) &&
-          Arrays.equals(fileshash, Files.readAllBytes(fileshashPath))
-      if (!copied) {
-        copy()
-        IO.write(fileshashPath, fileshash)
-      }
-    } else copy()
     target
   }
 

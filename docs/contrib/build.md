@@ -266,7 +266,7 @@ pull requests. The full set of tests also runs every night on `main`.
 
 `CI OK` is the only required check. Each CI job runs an sbt command that can
 be used locally, e.g. `test-runtime 3`, `test-gc 3`, `test-tools 3`,
-`test-mima 3` or `test-scripted 3 runtime/*`.
+`test-tools-native 3`, `test-mima 3` or `test-scripted 3 runtime/*`.
 
 The next section has more build and development information for those
 wanting to work on [compiler](./compiler.md).

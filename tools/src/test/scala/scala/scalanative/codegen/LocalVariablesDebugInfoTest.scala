@@ -30,7 +30,10 @@ class LocalVariablesDebugInfoTest extends CodeGenSpec {
          |}""".stripMargin
   )
 
-  private def llvmIR(mode: Mode, optimize: Boolean = false): String =
+  private def llvmIR(
+      mode: Mode,
+      optimize: Boolean = false
+  ): CodeGenSpec.EmittedIr =
     codegen(
       entry = "Main",
       sources = sources,
@@ -41,7 +44,10 @@ class LocalVariablesDebugInfoTest extends CodeGenSpec {
       case (_, _, outfiles) => emittedIr(outfiles)
     }
 
-  private def assertDescribed(ir: String, variable: String): Unit =
+  private def assertDescribed(
+      ir: CodeGenSpec.EmittedIr,
+      variable: String
+  ): Unit =
     assertTrue(
       s"no debug metadata for the local variable `$variable`",
       ir.contains(s"""!DILocalVariable(name: "$variable"""")

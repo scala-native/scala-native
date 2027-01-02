@@ -13,6 +13,7 @@ object Commands {
     testAll,
     testGC,
     testTools,
+    testToolsNative,
     compileAll,
     compileSbtPlugin,
     testCrossCompile,
@@ -35,6 +36,7 @@ object Commands {
 
   lazy val testAll = Command.command("test-all") {
     "test-tools" ::
+      "test-tools-native" ::
       "test-mima" ::
       "test-runtime" ::
       "test-scripted" :: _ // test-scripted will publish artifacts locally
@@ -132,9 +134,13 @@ object Commands {
         cliJVM,
         testRunner,
         testInterface,
-        nir,
-        tools
+        nir
       ) ::: state
+  }
+
+  // Tests of the linker running on Native
+  lazy val testToolsNative = projectVersionCommand("test-tools-native") {
+    case (version, state) => tasks(version, "test")(tools, cli) ::: state
   }
 
   lazy val testMima = projectVersionCommand("test-mima") {

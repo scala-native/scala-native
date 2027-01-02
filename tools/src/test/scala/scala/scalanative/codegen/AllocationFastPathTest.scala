@@ -1,8 +1,5 @@
 package scala.scalanative.codegen
 
-import java.nio.charset.StandardCharsets.UTF_8
-import java.nio.file.Files
-
 import org.junit.Assert._
 import org.junit.Assume._
 import org.junit.Test
@@ -49,7 +46,7 @@ class AllocationFastPathTest extends CodeGenSpec {
   private def ir(
       setup: NativeConfig => NativeConfig,
       extra: String = ""
-  ): String =
+  ): CodeGenSpec.EmittedIr =
     codegen(
       entry = "Main",
       sources = source(extra),
@@ -67,9 +64,7 @@ class AllocationFastPathTest extends CodeGenSpec {
         threadLocalAddress = Discover.features
           .threadLocalAddress(config.compilerConfig)
           .isAvailable
-        outfiles
-          .map(p => new String(Files.readAllBytes(p), UTF_8))
-          .mkString("\n")
+        emittedIr(outfiles)
     }
 
   @Test def coldAllocationsCallTheGC(): Unit = {
@@ -90,7 +85,7 @@ class AllocationFastPathTest extends CodeGenSpec {
   // Of the last `ir`, whether its clang has llvm.threadlocal.address
   private var threadLocalAddress = false
 
-  private def function(ir: String, name: String): String = {
+  private def function(ir: CodeGenSpec.EmittedIr, name: String): String = {
     val lines = ir.linesIterator.dropWhile(l =>
       !(l.startsWith("define ") && l.contains(name))
     )
@@ -132,7 +127,10 @@ class AllocationFastPathTest extends CodeGenSpec {
     assertTrue(body, body.contains(s"ret ptr $result"))
   }
 
-  private def assertInline(module: String, mutatorThread: String): Unit = {
+  private def assertInline(
+      module: CodeGenSpec.EmittedIr,
+      mutatorThread: String
+  ): Unit = {
     for (name <- functions) {
       val body = function(module, name)
       assertTrue(name, body.contains(mutatorThread))
@@ -196,7 +194,7 @@ class AllocationFastPathTest extends CodeGenSpec {
     assertCallsOnly(module)
   }
 
-  private def assertCallsOnly(module: String): Unit = {
+  private def assertCallsOnly(module: CodeGenSpec.EmittedIr): Unit = {
     assertEquals(Nil, compileOptions)
     val calls = Seq(
       "@\"scalanative_GC_alloc_small\"(",

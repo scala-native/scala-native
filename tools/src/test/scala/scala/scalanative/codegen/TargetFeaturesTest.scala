@@ -37,14 +37,17 @@ class TargetFeaturesTest extends CodeGenSpec {
   private val Features = "\"target-features\"=\"([^\"]*)\"".r
 
   /** Features of the only method with `name` in its symbol. */
-  private def featuresOf(ir: String, name: String): Option[String] =
+  private def featuresOf(
+      ir: CodeGenSpec.EmittedIr,
+      name: String
+  ): Option[String] =
     Features.findFirstMatchIn(functionLines(ir, name).head).map(_.group(1))
 
   private def llvmIR(
       triple: String,
       lto: LTO = LTO.none,
       options: Seq[String] = Nil
-  ): String =
+  ): CodeGenSpec.EmittedIr =
     codegen(
       entry = "Test",
       sources = source(
@@ -60,7 +63,7 @@ class TargetFeaturesTest extends CodeGenSpec {
     ) { case (_, _, outfiles) => emittedIr(outfiles) }
 
   @Test def attributesOfMethods(): Unit = {
-    def appended(ir: String): Set[String] =
+    def appended(ir: CodeGenSpec.EmittedIr): Set[String] =
       featuresOf(ir, "featured").toSeq.flatMap(_.split(",")).toSet
 
     val armIR = llvmIR(Arm)

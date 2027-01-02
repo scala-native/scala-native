@@ -88,18 +88,45 @@ abstract class CodeGenSpec extends OptimizerSpec {
         }
     }
 
-  protected def emittedIr(outfiles: Seq[Path]): String =
-    outfiles.iterator
-      .map(p => new String(Files.readAllBytes(p)))
-      .mkString("\n")
+  protected def emittedIr(outfiles: Seq[Path]): CodeGenSpec.EmittedIr =
+    new CodeGenSpec.EmittedIr(outfiles)
 
   /** Lines of the definition of the only function with `name` in its symbol. */
-  protected def functionLines(ir: String, name: String): Seq[String] = {
-    val lines = ir.linesIterator.toIndexedSeq
-    val defined = lines.indices.filter { idx =>
-      lines(idx).startsWith("define") && lines(idx).contains(name)
-    }
-    assertEquals(s"definitions of $name", 1, defined.size)
-    lines.drop(defined.head).takeWhile(_ != "}")
+  protected def functionLines(
+      ir: CodeGenSpec.EmittedIr,
+      name: String
+  ): Seq[String] = {
+    def isDefinition(line: String) =
+      line.startsWith("define") && line.contains(name)
+    assertEquals(
+      s"definitions of $name",
+      1,
+      ir.linesIterator.count(isDefinition)
+    )
+    ir.linesIterator.dropWhile(!isDefinition(_)).takeWhile(_ != "}").toList
+  }
+}
+
+object CodeGenSpec {
+
+  /** The lines of a file with textual IR. Tests should not read it as a single
+   *  string: on Native a fragmented heap may have no room for tens of
+   *  megabytes.
+   */
+  def readLines(file: Path): List[String] = {
+    val reader = Files.newBufferedReader(file)
+    try
+      Iterator.continually(reader.readLine()).takeWhile(_ != null).toList
+    finally reader.close()
+  }
+
+  /** The textual IR of a program. */
+  final class EmittedIr(outfiles: Seq[Path]) {
+    private val lines: Seq[String] = outfiles.toList.flatMap(readLines)
+
+    def linesIterator: Iterator[String] = lines.iterator
+
+    /** Whether a line contains `text`. */
+    def contains(text: String): Boolean = lines.exists(_.contains(text))
   }
 }

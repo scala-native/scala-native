@@ -40,9 +40,21 @@ class LinkerTest {
       "Main"
     )
     assertEquals(0, code)
-    assertTrue(Files.exists(out))
     assertTrue(Files.exists(dir.resolve("native").resolve("optimized.hnir")))
+    assertPrintsHello(dir, out)
+  }
 
+  @Test def linkInSeparateProcess(): Unit = withWorkdir { dir =>
+    val out = dir.resolve(if (isWindows) "app.exe" else "app")
+    val args = Seq("--outpath", out.toString, "--workdir", dir.toString)
+    val (code, log) =
+      runCli(ldMain, args ++ Seq("--main", "Main") ++ classpath: _*)
+    assertEquals(log, 0, code)
+    assertPrintsHello(dir, out)
+  }
+
+  private def assertPrintsHello(dir: Path, out: Path): Unit = {
+    assertTrue(Files.exists(out))
     val log = dir.resolve("run.log")
     val proc = new ProcessBuilder(out.toString)
       .redirectErrorStream(true)
@@ -75,13 +87,15 @@ class LinkerTest {
   @Test def failsWithoutClasspath(): Unit =
     assertEquals(1, ScalaNativeLd.run(Array("--main", "Main")))
 
-  // Runs `main`, which exits the JVM
+  // Runs `main`, which exits the process
   private def runCli(mainClass: String, args: String*): (Int, String) =
     withOutput { log =>
-      val java = Paths.get(System.getProperty("java.home"), "bin", "java")
-      val cp = System.getProperty("scalanative.cli.classpath")
-      val cmd = Seq(java.toString, "-cp", cp, mainClass) ++ args
-      new ProcessBuilder(cmd: _*)
+      val program = nativeLd.map(Seq(_)).getOrElse {
+        val java = Paths.get(System.getProperty("java.home"), "bin", "java")
+        val cp = System.getProperty("scalanative.cli.classpath")
+        Seq(java.toString, "-cp", cp, mainClass)
+      }
+      new ProcessBuilder((program ++ args): _*)
         .redirectErrorStream(true)
         .redirectOutput(log.toFile)
         .start()
@@ -97,7 +111,7 @@ class LinkerTest {
   }
 
   @Test def printsVersionAndHelp(): Unit =
-    for (main <- Seq(ldMain, printerMain)) {
+    for (main <- ldMain +: Seq(printerMain).filter(_ => nativeLd.isEmpty)) {
       val (versionCode, version) = runCli(main, "--version")
       assertEquals(version, 0, versionCode)
       assertTrue(version, version.contains(ScalaNativeBuildInfo.version))
@@ -186,6 +200,8 @@ class LinkerTest {
 object LinkerTest {
   private val ldMain = "scala.scalanative.cli.ScalaNativeLd"
   private val printerMain = "scala.scalanative.cli.ScalaNativeP"
+  // Set only on Native, there is no linked program of the printer
+  private val nativeLd = Option(System.getenv("SCALANATIVE_LD"))
   private var classesDir: Path = _
   private var classpath: Seq[String] = _
 
