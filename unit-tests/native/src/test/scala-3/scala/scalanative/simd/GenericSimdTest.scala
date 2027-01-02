@@ -96,10 +96,49 @@ class GenericSimdTest {
     assertEquals(bytes, bytes.swizzle(Simd.zero[8, UByte]))
   }
 
+  @Test def bitMasks(): Unit = {
+    val ints: Int = (Simd.zero[32, Byte] === Simd.zero[32, Byte]).toBitMask
+    assertEquals(-1, ints)
+    val longs: Long = (Simd.zero[64, Byte] === Simd.zero[64, Byte]).toBitMask
+    assertEquals(-1L, longs)
+  }
+
+  // Vectors of 128 bits have tests of their own
+  @Test def wideVectorsWorkAsTheirHalves(): Unit = {
+    val bytes = Array.tabulate(65)(i => (i * 37 + 5).toByte)
+    val shorts = Array.tabulate(33)(i => (i * 4099 + 5).toShort)
+    val ints = Array.tabulate(17)(i => i * 0x1234567 + 5)
+    val longs = Array.tabulate(9)(i => i * 0x123456789abcdefL + 5)
+    val floats = Array.tabulate(17)(i => (i * 5 % 17 - 8).toFloat)
+    val doubles = Array.tabulate(9)(i => (i * 5 % 9 - 4).toDouble)
+    checkIntegers[32, Byte](bytes)
+    checkIntegers[64, Byte](bytes)
+    checkIntegers[32, UByte](bytes)
+    checkIntegers[64, UByte](bytes)
+    checkIntegers[16, Short](shorts)
+    checkIntegers[32, Short](shorts)
+    checkIntegers[16, UShort](shorts)
+    checkIntegers[32, UShort](shorts)
+    checkIntegers[8, Int](ints)
+    checkIntegers[16, Int](ints)
+    checkIntegers[8, UInt](ints)
+    checkIntegers[16, UInt](ints)
+    checkIntegers[4, Long](longs)
+    checkIntegers[8, Long](longs)
+    checkIntegers[4, ULong](longs)
+    checkIntegers[8, ULong](longs)
+    checkFloats[8, Float](floats)
+    checkFloats[16, Float](floats)
+    checkFloats[4, Double](doubles)
+    checkFloats[8, Double](doubles)
+  }
+
   @Test def genericCode(): Unit = {
     val ints = Array.tabulate(11)(_ + 1)
     assertEquals(66, total[4](ints))
     assertEquals(66, total[2](ints))
+    assertEquals(66, total[8](ints))
+    assertEquals(210, total[16](Array.tabulate(20)(_ + 1)))
     assertEquals(
       Seq(3.5f, 4.5f, 5.5f, 6.5f),
       lanesOf(
@@ -141,4 +180,86 @@ object GenericSimdTest {
 
   inline def lanesOf[N <: Simd.Lanes, T <: Simd.Lane](v: Simd[N, T]): Seq[T] =
     Seq.tabulate(scala.compiletime.constValue[N])(v(_))
+
+  type HalfOf[N <: Simd.Lanes, T <: Simd.Lane] = Simd[Simd.Half[N], T]
+
+  /** Compares results of operations on vectors with results for their halves.
+   */
+  inline def checkIntegers[N <: Simd.Lanes, T <: Simd.IntegerLane](
+      values: Array[Simd.Bits[T]]
+  ): Unit = {
+    val a = Simd.load[N, T](values, 0)
+    val b = Simd.load[N, T](values, 1)
+    checkCommon[N, T](a, b)
+    checkHalves(a & b, a.low & b.low, a.high & b.high)
+    checkHalves(a | b, a.low | b.low, a.high | b.high)
+    checkHalves(a ^ b, a.low ^ b.low, a.high ^ b.high)
+    checkHalves(~a, ~a.low, ~a.high)
+    checkHalves(a << 3, a.low << 3, a.high << 3)
+    checkHalves(a >> 3, a.low >> 3, a.high >> 3)
+    checkHalves(a >>> 3, a.low >>> 3, a.high >>> 3)
+    checkHalves(
+      a.saturatingAdd(b),
+      a.low.saturatingAdd(b.low),
+      a.high.saturatingAdd(b.high)
+    )
+    checkHalves(
+      a.saturatingSub(b),
+      a.low.saturatingSub(b.low),
+      a.high.saturatingSub(b.high)
+    )
+  }
+
+  inline def checkFloats[N <: Simd.Lanes, T <: Simd.FloatingLane](
+      values: Array[Simd.Bits[T]]
+  ): Unit = {
+    val a = Simd.load[N, T](values, 0)
+    val b = Simd.load[N, T](values, 1)
+    checkCommon[N, T](a, b)
+    checkHalves(a / b, a.low / b.low, a.high / b.high)
+    checkHalves(-a, -a.low, -a.high)
+    checkHalves(a.abs.sqrt, a.low.abs.sqrt, a.high.abs.sqrt)
+    checkHalves(
+      a.fma(b, a),
+      a.low.fma(b.low, a.low),
+      a.high.fma(b.high, a.high)
+    )
+  }
+
+  private inline def checkCommon[N <: Simd.Lanes, T <: Simd.Lane](
+      a: Simd[N, T],
+      b: Simd[N, T]
+  ): Unit = {
+    val half = scala.compiletime.constValue[N] / 2
+    for (i <- 0 until half) {
+      assertEquals(a.low(i), a(i))
+      assertEquals(a.high(i), a(i + half))
+    }
+    checkHalves(a + b, a.low + b.low, a.high + b.high)
+    checkHalves(a - b, a.low - b.low, a.high - b.high)
+    checkHalves(a * b, a.low * b.low, a.high * b.high)
+    checkHalves(a.min(b), a.low.min(b.low), a.high.min(b.high))
+    checkHalves(a.max(b), a.low.max(b.low), a.high.max(b.high))
+    assertEquals((a.low + a.high).sum, a.sum)
+    assertEquals(a.low.min(a.high).reduceMin, a.reduceMin)
+    assertEquals(a.low.max(a.high).reduceMax, a.reduceMax)
+    for (i <- 0 until half) {
+      assertEquals((a.low < b.low)(i), (a < b)(i))
+      assertEquals((a.high < b.high)(i), (a < b)(i + half))
+      assertEquals((a.high >= b.high)(i), (a >= b)(i + half))
+    }
+    assertTrue((a === a).all)
+    assertFalse((a =!= a).any)
+    assertFalse(a == b)
+    assertTrue(a.sameLanes(a))
+  }
+
+  private inline def checkHalves[N <: Simd.Lanes, T <: Simd.Lane](
+      actual: Simd[N, T],
+      low: HalfOf[N, T],
+      high: HalfOf[N, T]
+  ): Unit = {
+    assertEquals(low, actual.low)
+    assertEquals(high, actual.high)
+  }
 }

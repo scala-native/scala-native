@@ -72,24 +72,32 @@ private[scalanative] object ScalaNative {
       ec: ExecutionContext
   ): Future[ReachabilityAnalysis.Result] = {
     import config.logger
+    def run(
+        interflow: (
+            Config,
+            ReachabilityAnalysis.Result
+        ) => Future[Seq[nir.Defn]]
+    ) =
+      withReachabilityPostprocessing(
+        config,
+        stage = "optimization",
+        dumpFile = "optimized",
+        forceQuickCheck = false
+      ) {
+        // Capturing `analysis` would keep the unoptimized program in memory
+        val entries = analysis.entries
+        interflow(config, analysis).map(Link(config, entries, _))
+      }
+
     if (config.compilerConfig.optimize)
       logger.timeAsync(s"Optimizing (${config.mode} mode)") {
-        withReachabilityPostprocessing(
-          config,
-          stage = "optimization",
-          dumpFile = "optimized",
-          forceQuickCheck = false
-        ) {
-          // Capturing `analysis` would keep the unoptimized program in memory
-          val entries = analysis.entries
-          Interflow
-            .optimize(config, analysis)
-            .map(Link(config, entries, _))
-        }
+        run(Interflow.optimize(_, _))
       }
     else {
       logger.info("Optimizing skipped")
-      Future.successful(analysis)
+      if (Interflow.hasMethodsWithTargetFeatures(analysis))
+        run(Interflow.inlineIntoMethodsWithTargetFeatures(_, _))
+      else Future.successful(analysis)
     }
   }
 

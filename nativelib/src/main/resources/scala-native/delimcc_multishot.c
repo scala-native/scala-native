@@ -636,10 +636,12 @@ void *scalanative_continuation_multishot_suspend(ContinuationBoundaryLabel b,
 // which Windows frames with exception handlers always use. The saved ones
 // that point into the fragment are moved with it. The unwind info tells where
 // each frame saved them, starting from the point of suspend in `buf`, up to
-// the bottom frame, which returns to `stop`. It does not tell their types: as
-// in jmpbuf_fix, an integer equal to an address of the fragment moves too.
+// the end of the fragment. The return address of the bottom frame does not tell
+// where that is: continuations resumed within the fragment return to the same.
+// The unwind info does not tell their types: as in jmpbuf_fix, an integer equal
+// to an address of the fragment moves too.
 static void rebase_saved_registers(lh_jmp_buf buf, void *old_top,
-                                   ptrdiff_t size, void *new_top, void *stop) {
+                                   ptrdiff_t size, void *new_top) {
     uintptr_t old_lo = (uintptr_t)old_top, old_hi = old_lo + size;
     uintptr_t new_lo = (uintptr_t)new_top, new_hi = new_lo + size;
     CONTEXT ctx = {0};
@@ -674,8 +676,7 @@ static void rebase_saved_registers(lh_jmp_buf buf, void *old_top,
 #define saved_slot(ptrs, i) ((&(ptrs).X19)[i])
 #define saved_reg(ctx, i) ((&(ctx).X[19])[i])
 #endif
-    while (pc_of(ctx) != (DWORD64)stop && sp_of(ctx) >= new_lo &&
-           sp_of(ctx) < new_hi) {
+    while (sp_of(ctx) >= new_lo && sp_of(ctx) < new_hi) {
         DWORD64 image;
         PRUNTIME_FUNCTION fn = RtlLookupFunctionEntry(pc_of(ctx), &image, NULL);
         if (fn == NULL)
@@ -763,6 +764,28 @@ bool scalanative_continuation_multishot_frames_linked(
 }
 #endif
 
+/* Frames of functions that spill vectors of 256 or 512 bits are aligned to the
+ * size of the vector, so a fragment moves only by a multiple of the largest. */
+#define FRAGMENT_ALIGNMENT ((uintptr_t)64)
+
+/* How far to move an address of a fragment down, so that its distance from
+ * where the continuation was captured is a multiple of the alignment. */
+static inline size_t fragment_misalignment(const Continuation *continuation,
+                                           uintptr_t target) {
+    return (target - (uintptr_t)continuation->stack_top) &
+           (FRAGMENT_ALIGNMENT - 1);
+}
+
+/* Bytes that _lh_resume_entry saves between its caller and the fragment. Keep
+ * in sync with setjmp.S. */
+#if defined(_WIN32) && defined(__x86_64__)
+#define RESUME_ENTRY_FRAME 240
+#elif defined(_WIN32) && defined(__aarch64__)
+#define RESUME_ENTRY_FRAME 160
+#else
+#define RESUME_ENTRY_FRAME 16
+#endif
+
 /* Extra bytes below the copied fragment when using heap fallback, so the
  * resumed code can push new frames without SIGBUS. */
 #define HEAP_FRAGMENT_SLACK ((size_t)(64 * 1024))
@@ -816,12 +839,10 @@ void __continuation_resume_impl(void *tail, Continuation *continuation,
                    (uintptr_t)_lh_get_sp() > (uintptr_t)target;
         resume_fragment_unreserved = false;
         if (use_heap) {
-            size_t need = (size_t)continuation->size + HEAP_FRAGMENT_SLACK;
-            if (continuation->heap_stack_fragment != NULL &&
-                continuation->heap_fragment_alloc_size >= need) {
-                target = (char *)continuation->heap_stack_fragment +
-                         HEAP_FRAGMENT_SLACK;
-            } else {
+            size_t need = (size_t)continuation->size + HEAP_FRAGMENT_SLACK +
+                          FRAGMENT_ALIGNMENT;
+            if (continuation->heap_stack_fragment == NULL ||
+                continuation->heap_fragment_alloc_size < need) {
                 /* Drop old fragment (GC will reclaim); alloc via same
                  * allocator as continuation so GC is aware. */
                 continuation->heap_stack_fragment = NULL;
@@ -837,8 +858,11 @@ void __continuation_resume_impl(void *tail, Continuation *continuation,
                 }
                 continuation->heap_stack_fragment = block;
                 continuation->heap_fragment_alloc_size = need;
-                target = (char *)block + HEAP_FRAGMENT_SLACK;
             }
+            target = (char *)continuation->heap_stack_fragment +
+                     HEAP_FRAGMENT_SLACK + FRAGMENT_ALIGNMENT;
+            target = (char *)target -
+                     fragment_misalignment(continuation, (uintptr_t)target);
             diff = continuation_address_diff(target, continuation->stack_top);
         } else {
             continuation->heap_stack_fragment = NULL;
@@ -850,7 +874,7 @@ void __continuation_resume_impl(void *tail, Continuation *continuation,
     memcpy(return_buf, continuation->buf, ASM_JMPBUF_SIZE);
 
 #if !defined(__i386__) // 32 bit platforms don't have an alignment restriction?
-    assert((diff & 15) == 0);
+    assert((diff & (FRAGMENT_ALIGNMENT - 1)) == 0);
 #endif
     debug_printf(
         "diff is %td, stack (size = %td) goes %p~%p -> %p~%p | original "
@@ -1031,7 +1055,7 @@ void __continuation_resume_impl(void *tail, Continuation *continuation,
 #endif
 #ifdef _WIN32
     rebase_saved_registers(return_buf, continuation->stack_top,
-                           continuation->size, target, ret_addr);
+                           continuation->size, target);
 #endif
     _lh_longjmp(return_buf, 1);
 #undef fixed_addr
@@ -1042,8 +1066,24 @@ void __continuation_resume_impl(void *tail, Continuation *continuation,
 #undef jmpbuf_fix
 }
 
-void *scalanative_continuation_multishot_resume(Continuation *continuation,
-                                                void *out) {
+/* Returned by `resume_below` when it does not resume. */
+static char misaligned_frames;
+
+/* Resumes the continuation right below this frame, or returns
+ * `misaligned_frames` if its frames would be misaligned there.
+ *
+ * This frame and the ones of its callers can be captured and moved while the
+ * continuation runs. They must not keep addresses of the stack, except for
+ * handlers, or have a dynamic size, which needs a frame pointer: only builds
+ * with frame records update it. */
+NO_SANITIZE __noinline static void *resume_below(Continuation *continuation,
+                                                 void *out) {
+#if !defined(__i386__)
+    uintptr_t target = (uintptr_t)_lh_get_sp() - RESUME_ENTRY_FRAME -
+                       (uintptr_t)continuation->size;
+    if (fragment_misalignment(continuation, target) != 0)
+        return &misaligned_frames;
+#endif
     /*
      * Why we need a setjmp/longjmp.
      *
@@ -1101,12 +1141,45 @@ void *scalanative_continuation_multishot_resume(Continuation *continuation,
         result = _lh_resume_entry(reserved, continuation, (void *)resume_out);
         handler_head_longjmp(1, label);
     }
-    handlers_store((Handler *)saved_handlers);
+    // Not `saved_handlers`: when this frame was captured and moved, only the
+    // links between handlers were updated.
+    handlers_store(h.next);
     resume_handler_pushed = 0;
     scalanative_continuation_exception_handler_set(
         previous_exception_handler); /* normal return path */
 
     return (void *)result;
+}
+
+/* Calls `resume_below` from a frame that is larger by `SIZE`. The frames differ
+ * by 16 bytes, so one of the four is right for any alignment. */
+#define RESUME_PADDED(SIZE)                                                    \
+    NO_SANITIZE __noinline static void *resume_padded_##SIZE(                  \
+        Continuation *continuation, void *out) {                               \
+        char padding[SIZE];                                                    \
+        void *result = resume_below(continuation, out);                        \
+        /* Keeps the whole array and this frame during the call */             \
+        __asm__ volatile("" : : "r"(padding) : "memory");                      \
+        return result;                                                         \
+    }
+RESUME_PADDED(16)
+RESUME_PADDED(32)
+RESUME_PADDED(48)
+RESUME_PADDED(64)
+#undef RESUME_PADDED
+
+void *scalanative_continuation_multishot_resume(Continuation *continuation,
+                                                void *out) {
+    static void *(*const variants[])(Continuation *, void *) = {
+        resume_below, resume_padded_16, resume_padded_32, resume_padded_48,
+        resume_padded_64};
+    for (size_t i = 0; i < sizeof(variants) / sizeof(variants[0]); i++) {
+        void *result = variants[i](continuation, out);
+        if (result != &misaligned_frames)
+            return result;
+    }
+    DELIMCC_ERROR_ABORT("continuation_resume: misaligned frames\n");
+    return NULL;
 }
 
 #ifdef SN_ASAN

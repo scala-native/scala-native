@@ -19,13 +19,19 @@ class SimdTest extends CodeGenSpec {
           |$code""".stripMargin
   )
 
-  private def llvmIR(triple: String, mode: Mode = Mode.debug)(
-      code: String
-  ): CodeGenSpec.EmittedIr =
+  private def llvmIR(
+      triple: String,
+      mode: Mode = Mode.debug,
+      options: Seq[String] = Nil,
+      optimize: Boolean = true
+  )(code: String): CodeGenSpec.EmittedIr =
     codegen(
       entry = "Test",
       sources = source(code.stripMargin),
-      setupConfig = _.withTargetTriple(triple).withMode(mode)
+      setupConfig = _.withTargetTriple(triple)
+        .withMode(mode)
+        .withCompileOptions(options)
+        .withOptimize(optimize)
     ) {
       case (_, _, outfiles) =>
         emittedIr(outfiles)
@@ -174,17 +180,21 @@ class SimdTest extends CodeGenSpec {
   /** Registers that pass vectors depend there on the features. */
   private val WithoutVectorRegisters = Seq("i686-unknown-linux-gnu", RiscV)
 
+  private def assertRejected(triple: String, options: String*)(
+      expected: String
+  )(code: String): Unit = {
+    val message = assertThrows(
+      classOf[BuildException],
+      () => llvmIR(triple, options = options)(code)
+    ).getMessage
+    assertTrue(message, message.contains(expected))
+  }
+
   private def assertRejectedWithoutVectorRegisters(
       expected: String
   )(code: String): Unit = {
     llvmIR(X86_64)(code)
-    WithoutVectorRegisters.foreach { triple =>
-      val message = assertThrows(
-        classOf[BuildException],
-        () => llvmIR(triple)(code)
-      ).getMessage
-      assertTrue(message, message.contains(expected))
-    }
+    WithoutVectorRegisters.foreach(assertRejected(_)(expected)(code))
   }
 
   @Test def vectorsInSignaturesOfMethodsWithFeatures(): Unit =
@@ -389,6 +399,43 @@ class SimdTest extends CodeGenSpec {
       assertFalse(mode.toString, featured.exists(_.contains("D6helper")))
     }
 
+  // All of these are calls of methods in Scala 2, in Scala 3 only the ones
+  // implemented with intrinsics of LLVM
+  @Test def operationsAreInlinedWithoutOptimizer(): Unit =
+    for {
+      triple <- Seq(X86_64, Linux)
+      mode <- Seq(Mode.debug, Mode.releaseFast)
+    } {
+      val ir = llvmIR(triple, mode, optimize = false) {
+        """|object Test {
+           |  @noinline @targetFeatures(X86.avx2, AArch64.sha3)
+           |  def featured(xs: Array[Int], fs: Array[Float]): Int = {
+           |    val a = Int32x8.load(xs, 0)
+           |    val b = (a.max(a << 1) + a).saturatingAdd(a)
+           |    val f = Float32x8.load(fs, 0)
+           |    f.fma(f, f.sqrt).min(f).store(fs, 0)
+           |    b.asUInt8x32.swizzle(b.asUInt8x32).asInt32x8.store(xs, 0)
+           |    (b > a).select(b, a).sum + b.reduceMax + b(3)
+           |  }
+           |  @noinline def plain(xs: Array[Int]): Int = Int32x8.load(xs, 0).sum
+           |  def main(args: Array[String]): Unit =
+           |    println(featured(new Array(8), new Array(8)) + plain(new Array(8)))
+           |}"""
+      }
+      def callsWithVectors(name: String) =
+        functionLines(ir, name).filter { line =>
+          line.contains("call ") && line.contains("<8 x ") &&
+          !line.contains("@\"llvm.")
+        }
+      assertEquals(
+        s"$triple, $mode",
+        Nil,
+        callsWithVectors("5Test$D8featured").toList
+      )
+      // Other methods are left as they are
+      assertTrue(callsWithVectors("5Test$D5plain").nonEmpty)
+    }
+
   @Test def methodsWithFeaturesCallIntrinsics(): Unit =
     WithoutVectorRegisters.foreach { triple =>
       llvmIR(triple) {
@@ -403,4 +450,159 @@ class SimdTest extends CodeGenSpec {
            |}"""
       }
     }
+
+  @Test def wideVectorsInMethodsWithFeaturesOn32BitX86(): Unit =
+    for (optimize <- Seq(true, false)) {
+      val ir = llvmIR("i686-unknown-linux-gnu", optimize = optimize) {
+        """|@extern object Intrinsics {
+           |  @name("llvm.x86.avx2.psad.bw")
+           |  def sumOfDifferences(a: UInt8x32, b: UInt8x32): Int64x4 = extern
+           |}
+           |object Test {
+           |  @noinline @targetFeatures(X86.avx2)
+           |  def sum(bytes: Array[Byte]): Long = {
+           |    var acc = Int64x4.zero
+           |    var i = 0
+           |    while (i < bytes.length) {
+           |      acc = acc + Intrinsics.sumOfDifferences(
+           |        UInt8x32.load(bytes, i), UInt8x32.zero)
+           |      i += 32
+           |    }
+           |    acc.sum
+           |  }
+           |  def main(args: Array[String]): Unit = println(sum(new Array(64)))
+           |}"""
+      }
+      assertContains(functionLines(ir, "5Test$D3sum"), "add <4 x i64>")
+    }
+
+  @Test def wideVectors(): Unit =
+    Seq(Linux, X86_64, RiscV).foreach { triple =>
+      val ir = llvmIR(triple) {
+        """|object Test {
+           |  @noinline def compute(ptr: Ptr[Int], v: Int32x8): Int64x8 = {
+           |    val sum = Int32x8.load(ptr) + v
+           |    sum.low.concat(v.high).storeAligned(ptr)
+           |    sum.toInt64x8
+           |  }
+           |  @noinline def bits(v: Int8x64): Long = (v < Int8x64.zero).toBitMask
+           |  def main(args: Array[String]): Unit = {
+           |    println(compute(stackalloc[Int](8), Int32x8.splat(args.length)))
+           |    println(bits(Int8x64.splat(args.length.toByte)))
+           |  }
+           |}"""
+      }
+      val compute = functionLines(ir, "5Test$D7compute")
+      assertContains(compute, "<8 x i64> @")
+      assertContains(compute, "load <8 x i32>, ptr")
+      assertContains(compute, "align 4")
+      assertContains(compute, "store <8 x i32>")
+      assertContains(compute, "align 32")
+      assertContains(compute, "sext <8 x i32>")
+      val bits = functionLines(ir, "5Test$D4bits")
+      assertContains(bits, "bitcast <64 x i1>")
+    }
+
+  // Registers of 256 bits come with AVX, of 512 bits with AVX-512. On AArch64
+  // all vectors are passed in registers of NEON.
+  @Test def wideVectorsInMethodsWithFeatures(): Unit = {
+    def signatures(vectors: String*) = {
+      val methods = vectors.map { vector =>
+        val value =
+          if (vector == "Mask8x32") "Int8x32.zero < Int8x32.zero"
+          else s"$vector.zero"
+        s"""|  @noinline @targetFeatures(X86.avx512f, AArch64.sve)
+            |  def f$vector(v: $vector): $vector = v
+            |  println(f$vector($value))"""
+      }
+      s"""|object Test {
+          ${methods.mkString("\n")}
+          |  def main(args: Array[String]): Unit = ()
+          |}"""
+    }
+    def rejected(options: String*)(vector: String): Unit =
+      assertRejected(X86_64, options: _*)("can't take or return vectors")(
+        signatures(vector)
+      )
+    def accepted(triple: String, options: String*)(vectors: String*): Unit =
+      llvmIR(triple, options = options)(signatures(vectors: _*))
+
+    val wide = Seq("Int32x8", "Mask8x32", "Float64x8")
+    wide.foreach(rejected()(_))
+    accepted(Linux)(wide: _*)
+    accepted(X86_64, "-mavx2")("Int32x8")
+    rejected("-mavx2")("Int32x16")
+    // Then the method is like any other
+    accepted(X86_64, "-mavx512f")("Int32x16")
+  }
+
+  @Test def callsPassingWideVectors(): Unit = {
+    def code(call: String) =
+      s"""|trait Generic[T] { def twice(v: T): T }
+          |class Ints extends Generic[Int32x8] {
+          |  @noinline override def twice(v: Int32x8): Int32x8 = v + v
+          |}
+          |class Others extends Ints {
+          |  @noinline override def twice(v: Int32x8): Int32x8 = v
+          |}
+          |object Test {
+          |  @noinline def static(v: Int32x8): Int32x8 = v + v
+          |  @inline def plain(ptr: Ptr[Int], v: Int32x8): Unit =
+          |    static(v).store(ptr)
+          |  @inline def twice(ptr: Ptr[Int]): Unit = plain(ptr, Int32x8.load(ptr))
+          |  @noinline @targetFeatures(X86.avx2, AArch64.sve)
+          |  def featured(
+          |      ptr: Ptr[Int],
+          |      obj: Ints,
+          |      generic: Generic[Int32x8],
+          |      function: Int32x8 => Int32x8
+          |  ): Unit = {
+          |    val v = Int32x8.load(ptr)
+          |    val result = $call
+          |    result.store(ptr)
+          |  }
+          |  def main(args: Array[String]): Unit = {
+          |    val step = Int32x8.splat(args.length)
+          |    val obj = if (args.isEmpty) new Ints else new Others
+          |    featured(stackalloc[Int](8), obj, obj, v => static(v + step))
+          |  }
+          |}"""
+    assertRejected(X86_64)("static")(code("static(v)"))
+    assertRejected(X86_64)("call a method that takes")(code("obj.twice(v)"))
+    llvmIR(X86_64, options = Seq("-mavx"))(code("static(v)"))
+    llvmIR(Linux)(code("static(obj.twice(v))"))
+    // Not inlined, it would pass the vector in a different way
+    llvmIR(X86_64, Mode.releaseFull)(code("{ twice(ptr); v }"))
+    // Boxed vectors are references
+    llvmIR(X86_64)(code("function(generic.twice(v))"))
+  }
+
+  @Test def wideVectorsInFunctionsOfC(): Unit = {
+    def declared(vector: String) =
+      s"""|@extern object C { def twice(v: $vector): $vector = extern }
+          |object Test {
+          |  def main(args: Array[String]): Unit = println(C.twice($vector.zero))
+          |}"""
+    val inStruct =
+      """|import scala.scalanative.runtime.struct
+         |@struct class Pair(val n: Int, val v: Int32x8)
+         |@extern object C { def twice(): Pair = extern }
+         |object Test {
+         |  def main(args: Array[String]): Unit = println(C.twice().n)
+         |}"""
+    val exported =
+      """|object Test {
+         |  @exported("twice") def twice(v: Int32x8): Int32x8 = v + v
+         |  def main(args: Array[String]): Unit = println(twice(Int32x8.zero))
+         |}"""
+    val expected = "C function twice can't take or return vectors"
+    llvmIR(X86_64)(declared("Int32x4"))
+    assertRejected(X86_64)(expected + " of 256 bits")(declared("Int32x8"))
+    assertRejected(RiscV)(expected + " of 512 bits")(declared("Int8x64"))
+    assertRejected(Linux)(expected + " of 256 bits")(exported)
+    assertRejected(Linux)(expected + " of 256 bits")(inStruct)
+    llvmIR(X86_64, options = Seq("-mavx2"))(declared("Int32x8"))
+    llvmIR(X86_64, options = Seq("-mavx2"))(exported)
+    assertRejected(X86_64, "-mavx2")(expected)(declared("Int32x16"))
+  }
 }

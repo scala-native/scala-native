@@ -7,9 +7,11 @@ import org.junit.Assert._
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 
-import scala.scalanative.annotation.TargetFeature.AArch64
+import scala.scalanative.annotation.TargetFeature.{AArch64, X86 => X86Feature}
 import scala.scalanative.annotation.targetFeatures
+import scala.scalanative.junit.utils.AssumesHelper
 import scala.scalanative.meta.{CpuFeatures, LinktimeInfo}
+import scala.scalanative.runtime.gc.YieldpointStressTest
 import scala.scalanative.unsafe._
 import scala.scalanative.unsigned._
 
@@ -31,6 +33,12 @@ object LLVMIntrinsicsTest {
   @extern object X86 {
     @name("llvm.x86.sse2.pmadd.wd")
     def multiplyAndAddPairs(a: Int16x8, b: Int16x8): Int32x4 = extern
+
+    // Not every x86-64 CPU has these
+    @name("llvm.x86.avx2.psad.bw")
+    def sumOfDifferences(a: UInt8x32, b: UInt8x32): Int64x4 = extern
+    @name("llvm.x86.avx512.psad.bw.512")
+    def sumOfDifferences(a: UInt8x64, b: UInt8x64): Int64x8 = extern
   }
 
   @extern object Arm {
@@ -48,6 +56,83 @@ object LLVMIntrinsicsTest {
     def sha256su0(w0: Int32x4, w4: Int32x4): Int32x4 = extern
     @name("llvm.aarch64.crypto.sha256su1")
     def sha256su1(w0: Int32x4, w8: Int32x4, w12: Int32x4): Int32x4 = extern
+  }
+
+  // Methods with target features cannot return wide vectors
+
+  /** Sum of unsigned bytes, the length has to be a multiple of 32. */
+  @targetFeatures(X86Feature.avx2)
+  def sumWithAvx2(bytes: Array[Byte]): Long = {
+    var acc = Int64x4.zero
+    var i = 0
+    while (i < bytes.length) {
+      acc = acc + X86.sumOfDifferences(UInt8x32.load(bytes, i), UInt8x32.zero)
+      i += 32
+    }
+    acc.sum
+  }
+
+  /** The same, the length has to be a multiple of 64. */
+  @targetFeatures(X86Feature.avx512f, X86Feature.avx512bw)
+  def sumWithAvx512(bytes: Array[Byte]): Long = {
+    var acc = Int64x8.zero
+    var i = 0
+    while (i < bytes.length) {
+      acc = acc + X86.sumOfDifferences(UInt8x64.load(bytes, i), UInt8x64.zero)
+      i += 64
+    }
+    acc.sum
+  }
+
+  /** Keeps vectors in registers of 256 bits, also when the garbage collector
+   *  stops the loop.
+   */
+  @targetFeatures(X86Feature.avx2)
+  def mixWithAvx2(values: Array[Int], rounds: Int): Unit = {
+    var a = Int32x8.load(values, 0)
+    var b = Int32x8.load(values, 8)
+    val positive = a > Int32x8.zero
+    var i = 0
+    while (i < rounds) {
+      a = (a ^ b) + ((a << 5) | (a >>> 27))
+      b = positive.select((b + a) ^ (b >>> 3), b - a)
+      i += 1
+    }
+    a.store(values, 0)
+    b.store(values, 8)
+  }
+
+  /** The same with registers of 512 bits and one of masks. */
+  @targetFeatures(X86Feature.avx512f)
+  def mixWithAvx512(values: Array[Int], rounds: Int): Unit = {
+    var a = Int32x16.load(values, 0)
+    var b = Int32x16.load(values, 16)
+    val positive = a > Int32x16.zero
+    var i = 0
+    while (i < rounds) {
+      a = (a ^ b) + ((a << 5) | (a >>> 27))
+      b = positive.select((b + a) ^ (b >>> 3), b - a)
+      i += 1
+    }
+    a.store(values, 0)
+    b.store(values, 16)
+  }
+
+  def mix(values: Array[Int], rounds: Int): Unit = {
+    val lanes = values.length / 2
+    for (lane <- 0 until lanes) {
+      var a = values(lane)
+      var b = values(lane + lanes)
+      val positive = a > 0
+      var i = 0
+      while (i < rounds) {
+        a = (a ^ b) + ((a << 5) | (a >>> 27))
+        b = if (positive) (b + a) ^ (b >>> 3) else b - a
+        i += 1
+      }
+      values(lane) = a
+      values(lane + lanes) = b
+    }
   }
 
   // format: off
@@ -184,4 +269,47 @@ class LLVMIntrinsicsTest {
         sha256("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")
       )
     } else assumeTrue("needs an AArch64 CPU with SHA-256", false)
+
+  private val bytes = Array.tabulate(256)(i => (i * 7).toByte)
+  private val sumOfBytes = bytes.map(_ & 0xff).sum.toLong
+
+  @Test def avx2(): Unit =
+    if (CpuFeatures.has(X86Feature.avx2))
+      assertEquals(sumOfBytes, sumWithAvx2(bytes))
+    else assumeTrue("needs an x86 CPU with AVX2", false)
+
+  @Test def avx512(): Unit =
+    if (CpuFeatures.has(X86Feature.avx512bw))
+      assertEquals(sumOfBytes, sumWithAvx512(bytes))
+    else assumeTrue("needs an x86 CPU with AVX-512", false)
+
+  private def checkUnderGarbageCollection(
+      lanes: Int
+  )(mixVectors: (Array[Int], Int) => Unit): Unit = {
+    AssumesHelper.assumeMultithreadingIsEnabled()
+    val rounds = 100000
+    def input() = Array.tabulate(2 * lanes)(i => (i - 3) * 0x1234567)
+    val expected = input()
+    mix(expected, rounds)
+    YieldpointStressTest.stressGC(500)(Seq { control =>
+      control.started()
+      var finished = false
+      while (!finished) { // checks at least one run
+        val values = input()
+        mixVectors(values, rounds)
+        assertArrayEquals(expected, values)
+        finished = control.stop
+      }
+    })
+  }
+
+  @Test def garbageCollectionKeepsRegistersOfAvx2(): Unit =
+    if (CpuFeatures.has(X86Feature.avx2))
+      checkUnderGarbageCollection(8)(mixWithAvx2(_, _))
+    else assumeTrue("needs an x86 CPU with AVX2", false)
+
+  @Test def garbageCollectionKeepsRegistersOfAvx512(): Unit =
+    if (CpuFeatures.has(X86Feature.avx512f))
+      checkUnderGarbageCollection(16)(mixWithAvx512(_, _))
+    else assumeTrue("needs an x86 CPU with AVX-512", false)
 }

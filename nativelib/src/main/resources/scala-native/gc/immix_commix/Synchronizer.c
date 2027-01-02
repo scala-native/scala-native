@@ -221,6 +221,7 @@ static void SetupYieldPointTrapHandler(void) {
     }
     SetUnhandledExceptionFilter(&UnhandledAccessViolationFilter);
 #else
+    scalanative_gc_safepoint_trampoline_init();
     struct sigaction sa;
     memset(&sa, 0, sizeof(struct sigaction));
     // A handler faulting while SIGSEGV is blocked would end the process

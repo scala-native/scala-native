@@ -22,7 +22,7 @@ class StackOverflowPollPrologueTest extends CodeGenSpec {
          |}""".stripMargin
   )
 
-  /** The stack overflow polls, as textual IR. */
+  /** The stack overflow polls of `rec`, as textual IR. */
   private def polls(triple: String): Seq[String] =
     codegen(
       entry = "Main",
@@ -35,7 +35,8 @@ class StackOverflowPollPrologueTest extends CodeGenSpec {
       case (_, _, outfiles) =>
         // The x86_64 asm spans lines: up to the end of its constraints
         val Poll = "(?s)asm sideeffect unwind \"[^\"]*\", \"[^\"]*\"".r
-        Poll.findAllIn(emittedIr(outfiles)).toSeq
+        val rec = functionLines(emittedIr(outfiles), "5Main$D3rec")
+        Poll.findAllIn(rec.mkString("\n")).toList
     }
 
   private def check(

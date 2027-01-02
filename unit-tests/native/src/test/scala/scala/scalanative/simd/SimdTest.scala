@@ -28,6 +28,31 @@ object SimdTest {
   @noinline def boxed(value: Any): Any = value
   @noinline def generic[T](value: T): T = value
 
+  // Wide vectors
+  @noinline def ints8(first: Int, step: Int): Int32x8 =
+    Int32x8.load(Array.tabulate(8)(first + _ * step), 0)
+  @noinline def bytes32(f: Int => Int): Int8x32 =
+    Int8x32.load(Array.tabulate(32)(f(_).toByte), 0)
+  @noinline def bytes64(f: Int => Int): Int8x64 =
+    Int8x64.load(Array.tabulate(64)(f(_).toByte), 0)
+  @noinline def doubles4(values: Double*): Float64x4 =
+    Float64x4.load(values.toArray, 0)
+  @noinline def doubles8(values: Double*): Float64x8 =
+    Float64x8.load(values.toArray, 0)
+
+  trait Transform[T] { def twice(v: T): T }
+  class WideInts extends Transform[Int32x8] {
+    override def twice(v: Int32x8): Int32x8 = v + v
+  }
+
+  // Objects are aligned only to a word
+  class WideFields(var name: String, var vector: Int32x8) {
+    var small: Byte = 1
+    var bytes: Int8x64 = Int8x64.splat(2)
+    var mask: Mask64x4 = Mask64x4(true, false, true, false)
+    var last: Byte = 4
+  }
+
   trait Shape { def scaled(by: Int32x4): Int32x4 }
   class Square(size: Int32x4) extends Shape {
     @noinline override def scaled(by: Int32x4): Int32x4 = size * by
@@ -50,8 +75,7 @@ object SimdTest {
     def lower(v: Int8x8): Int8x8 = Int8x8.zero
     override def kind(v: UInt32x4): String = "overriden " + super.kind(v)
   }
-  trait Unsigned[T] { def twice(v: T): T }
-  class UnsignedInts extends Unsigned[UInt32x4] {
+  class UnsignedInts extends Transform[UInt32x4] {
     override def twice(v: UInt32x4): UInt32x4 = v + v
   }
 
@@ -79,6 +103,8 @@ object SimdTest {
     def mixHalves(a: UInt8x8, b: Float32x2, c: Int16x4): Int32x2 = extern
     @name("scalanative_test_simd_shift")
     def shift(a: UInt32x4): UInt32x4 = extern
+    @name("scalanative_test_simd_reverse")
+    def reverse(values: Ptr[Int], size: Int): Unit = extern
     @name("scalanative_test_simd_call_exported")
     def callExported(): Int = extern
   }
@@ -88,6 +114,14 @@ object SimdTest {
 }
 
 class SimdTest {
+
+  /** Tells also zeros of different signs. */
+  private def assertSameBits(expected: Double, actual: Double): Unit =
+    assertEquals(
+      java.lang.Double.doubleToLongBits(expected),
+      java.lang.Double.doubleToLongBits(actual)
+    )
+
   import SimdTest._
 
   @Test def lanes(): Unit = {
@@ -415,7 +449,7 @@ class SimdTest {
     val byte = UInt8x8.splat(1.toUByte)
     assertEquals(byte, more.lower(byte))
     assertEquals("constructor Int32x4(1, 2, 3, 4)", new Overloads(s).name)
-    val generic: Unsigned[UInt32x4] = new UnsignedInts
+    val generic: Transform[UInt32x4] = new UnsignedInts
     assertEquals(uints(2, 4, 6, 8), generic.twice(u))
 
     assertTrue(boxed(u).isInstanceOf[UInt32x4])
@@ -560,26 +594,20 @@ class SimdTest {
         Double.PositiveInfinity,
         Double.NegativeInfinity
       )
-    // Tells also zeros of different signs
-    def check(expected: Double, actual: Double): Unit =
-      assertEquals(
-        java.lang.Double.doubleToLongBits(expected),
-        java.lang.Double.doubleToLongBits(actual)
-      )
     for (x <- values; y <- values) {
       val a = Float64x2(x, y)
       val b = Float64x2(y, x)
       for (lane <- 0 to 1) {
-        check(Math.min(x, y), a.min(b)(lane))
-        check(Math.max(x, y), a.max(b)(lane))
+        assertSameBits(Math.min(x, y), a.min(b)(lane))
+        assertSameBits(Math.max(x, y), a.max(b)(lane))
       }
-      check(Math.min(x, y), a.reduceMin)
-      check(Math.max(x, y), a.reduceMax)
-      check(Math.abs(x), a.abs(0))
+      assertSameBits(Math.min(x, y), a.reduceMin)
+      assertSameBits(Math.max(x, y), a.reduceMax)
+      assertSameBits(Math.abs(x), a.abs(0))
       val c = Float32x4(1f, x.toFloat, 1f, y.toFloat)
-      check(Math.min(1.0, Math.min(x, y)), c.reduceMin.toDouble)
-      check(Math.max(1.0, Math.max(x, y)), c.reduceMax.toDouble)
-      check(Math.abs(y), c.abs(3).toDouble)
+      assertSameBits(Math.min(1.0, Math.min(x, y)), c.reduceMin.toDouble)
+      assertSameBits(Math.max(1.0, Math.max(x, y)), c.reduceMax.toDouble)
+      assertSameBits(Math.abs(y), c.abs(3).toDouble)
     }
   }
 
@@ -811,4 +839,396 @@ class SimdTest {
       )
       assertEquals(uints(0x7fffffff, 1, 0, 0), C.shift(uints(-1, 2, 1, 0)))
     } else assumeTrue("needs the vector ABI of C", false)
+
+  @Test def wideLanes(): Unit = {
+    val v = ints8(1, 1)
+    assertEquals(Int32x8(1, 2, 3, 4, 5, 6, 7, 8), v)
+    assertEquals("Int32x8(1, 2, 3, 4, 5, 6, 7, 8)", v.toString)
+    assertEquals((1 to 8).toSeq, (0 until 8).map(v(_)))
+    assertEquals(Int32x8(1, 2, 3, 4, 5, 6, 7, -1), v.updated(7, -1))
+    for (lane <- Seq(-1, 8)) {
+      assertThrows(classOf[IndexOutOfBoundsException], () => v(lane))
+      assertThrows(
+        classOf[IndexOutOfBoundsException],
+        () => v.updated(lane, 0)
+      )
+    }
+    // format: off
+    val all = Int8x64(
+      0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+      16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+      32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+      48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63
+    )
+    // format: on
+    assertEquals(bytes64(identity), all)
+    assertEquals(63, all(63).toInt)
+    assertEquals(Int32x16.splat(7), Int32x16.zero + Int32x16.splat(7))
+    assertEquals(
+      UInt64x4(1.toULong, 2.toULong, 3.toULong, (-1L).toULong).toString,
+      "UInt64x4(1, 2, 3, 18446744073709551615)"
+    )
+    assertEquals(32, sizeof[Int32x8].toInt)
+    assertEquals(64, sizeof[Mask8x64].toInt)
+  }
+
+  @Test def wideArithmetic(): Unit = {
+    val a = ints8(-3, 7)
+    val b = ints8(10, -3)
+    def expected(f: (Int, Int) => Int): Int32x8 =
+      Int32x8.load(Array.tabulate(8)(i => f(a(i), b(i))), 0)
+    assertEquals(expected(_ + _), a + b)
+    assertEquals(expected(_ - _), a - b)
+    assertEquals(expected(_ * _), a * b)
+    assertEquals(expected(_ & _), a & b)
+    assertEquals(expected(_ | _), a | b)
+    assertEquals(expected(_ ^ _), a ^ b)
+    assertEquals(expected((l, _) => -l), -a)
+    assertEquals(expected((l, _) => ~l), ~a)
+    assertEquals(expected((l, _) => l << 3), a << 3)
+    assertEquals(expected((l, _) => l >> 1), a >> 33)
+    assertEquals(expected((l, _) => l >>> 1), a >>> 1)
+    assertEquals(expected(_ min _), a.min(b))
+    assertEquals(expected(_ max _), a.max(b))
+    assertEquals(expected((l, _) => l.abs), a.abs)
+    assertEquals(
+      Float64x4(0.5, 1, 1.5, Double.PositiveInfinity),
+      doubles4(1, 2, 3, 4) / doubles4(2, 2, 2, 0)
+    )
+    assertEquals(
+      Int64x8.splat(3000000000000L),
+      Int64x8.splat(1000000L) * Int64x8.splat(3000000L)
+    )
+    assertEquals(
+      bytes64(i => (i * 5) << 1),
+      bytes64(_ * 5) + bytes64(_ * 5)
+    )
+  }
+
+  @Test def wideComparisonsAndMasks(): Unit = {
+    val a = ints8(1, 1)
+    val some = a > Int32x8.splat(4)
+    assertEquals(
+      Mask32x8(false, false, false, false, true, true, true, true),
+      some
+    )
+    assertEquals(0xf0, some.toBitMask)
+    assertEquals(0x0f, (!some).toBitMask)
+    assertEquals(Seq(true, false), Seq(some.any, some.all))
+    assertEquals(Int32x8(0, 0, 0, 0, 5, 6, 7, 8), some.select(a, Int32x8.zero))
+    assertEquals(
+      0x9,
+      Mask64x4(true, false, false, true).toBitMask
+    )
+    // Lanes are checked in all parts of a vector
+    for (lane <- 0 until 32) {
+      val mask = bytes32(i => if (i == lane) 1 else 0) === Int8x32.splat(1)
+      assertEquals(1 << lane, mask.toBitMask)
+      assertTrue(mask.any)
+      assertFalse((!mask).all)
+      assertTrue(mask(lane))
+    }
+    for (lane <- 0 until 64) {
+      val mask = bytes64(i => if (i == lane) 1 else 0) === Int8x64.splat(1)
+      val bits: Long = mask.toBitMask
+      assertEquals(1L << lane, bits)
+      assertEquals(lane, java.lang.Long.numberOfTrailingZeros(bits))
+      assertTrue(mask.any)
+      assertFalse((!mask).all)
+    }
+    val none = Int8x64.zero =!= Int8x64.zero
+    assertEquals(Seq(false, false), Seq(none.any, none.all))
+    assertEquals(Seq(true, true), Seq((!none).any, (!none).all))
+    assertEquals(-1L, (!none).toBitMask)
+    assertEquals(-1, (Int8x32.zero === Int8x32.zero).toBitMask)
+    val nan = doubles4(Double.NaN, 0.0, 1, 2)
+    assertEquals(0xe, (nan === nan).toBitMask)
+    assertFalse(nan.sameLanes(nan))
+    assertTrue(nan == nan)
+  }
+
+  @Test def wideHalvesAndConversions(): Unit = {
+    val v = ints8(1, -1)
+    assertEquals(ints(1, 0, -1, -2), v.low)
+    assertEquals(ints(-3, -4, -5, -6), v.high)
+    assertEquals(v, v.low.concat(v.high))
+    val twice = v.concat(v + v)
+    assertEquals(v, twice.low)
+    assertEquals(v + v, twice.high)
+
+    assertEquals(Int64x4(1L, 0L, -1L, -2L), v.low.toInt64x4)
+    assertEquals(v.low, v.low.toInt64x4.toInt32x4)
+    assertEquals(v, v.toInt16x8.toInt32x8)
+    assertEquals(v, v.toInt64x8.toInt32x8)
+    val bytes = bytes32(_ * 9)
+    assertEquals(bytes, bytes.toInt16x32.toInt8x32)
+    assertEquals(bytes.low, bytes.low.toInt16x16.toInt8x16)
+    assertEquals(-121, bytes.toInt16x32(15).toInt)
+    assertEquals(135, bytes.asUInt8x32.toUInt16x32(15).toInt)
+    assertEquals(
+      Float32x8(1f, 0f, -1f, -2f, -3f, -4f, -5f, -6f),
+      v.toFloat32x8
+    )
+    assertEquals(v, v.toFloat32x8.toFloat64x8.toFloat32x8.toInt32x8)
+    assertEquals(
+      Int64x4(Long.MinValue, 0L, Long.MaxValue, -2L),
+      doubles4(Double.NegativeInfinity, Double.NaN, 1e300, -2.9).toInt64x4
+    )
+    assertEquals(
+      UInt64x4(0.toULong, 0.toULong, (-1L).toULong, 5.toULong),
+      doubles4(-1, Double.NaN, 1e300, 5.5).toUInt64x4
+    )
+    assertEquals(v, v.asInt8x32.asFloat64x4.asInt32x8)
+    assertEquals(bytes64(identity), bytes64(identity).asInt32x16.asInt8x64)
+  }
+
+  @Test def wideShuffles(): Unit = {
+    val a = ints8(0, 1)
+    val b = ints8(8, 1)
+    assertEquals(
+      Int32x8(0, 8, 7, 15, 3, 12, 4, 11),
+      a.shuffle(b, 0, 8, 7, 15, 3, 12, 4, 11)
+    )
+    // format: off
+    val bytes = bytes64(identity)
+    assertEquals(
+      bytes64(63 - _),
+      bytes.shuffle(bytes,
+        63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48,
+        47, 46, 45, 44, 43, 42, 41, 40, 39, 38, 37, 36, 35, 34, 33, 32,
+        31, 30, 29, 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16,
+        15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0)
+    )
+    // format: on
+  }
+
+  @Test def wideSwizzle(): Unit = {
+    // Indices refer to all lanes, not to the ones of the same 128 bits
+    def expected(table: Int => Int, lanes: Int, index: Int => Int)(i: Int) = {
+      val idx = index(i) & 0xff
+      if (idx < lanes) table(idx) else 0
+    }
+    val indices = Seq[Int => Int](
+      identity,
+      63 - _,
+      31 - _,
+      _ * 7,
+      i => i ^ 16,
+      i => i + 32,
+      i => 255 - i,
+      i => if (i % 3 == 0) 64 else i * 11
+    )
+    val table = (i: Int) => i * 3 + 1
+    for (index <- indices) {
+      assertEquals(
+        bytes32(expected(table, 32, index)),
+        bytes32(table).swizzle(bytes32(index).asUInt8x32)
+      )
+      assertEquals(
+        bytes64(expected(table, 64, index)).asUInt8x64,
+        bytes64(table).asUInt8x64.swizzle(bytes64(index).asUInt8x64)
+      )
+    }
+  }
+
+  @Test def wideReductions(): Unit = {
+    val v = ints8(-3, 2)
+    assertEquals(32, v.sum)
+    assertEquals(-3, v.reduceMin)
+    assertEquals(11, v.reduceMax)
+    assertEquals((0 until 64).sum.toByte, bytes64(identity).sum)
+    val unsigned = bytes32(_ - 16).asUInt8x32
+    assertEquals(255, unsigned.reduceMax.toInt)
+    assertEquals(0, unsigned.reduceMin.toInt)
+    assertEquals(36.0, doubles8(1, 2, 3, 4, 5, 6, 7, 8).sum, 0.0)
+    assertEquals(136f, Float32x16.splat(8.5f).sum, 0f)
+    // Floating point lanes in every position, zeros of both signs included
+    for {
+      special <- Seq(Double.NaN, -0.0, 0.0, -7.5, 7.5)
+      lane <- 0 until 8
+    } {
+      val zero = if (special.equals(0.0)) -0.0 else 0.0
+      val v = Float64x8.splat(zero).updated(lane, special)
+      assertSameBits(Math.min(zero, special), v.reduceMin)
+      assertSameBits(Math.max(zero, special), v.reduceMax)
+      val half = Float64x4.splat(zero).updated(lane % 4, special)
+      assertSameBits(Math.min(zero, special), half.reduceMin)
+      assertSameBits(Math.max(zero, special), half.reduceMax)
+      assertSameBits(
+        Math.min(zero, special),
+        v.min(Float64x8.splat(zero))(lane)
+      )
+      assertSameBits(
+        Math.max(zero, special),
+        Float64x8.splat(zero).max(v)(lane)
+      )
+      val floats =
+        Float32x16.splat(zero.toFloat).updated(lane + 8, special.toFloat)
+      assertSameBits(Math.min(zero, special), floats.reduceMin.toDouble)
+      assertSameBits(Math.max(zero, special), floats.reduceMax.toDouble)
+    }
+  }
+
+  @Test def wideSaturationAndRoots(): Unit = {
+    val bytes = bytes64(_ * 4 - 128)
+    def saturated(value: Int) = value.max(-128).min(127)
+    assertEquals(
+      bytes64(i => saturated(2 * (i * 4 - 128))),
+      bytes.saturatingAdd(bytes)
+    )
+    assertEquals(
+      bytes64(i => saturated(i * 4 - 128 - 100)),
+      bytes.saturatingSub(Int8x64.splat(100))
+    )
+    val unsigned = bytes32(_ * 8).asUInt8x32
+    assertEquals(
+      bytes32(i => (i * 16).min(255)).asUInt8x32,
+      unsigned.saturatingAdd(unsigned)
+    )
+    assertEquals(
+      doubles4(1, 2, 3, 1.5),
+      doubles4(1, 4, 9, 2.25).sqrt
+    )
+    val x = 1f + Math.ulp(1f)
+    val v = Float32x16.splat(x)
+    assertEquals(
+      Float32x16.splat(Math.fma(x, x, -(x * x))),
+      v.fma(v, Float32x16.splat(-(x * x)))
+    )
+  }
+
+  @Test def wideMemory(): Unit = {
+    val ptr = stackalloc[Int](40)
+    for (i <- 0 until 40) ptr(i) = i
+    for (i <- 0 to 24) { // most of them are not aligned
+      assertEquals(ints8(i, 1), Int32x8.load(ptr + i))
+      assertEquals(ints8(i, 1).concat(ints8(i + 8, 1)), Int32x16.load(ptr + i))
+    }
+    ints8(-1, -1).store(ptr + 3)
+    assertEquals(
+      (0 to 2) ++ (-8 to -1).reverse ++ (11 until 40),
+      (0 until 40).map(ptr(_))
+    )
+
+    val raw = stackalloc[Byte](192)
+    val aligned = raw + (64 - (raw.toLong & 63))
+    bytes64(identity).storeAligned(aligned)
+    assertEquals(bytes64(identity), Int8x64.loadAligned(aligned))
+    assertEquals(
+      bytes32(_ + 32),
+      Int8x32.loadAligned(aligned + 32)
+    )
+
+    val array = Array.tabulate(70)(_.toByte)
+    assertEquals(bytes64(_ + 6), Int8x64.load(array, 6))
+    Int8x32.splat(9).store(array, 38)
+    assertEquals(
+      (0 until 38) ++ Seq.fill(32)(9),
+      array.toSeq.map(_.toInt)
+    )
+    for (offset <- Seq(-1, 7, Int.MaxValue)) {
+      assertThrows(
+        classOf[ArrayIndexOutOfBoundsException],
+        () => Int8x64.load(array, offset)
+      )
+      assertThrows(
+        classOf[ArrayIndexOutOfBoundsException],
+        () => Int8x64.zero.store(array, offset)
+      )
+    }
+  }
+
+  @nowarn(UncheckedType)
+  @Test def wideEqualityAndBoxing(): Unit = {
+    val v = bytes64(identity)
+    // Every lane matters
+    for (lane <- 0 until 64) {
+      assertFalse(v == v.updated(lane, 100))
+      assertTrue(v != v.updated(lane, 100))
+      assertNotEquals(v.hashCode, v.updated(lane, 100).hashCode)
+    }
+    val ints = ints8(1, 1)
+    for (lane <- 0 until 8) assertFalse(ints == ints.updated(lane, 0))
+    assertTrue(v == bytes64(identity))
+    assertEquals(v.hashCode, boxed(bytes64(identity)).hashCode)
+    assertTrue(boxed(v) == boxed(bytes64(identity)))
+    assertTrue(boxed(v).isInstanceOf[Int8x64])
+    assertFalse(boxed(v).isInstanceOf[UInt8x64])
+    assertFalse(boxed(v).isInstanceOf[Int8x32])
+    assertEquals(ints + ints, List(ints, ints).reduce(_ + _))
+    val array = new Array[Int32x8](3)
+    array(1) = ints
+    assertEquals(ints, array(1))
+
+    val transform: Transform[Int32x8] = new WideInts
+    assertEquals(ints + ints, transform.twice(ints))
+    var sum = Int32x16.zero
+    val step = ints.concat(ints)
+    (1 to 10).foreach(_ => sum = sum + step)
+    assertEquals(step * Int32x16.splat(10), sum)
+  }
+
+  @Test def wideFields(): Unit = {
+    // The size of the name moves objects, so that their alignment differs
+    val objects = Array.tabulate(1000) { i =>
+      val obj = new WideFields("x" * (i % 32), ints8(i, 1))
+      obj.bytes = Int8x64.splat(i.toByte)
+      obj
+    }
+    System.gc()
+    for (i <- objects.indices) {
+      val obj = objects(i)
+      assertEquals(i % 32, obj.name.length)
+      assertEquals(ints8(i, 1), obj.vector)
+      assertEquals(Int8x64.splat(i.toByte), obj.bytes)
+      assertEquals(0x5, obj.mask.toBitMask)
+      assertEquals(1, obj.small)
+      assertEquals(4, obj.last)
+    }
+  }
+
+  @Test def wideArgumentsAndControlFlow(): Unit = {
+    // More of them than registers
+    @noinline def mixed(
+        a: Int32x8,
+        n: Int,
+        b: Int8x64,
+        c: Float64x4,
+        d: Int32x16,
+        e: Mask32x8,
+        f: Int64x8
+    ): Int32x16 = {
+      val last = if (e(7)) b(63) + c(3).toInt + f(7).toInt else 0
+      a.concat(a) * Int32x16.splat(n) + d + Int32x16.splat(last)
+    }
+    val a = ints8(1, 1)
+    assertEquals(
+      a.concat(a) * Int32x16.splat(3) + Int32x16.splat(63 + 4 + 5),
+      mixed(
+        a,
+        2,
+        bytes64(identity),
+        doubles4(1, 2, 3, 4),
+        a.concat(a),
+        a > Int32x8.zero,
+        Int64x8.splat(5L)
+      )
+    )
+    @noinline def attempt(v: Int32x8, fail: Boolean): Int32x8 =
+      try {
+        if (fail) throw new RuntimeException()
+        v
+      } catch { case _: RuntimeException => v + v }
+      finally assertEquals(1, v(0))
+    assertEquals(a, attempt(a, false))
+    assertEquals(a + a, attempt(a, true))
+  }
+
+  // C functions pass them in another way, so only pointers are allowed
+  @Test def wideVectorsInC(): Unit = {
+    val ptr = stackalloc[Int](16)
+    ints8(1, 1).concat(ints8(9, 1)).store(ptr)
+    C.reverse(ptr, 16)
+    assertEquals(ints8(16, -1).concat(ints8(8, -1)), Int32x16.load(ptr))
+  }
 }

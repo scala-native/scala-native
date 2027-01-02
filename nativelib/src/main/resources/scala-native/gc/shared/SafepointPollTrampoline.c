@@ -70,6 +70,37 @@ void scalanative_StackOverflowGuards_throwAtPoll(void);
 
 #if defined(__x86_64__)
 
+#include <cpuid.h>
+
+/* Size of the area where the trampoline stores vector registers with XSAVE, 0
+ * when XMM0-15 are all of them. */
+#define SN_HIDDEN __attribute__((visibility("hidden")))
+SN_HIDDEN uint32_t scalanative_gc_safepoint_xsave_size = 0;
+
+const uint32_t *scalanative_detectCpuFeatures(void);
+
+/* The size covers every component that the CPU has, not only the ones that the
+ * OS has enabled: macOS enables AVX-512 when a thread first uses it. */
+void scalanative_gc_safepoint_trampoline_init(void) {
+    const uint32_t legacyAreaAndHeader = 512 + 64;
+    const unsigned int avx = 2; /* the first component after x87 and SSE */
+    /* State that the OS preserves, 0 without XSAVE */
+    uint32_t xcr0 = scalanative_detectCpuFeatures()[0];
+    if (!(xcr0 & (1u << avx)))
+        return;
+    uint32_t end = legacyAreaAndHeader;
+    for (unsigned int i = avx; (SFPT_XSAVE_MASK >> i) != 0; i++) {
+        unsigned int eax, ebx, ecx, edx;
+        if (!(SFPT_XSAVE_MASK & (1u << i)) ||
+            !__get_cpuid_count(13, i, &eax, &ebx, &ecx, &edx))
+            continue;
+        // Size and offset, zeros if there is no such component
+        if (ebx + eax > end)
+            end = ebx + eax;
+    }
+    scalanative_gc_safepoint_xsave_size = end;
+}
+
 #if defined(__APPLE__)
 #define SN_UC_GET_PC(uc) ((uintptr_t)(uc)->uc_mcontext->__ss.__rip)
 #define SN_UC_SET_PC(uc, addr)                                                 \

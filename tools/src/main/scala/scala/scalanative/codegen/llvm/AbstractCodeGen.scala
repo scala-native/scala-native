@@ -1035,6 +1035,23 @@ private[codegen] abstract class AbstractCodeGen(
       moduleBuilder.place(id)
     }
 
+  /** Reports a C function that LLVM would pass vectors to, or take them from,
+   *  in a different way than C compilers do.
+   */
+  private def checkVectorsInC(
+      name: nir.Global,
+      mn: String,
+      sig: nir.Type.Function
+  ): Unit =
+    VectorPassing
+      .sizePassedDifferentlyInC(name, sig, meta.buildConfig)
+      .foreach { size =>
+        throw new BuildException(
+          s"C function $mn can't take or return vectors of $size bits: " +
+            "C compilers for this target pass them in a different way, use pointers instead"
+        )
+      }
+
   /** The first call that passes vectors in a way that depends on features of
    *  the caller.
    */
@@ -1043,7 +1060,7 @@ private[codegen] abstract class AbstractCodeGen(
   ): Option[(nir.Op.Call, nir.SourcePosition)] =
     insts.collectFirst {
       case inst @ nir.Inst.Let(_, call: nir.Op.Call, _)
-          if VectorPassing.dependsOnFeatures(call) =>
+          if VectorPassing.dependsOnFeatures(call, meta.buildConfig) =>
         (call, inst.pos)
     }
 
@@ -1060,7 +1077,8 @@ private[codegen] abstract class AbstractCodeGen(
         defn.attrs.targetFeatures.mkString(", ") +
         s", so it can't $problem: the target architecture passes them differently depending on the enabled features"
     )
-    if (VectorPassing.dependsOnFeatures(sig)) reject("take or return vectors")
+    if (VectorPassing.dependsOnFeatures(sig, meta.buildConfig))
+      reject("take or return vectors")
     callPassingVectors.foreach {
       case (call, pos) =>
         val callee = call.ptr match {
@@ -1092,6 +1110,7 @@ private[codegen] abstract class AbstractCodeGen(
       else None
     if (defn.attrs.targetFeatures.nonEmpty)
       checkVectorsInSignatures(defn, sig, callPassingVectors)
+    if (hasCName(name)) checkVectorsInC(name, mn, sig)
     // LLVM may inline it into a method with features, which would then make
     // the call
     val attrs =

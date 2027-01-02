@@ -243,7 +243,7 @@ private[scalanative] trait MaskOps {
     inline def all: Boolean = Intrinsics.all[Mask[N, T]](mask)
 
     /** A number with a bit set for each set lane, the lowest one for lane 0. */
-    inline def toBitMask: Int = Intrinsics.toBitMask[Mask[N, T]](mask)
+    inline def toBitMask: Mask.Bits[N] = Intrinsics.toBitMask[Mask[N, T], Mask.Bits[N]](mask)
 
 % for (op, f) in [('&', 'and'), ('|', 'or'), ('^', 'xor')]:
     inline def ${op}(that: Mask[N, T]): Mask[N, T] = Intrinsics.${f}[Mask[N, T]](mask, that)

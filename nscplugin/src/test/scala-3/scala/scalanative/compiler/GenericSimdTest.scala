@@ -86,15 +86,15 @@ class GenericSimdTest {
 
   @Test def rejectsUnsupportedShapes(): Unit = {
     // Reported either by the compiler or by the plugin
-    for (tpe <- Seq("Simd[16, Int]", "Simd[4, Double]", "Mask[4, Long]"))
+    for (tpe <- Seq("Simd[32, Int]", "Simd[2, Short]", "Mask[16, Long]"))
       for (code <- Seq(
             s"def f(v: $tpe): Unit = ()",
             s"def f: $tpe = ???",
             s"var v: $tpe = scala.compiletime.uninitialized"
           ))
         assertRejected("")(s"class Test { $code }")
-    assertRejected("")("object Test { val v = Simd.splat[16, Int](1) }")
-    assertRejected("")("object Test { val v = Simd(1L, 2L, 3L, 4L) }")
+    assertRejected("")("object Test { val v = Simd.splat[32, Int](1) }")
+    assertRejected("")("object Test { val v = Simd(1.toByte, 2.toByte) }")
     assertRejected("")("object Test { val v = Simd[4, Int](1, 2) }")
   }
 

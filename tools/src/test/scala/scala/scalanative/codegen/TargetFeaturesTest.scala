@@ -277,6 +277,54 @@ class TargetFeaturesTest extends CodeGenSpec {
       })
   }
 
+  /** Assembly and lines of stderr from compiling LLVM IR. */
+  private def compileIR(triple: String, ir: String): (String, Seq[String]) = {
+    val command = Seq(Discover.clang().toString, "-target", triple) ++
+      Seq("-Wno-override-module", "-x", "ir", "-S", "-o", "-", "-")
+    val stdout, stderr = mutable.ListBuffer.empty[String]
+    val exitCode = (Process(command) #< new ByteArrayInputStream(ir.getBytes))
+      .!(
+        ProcessLogger(
+          line => stdout.synchronized(stdout += line),
+          line => stderr.synchronized(stderr += line)
+        )
+      )
+    assertEquals(s"$triple: $stderr", 0, exitCode)
+    (stdout.mkString("\n"), stderr.toList)
+  }
+
+  /** Some versions of LLVM need one more feature for them. */
+  @Test def registersOf512Bits(): Unit =
+    Seq(Nil, Seq("-march=x86-64-v3")).foreach { options =>
+      val ir = codegen(
+        entry = "Test",
+        sources = source(
+          """|import scala.scalanative.simd._
+             |import scala.scalanative.unsafe._
+             |object Test {
+             |  @noinline @targetFeatures(X86.avx512f)
+             |  def twice(ptr: Ptr[Int]): Unit = {
+             |    val v = Int32x16.load(ptr)
+             |    (v + v).store(ptr)
+             |  }
+             |  def main(args: Array[String]): Unit = twice(stackalloc[Int](16))
+             |}"""
+        ),
+        setupConfig = config(X86, options)
+      ) { case (_, _, outfiles) => emittedIr(outfiles) }
+      val features = featuresOf(ir, "5twice").getOrElse("")
+      val function =
+        s"""|define void @test(ptr %p) "target-cpu"="x86-64-v3" "target-features"="$features" {
+            |  %a = load <16 x i32>, ptr %p, align 4
+            |  %b = add <16 x i32> %a, %a
+            |  store <16 x i32> %b, ptr %p, align 4
+            |  ret void
+            |}
+            |""".stripMargin
+      val (assembly, _) = compileIR(X86, function)
+      assertTrue(s"$features\n$assembly", assembly.contains("zmm"))
+    }
+
   /** LLVM only warns about features that it does not know. */
   @Test def featuresAreKnownToLLVM(): Unit = {
     def unknownTo(triple: String, features: Iterable[String]): Set[String] = {
@@ -288,12 +336,7 @@ class TargetFeaturesTest extends CodeGenSpec {
             |  ret void
             |}
             |""".stripMargin
-      val command = Seq(Discover.clang().toString, "-target", triple) ++
-        Seq("-Wno-override-module", "-x", "ir", "-S", "-o", "-", "-")
-      val stderr = mutable.ListBuffer.empty[String]
-      val exitCode = (Process(command) #< new ByteArrayInputStream(ir.getBytes))
-        .!(ProcessLogger(_ => (), line => stderr.synchronized(stderr += line)))
-      assertEquals(s"$triple: $stderr", 0, exitCode)
+      val (_, stderr) = compileIR(triple, ir)
       val NotRecognized = "'\\+(.*)' is not a recognized feature.*".r
       stderr.collect { case NotRecognized(name) => name }.toSet
     }

@@ -4,13 +4,18 @@
  * Saves XMM0-15, GPRs and rflags, calls run_yield + load_resume_pc, writes the
  * resume PC into the slot reserved by prepare_redirect and returns with
  * `ret $128`.
+ * With AVX, XSAVE stores the rest of vector registers, in an area as large as
+ * SafepointPollTrampoline.c has computed.
  * See SafepointPollTrampoline.c and docs/contrib/gc-safepoint-trampoline.md.
  */
 #if defined(SCALANATIVE_MULTITHREADING_ENABLED) &&                              \
     defined(SCALANATIVE_GC_USE_YIELDPOINT_TRAPS) && !defined(_WIN32) &&         \
     defined(__x86_64__) && (defined(__linux__) || defined(__APPLE__))
 
+#include "SafepointPollTrampoline.h"
+
 #define SFPT_FRAME 400
+#define SFPT_XSAVE_HEADER 512
 
 .text
 .balign 16
@@ -18,6 +23,7 @@
 #if defined(__APPLE__)
 #    define RUN_YIELD _scalanative_gc_safepoint_poll_run_yield
 #    define LOAD_RESUME _scalanative_gc_safepoint_load_resume_pc
+#    define XSAVE_SIZE _scalanative_gc_safepoint_xsave_size
 .globl scalanative_gc_safepoint_poll_trampoline
 .globl _scalanative_gc_safepoint_poll_trampoline
 scalanative_gc_safepoint_poll_trampoline:
@@ -25,6 +31,8 @@ _scalanative_gc_safepoint_poll_trampoline:
 #else
 #    define RUN_YIELD scalanative_gc_safepoint_poll_run_yield
 #    define LOAD_RESUME scalanative_gc_safepoint_load_resume_pc
+#    define XSAVE_SIZE scalanative_gc_safepoint_xsave_size
+.hidden scalanative_gc_safepoint_xsave_size
 .globl scalanative_gc_safepoint_poll_trampoline
 .type scalanative_gc_safepoint_poll_trampoline, @function
 scalanative_gc_safepoint_poll_trampoline:
@@ -66,12 +74,38 @@ scalanative_gc_safepoint_poll_trampoline:
     movq %r14, 376(%rsp)
     movq %r15, 384(%rsp)
 
+    /* C code preserves %rbp, this frame, and %rbx, the size for XSAVE */
     movq %rsp, %rbp
-    andq $-16, %rsp
+    movl XSAVE_SIZE(%rip), %ebx
+    subq %rbx, %rsp
+    andq $-64, %rsp
+    testl %ebx, %ebx
+    jz 1f
+    /* XSAVE writes only a part of the header, XRSTOR needs zeros in the rest */
+    xorl %eax, %eax
+    movq %rax, (SFPT_XSAVE_HEADER + 0)(%rsp)
+    movq %rax, (SFPT_XSAVE_HEADER + 8)(%rsp)
+    movq %rax, (SFPT_XSAVE_HEADER + 16)(%rsp)
+    movq %rax, (SFPT_XSAVE_HEADER + 24)(%rsp)
+    movq %rax, (SFPT_XSAVE_HEADER + 32)(%rsp)
+    movq %rax, (SFPT_XSAVE_HEADER + 40)(%rsp)
+    movq %rax, (SFPT_XSAVE_HEADER + 48)(%rsp)
+    movq %rax, (SFPT_XSAVE_HEADER + 56)(%rsp)
+    xorl %edx, %edx
+    movl $SFPT_XSAVE_MASK, %eax
+    xsave (%rsp)
+1:
     call RUN_YIELD
     call LOAD_RESUME
+    movq %rax, %rcx
+    testl %ebx, %ebx
+    jz 2f
+    xorl %edx, %edx
+    movl $SFPT_XSAVE_MASK, %eax
+    xrstor (%rsp)
+2:
     movq %rbp, %rsp
-    movq %rax, SFPT_FRAME(%rsp)
+    movq %rcx, SFPT_FRAME(%rsp)
 
     movq 384(%rsp), %r15
     movq 376(%rsp), %r14

@@ -11,6 +11,12 @@
  * saved PC. See docs/contrib/gc-safepoint-trampoline.md.
  */
 
+/* State components that the x86-64 trampoline saves with XSAVE, on top of
+ * XMM0-15: AVX and, if the OS has enabled them, the three ones of AVX-512 */
+#define SFPT_XSAVE_MASK 0xe4
+
+#ifndef __ASSEMBLER__
+
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -19,6 +25,13 @@
 
 /* Entry from modified ucontext PC after a trap fault; implemented in .S */
 void scalanative_gc_safepoint_poll_trampoline(void);
+
+/* Called once, before the first trap */
+#if defined(__x86_64__)
+void scalanative_gc_safepoint_trampoline_init(void);
+#else
+static inline void scalanative_gc_safepoint_trampoline_init(void) {}
+#endif
 
 /* uap: third argument to SA_SIGINFO handler (ucontext_t *). mutatorThread:
  * MutatorThread * (void * to keep this header independent of GC typedefs). */
@@ -61,5 +74,7 @@ static inline bool scalanative_gc_safepoint_is_stale_fault_signal(void *uap) {
 }
 
 #endif
+
+#endif // __ASSEMBLER__
 
 #endif

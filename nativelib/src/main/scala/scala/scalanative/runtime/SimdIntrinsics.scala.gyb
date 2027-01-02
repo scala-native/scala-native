@@ -115,7 +115,7 @@ private[scalanative] object SimdIntrinsics {
   def all(v: Raw${V}): Boolean = intrinsic
 
   /** A bit for each lane, the lowest one for the first lane. */
-  def toBitMask(v: Raw${V}): Int = intrinsic
+  def toBitMask(v: Raw${V}): ${bit_mask(n)} = intrinsic
   def reinterpretInt${bits}x${n}(v: Raw${V}): RawInt${bits}x${n} = intrinsic
 % end
 }

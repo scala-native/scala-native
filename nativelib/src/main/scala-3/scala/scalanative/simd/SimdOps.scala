@@ -63,6 +63,24 @@ private[scalanative] trait SimdOps {
         Intrinsics.make[Simd[N, T], T](v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15)
     }
 
+  /** A vector with the given values of lanes. */
+  inline def apply[N >: 32 <: 32, T <: Lane](v0: T, v1: T, v2: T, v3: T, v4: T, v5: T, v6: T, v7: T, v8: T, v9: T, v10: T, v11: T, v12: T, v13: T, v14: T, v15: T, v16: T, v17: T, v18: T, v19: T, v20: T, v21: T, v22: T, v23: T, v24: T, v25: T, v26: T, v27: T, v28: T, v29: T, v30: T, v31: T): Simd[N, T] =
+    inline erasedValue[T] match {
+      case _: UnsignedLane =>
+        Intrinsics.make[Simd[N, T], Bits[T]](SimdLanes.toBits[T](v0), SimdLanes.toBits[T](v1), SimdLanes.toBits[T](v2), SimdLanes.toBits[T](v3), SimdLanes.toBits[T](v4), SimdLanes.toBits[T](v5), SimdLanes.toBits[T](v6), SimdLanes.toBits[T](v7), SimdLanes.toBits[T](v8), SimdLanes.toBits[T](v9), SimdLanes.toBits[T](v10), SimdLanes.toBits[T](v11), SimdLanes.toBits[T](v12), SimdLanes.toBits[T](v13), SimdLanes.toBits[T](v14), SimdLanes.toBits[T](v15), SimdLanes.toBits[T](v16), SimdLanes.toBits[T](v17), SimdLanes.toBits[T](v18), SimdLanes.toBits[T](v19), SimdLanes.toBits[T](v20), SimdLanes.toBits[T](v21), SimdLanes.toBits[T](v22), SimdLanes.toBits[T](v23), SimdLanes.toBits[T](v24), SimdLanes.toBits[T](v25), SimdLanes.toBits[T](v26), SimdLanes.toBits[T](v27), SimdLanes.toBits[T](v28), SimdLanes.toBits[T](v29), SimdLanes.toBits[T](v30), SimdLanes.toBits[T](v31))
+      case _ =>
+        Intrinsics.make[Simd[N, T], T](v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, v16, v17, v18, v19, v20, v21, v22, v23, v24, v25, v26, v27, v28, v29, v30, v31)
+    }
+
+  /** A vector with the given values of lanes. */
+  inline def apply[N >: 64 <: 64, T <: Lane](v0: T, v1: T, v2: T, v3: T, v4: T, v5: T, v6: T, v7: T, v8: T, v9: T, v10: T, v11: T, v12: T, v13: T, v14: T, v15: T, v16: T, v17: T, v18: T, v19: T, v20: T, v21: T, v22: T, v23: T, v24: T, v25: T, v26: T, v27: T, v28: T, v29: T, v30: T, v31: T, v32: T, v33: T, v34: T, v35: T, v36: T, v37: T, v38: T, v39: T, v40: T, v41: T, v42: T, v43: T, v44: T, v45: T, v46: T, v47: T, v48: T, v49: T, v50: T, v51: T, v52: T, v53: T, v54: T, v55: T, v56: T, v57: T, v58: T, v59: T, v60: T, v61: T, v62: T, v63: T): Simd[N, T] =
+    inline erasedValue[T] match {
+      case _: UnsignedLane =>
+        Intrinsics.make[Simd[N, T], Bits[T]](SimdLanes.toBits[T](v0), SimdLanes.toBits[T](v1), SimdLanes.toBits[T](v2), SimdLanes.toBits[T](v3), SimdLanes.toBits[T](v4), SimdLanes.toBits[T](v5), SimdLanes.toBits[T](v6), SimdLanes.toBits[T](v7), SimdLanes.toBits[T](v8), SimdLanes.toBits[T](v9), SimdLanes.toBits[T](v10), SimdLanes.toBits[T](v11), SimdLanes.toBits[T](v12), SimdLanes.toBits[T](v13), SimdLanes.toBits[T](v14), SimdLanes.toBits[T](v15), SimdLanes.toBits[T](v16), SimdLanes.toBits[T](v17), SimdLanes.toBits[T](v18), SimdLanes.toBits[T](v19), SimdLanes.toBits[T](v20), SimdLanes.toBits[T](v21), SimdLanes.toBits[T](v22), SimdLanes.toBits[T](v23), SimdLanes.toBits[T](v24), SimdLanes.toBits[T](v25), SimdLanes.toBits[T](v26), SimdLanes.toBits[T](v27), SimdLanes.toBits[T](v28), SimdLanes.toBits[T](v29), SimdLanes.toBits[T](v30), SimdLanes.toBits[T](v31), SimdLanes.toBits[T](v32), SimdLanes.toBits[T](v33), SimdLanes.toBits[T](v34), SimdLanes.toBits[T](v35), SimdLanes.toBits[T](v36), SimdLanes.toBits[T](v37), SimdLanes.toBits[T](v38), SimdLanes.toBits[T](v39), SimdLanes.toBits[T](v40), SimdLanes.toBits[T](v41), SimdLanes.toBits[T](v42), SimdLanes.toBits[T](v43), SimdLanes.toBits[T](v44), SimdLanes.toBits[T](v45), SimdLanes.toBits[T](v46), SimdLanes.toBits[T](v47), SimdLanes.toBits[T](v48), SimdLanes.toBits[T](v49), SimdLanes.toBits[T](v50), SimdLanes.toBits[T](v51), SimdLanes.toBits[T](v52), SimdLanes.toBits[T](v53), SimdLanes.toBits[T](v54), SimdLanes.toBits[T](v55), SimdLanes.toBits[T](v56), SimdLanes.toBits[T](v57), SimdLanes.toBits[T](v58), SimdLanes.toBits[T](v59), SimdLanes.toBits[T](v60), SimdLanes.toBits[T](v61), SimdLanes.toBits[T](v62), SimdLanes.toBits[T](v63))
+      case _ =>
+        Intrinsics.make[Simd[N, T], T](v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, v16, v17, v18, v19, v20, v21, v22, v23, v24, v25, v26, v27, v28, v29, v30, v31, v32, v33, v34, v35, v36, v37, v38, v39, v40, v41, v42, v43, v44, v45, v46, v47, v48, v49, v50, v51, v52, v53, v54, v55, v56, v57, v58, v59, v60, v61, v62, v63)
+    }
+
   /** A vector with the same value in all lanes. */
   inline def splat[N <: Lanes, T <: Lane](value: T): Simd[N, T] =
     Intrinsics.splat[Simd[N, T], Bits[T]](SimdLanes.toBits[T](value))
@@ -187,6 +205,9 @@ private[scalanative] trait SimdOps {
     inline def toFloat32x2: Simd[2, Float] =
       Intrinsics.convert[Simd[N, T], Simd[2, Float]](vector)
     /** Converts the value of each lane, see `to`. */
+    inline def toInt8x16: Simd[16, Byte] =
+      Intrinsics.convert[Simd[N, T], Simd[16, Byte]](vector)
+    /** Converts the value of each lane, see `to`. */
     inline def toInt16x8: Simd[8, Short] =
       Intrinsics.convert[Simd[N, T], Simd[8, Short]](vector)
     /** Converts the value of each lane, see `to`. */
@@ -195,6 +216,9 @@ private[scalanative] trait SimdOps {
     /** Converts the value of each lane, see `to`. */
     inline def toInt64x2: Simd[2, Long] =
       Intrinsics.convert[Simd[N, T], Simd[2, Long]](vector)
+    /** Converts the value of each lane, see `to`. */
+    inline def toUInt8x16: Simd[16, UByte] =
+      Intrinsics.convert[Simd[N, T], Simd[16, UByte]](vector)
     /** Converts the value of each lane, see `to`. */
     inline def toUInt16x8: Simd[8, UShort] =
       Intrinsics.convert[Simd[N, T], Simd[8, UShort]](vector)
@@ -210,6 +234,60 @@ private[scalanative] trait SimdOps {
     /** Converts the value of each lane, see `to`. */
     inline def toFloat64x2: Simd[2, Double] =
       Intrinsics.convert[Simd[N, T], Simd[2, Double]](vector)
+    /** Converts the value of each lane, see `to`. */
+    inline def toInt8x32: Simd[32, Byte] =
+      Intrinsics.convert[Simd[N, T], Simd[32, Byte]](vector)
+    /** Converts the value of each lane, see `to`. */
+    inline def toInt16x16: Simd[16, Short] =
+      Intrinsics.convert[Simd[N, T], Simd[16, Short]](vector)
+    /** Converts the value of each lane, see `to`. */
+    inline def toInt32x8: Simd[8, Int] =
+      Intrinsics.convert[Simd[N, T], Simd[8, Int]](vector)
+    /** Converts the value of each lane, see `to`. */
+    inline def toInt64x4: Simd[4, Long] =
+      Intrinsics.convert[Simd[N, T], Simd[4, Long]](vector)
+    /** Converts the value of each lane, see `to`. */
+    inline def toUInt8x32: Simd[32, UByte] =
+      Intrinsics.convert[Simd[N, T], Simd[32, UByte]](vector)
+    /** Converts the value of each lane, see `to`. */
+    inline def toUInt16x16: Simd[16, UShort] =
+      Intrinsics.convert[Simd[N, T], Simd[16, UShort]](vector)
+    /** Converts the value of each lane, see `to`. */
+    inline def toUInt32x8: Simd[8, UInt] =
+      Intrinsics.convert[Simd[N, T], Simd[8, UInt]](vector)
+    /** Converts the value of each lane, see `to`. */
+    inline def toUInt64x4: Simd[4, ULong] =
+      Intrinsics.convert[Simd[N, T], Simd[4, ULong]](vector)
+    /** Converts the value of each lane, see `to`. */
+    inline def toFloat32x8: Simd[8, Float] =
+      Intrinsics.convert[Simd[N, T], Simd[8, Float]](vector)
+    /** Converts the value of each lane, see `to`. */
+    inline def toFloat64x4: Simd[4, Double] =
+      Intrinsics.convert[Simd[N, T], Simd[4, Double]](vector)
+    /** Converts the value of each lane, see `to`. */
+    inline def toInt16x32: Simd[32, Short] =
+      Intrinsics.convert[Simd[N, T], Simd[32, Short]](vector)
+    /** Converts the value of each lane, see `to`. */
+    inline def toInt32x16: Simd[16, Int] =
+      Intrinsics.convert[Simd[N, T], Simd[16, Int]](vector)
+    /** Converts the value of each lane, see `to`. */
+    inline def toInt64x8: Simd[8, Long] =
+      Intrinsics.convert[Simd[N, T], Simd[8, Long]](vector)
+    /** Converts the value of each lane, see `to`. */
+    inline def toUInt16x32: Simd[32, UShort] =
+      Intrinsics.convert[Simd[N, T], Simd[32, UShort]](vector)
+    /** Converts the value of each lane, see `to`. */
+    inline def toUInt32x16: Simd[16, UInt] =
+      Intrinsics.convert[Simd[N, T], Simd[16, UInt]](vector)
+    /** Converts the value of each lane, see `to`. */
+    inline def toUInt64x8: Simd[8, ULong] =
+      Intrinsics.convert[Simd[N, T], Simd[8, ULong]](vector)
+    /** Converts the value of each lane, see `to`. */
+    inline def toFloat32x16: Simd[16, Float] =
+      Intrinsics.convert[Simd[N, T], Simd[16, Float]](vector)
+    /** Converts the value of each lane, see `to`. */
+    inline def toFloat64x8: Simd[8, Double] =
+      Intrinsics.convert[Simd[N, T], Simd[8, Double]](vector)
 
     // The same bits as a vector of another type, lanes are ordered as in memory
     inline def asInt8x8: Simd[8, Byte] =
@@ -246,6 +324,46 @@ private[scalanative] trait SimdOps {
       Intrinsics.reinterpret[Simd[N, T], Simd[4, Float]](vector)
     inline def asFloat64x2: Simd[2, Double] =
       Intrinsics.reinterpret[Simd[N, T], Simd[2, Double]](vector)
+    inline def asInt8x32: Simd[32, Byte] =
+      Intrinsics.reinterpret[Simd[N, T], Simd[32, Byte]](vector)
+    inline def asInt16x16: Simd[16, Short] =
+      Intrinsics.reinterpret[Simd[N, T], Simd[16, Short]](vector)
+    inline def asInt32x8: Simd[8, Int] =
+      Intrinsics.reinterpret[Simd[N, T], Simd[8, Int]](vector)
+    inline def asInt64x4: Simd[4, Long] =
+      Intrinsics.reinterpret[Simd[N, T], Simd[4, Long]](vector)
+    inline def asUInt8x32: Simd[32, UByte] =
+      Intrinsics.reinterpret[Simd[N, T], Simd[32, UByte]](vector)
+    inline def asUInt16x16: Simd[16, UShort] =
+      Intrinsics.reinterpret[Simd[N, T], Simd[16, UShort]](vector)
+    inline def asUInt32x8: Simd[8, UInt] =
+      Intrinsics.reinterpret[Simd[N, T], Simd[8, UInt]](vector)
+    inline def asUInt64x4: Simd[4, ULong] =
+      Intrinsics.reinterpret[Simd[N, T], Simd[4, ULong]](vector)
+    inline def asFloat32x8: Simd[8, Float] =
+      Intrinsics.reinterpret[Simd[N, T], Simd[8, Float]](vector)
+    inline def asFloat64x4: Simd[4, Double] =
+      Intrinsics.reinterpret[Simd[N, T], Simd[4, Double]](vector)
+    inline def asInt8x64: Simd[64, Byte] =
+      Intrinsics.reinterpret[Simd[N, T], Simd[64, Byte]](vector)
+    inline def asInt16x32: Simd[32, Short] =
+      Intrinsics.reinterpret[Simd[N, T], Simd[32, Short]](vector)
+    inline def asInt32x16: Simd[16, Int] =
+      Intrinsics.reinterpret[Simd[N, T], Simd[16, Int]](vector)
+    inline def asInt64x8: Simd[8, Long] =
+      Intrinsics.reinterpret[Simd[N, T], Simd[8, Long]](vector)
+    inline def asUInt8x64: Simd[64, UByte] =
+      Intrinsics.reinterpret[Simd[N, T], Simd[64, UByte]](vector)
+    inline def asUInt16x32: Simd[32, UShort] =
+      Intrinsics.reinterpret[Simd[N, T], Simd[32, UShort]](vector)
+    inline def asUInt32x16: Simd[16, UInt] =
+      Intrinsics.reinterpret[Simd[N, T], Simd[16, UInt]](vector)
+    inline def asUInt64x8: Simd[8, ULong] =
+      Intrinsics.reinterpret[Simd[N, T], Simd[8, ULong]](vector)
+    inline def asFloat32x16: Simd[16, Float] =
+      Intrinsics.reinterpret[Simd[N, T], Simd[16, Float]](vector)
+    inline def asFloat64x8: Simd[8, Double] =
+      Intrinsics.reinterpret[Simd[N, T], Simd[8, Double]](vector)
 
     /** Writes the lanes to memory. */
     inline def store(ptr: Ptr[T]): Unit =
@@ -340,6 +458,14 @@ private[scalanative] trait MaskOps {
   inline def apply[N >: 16 <: 16, T <: Lane](v0: Boolean, v1: Boolean, v2: Boolean, v3: Boolean, v4: Boolean, v5: Boolean, v6: Boolean, v7: Boolean, v8: Boolean, v9: Boolean, v10: Boolean, v11: Boolean, v12: Boolean, v13: Boolean, v14: Boolean, v15: Boolean): Mask[N, T] =
     Intrinsics.make[Mask[N, T], Boolean](v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15)
 
+  /** A mask with the given lanes set. */
+  inline def apply[N >: 32 <: 32, T <: Lane](v0: Boolean, v1: Boolean, v2: Boolean, v3: Boolean, v4: Boolean, v5: Boolean, v6: Boolean, v7: Boolean, v8: Boolean, v9: Boolean, v10: Boolean, v11: Boolean, v12: Boolean, v13: Boolean, v14: Boolean, v15: Boolean, v16: Boolean, v17: Boolean, v18: Boolean, v19: Boolean, v20: Boolean, v21: Boolean, v22: Boolean, v23: Boolean, v24: Boolean, v25: Boolean, v26: Boolean, v27: Boolean, v28: Boolean, v29: Boolean, v30: Boolean, v31: Boolean): Mask[N, T] =
+    Intrinsics.make[Mask[N, T], Boolean](v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, v16, v17, v18, v19, v20, v21, v22, v23, v24, v25, v26, v27, v28, v29, v30, v31)
+
+  /** A mask with the given lanes set. */
+  inline def apply[N >: 64 <: 64, T <: Lane](v0: Boolean, v1: Boolean, v2: Boolean, v3: Boolean, v4: Boolean, v5: Boolean, v6: Boolean, v7: Boolean, v8: Boolean, v9: Boolean, v10: Boolean, v11: Boolean, v12: Boolean, v13: Boolean, v14: Boolean, v15: Boolean, v16: Boolean, v17: Boolean, v18: Boolean, v19: Boolean, v20: Boolean, v21: Boolean, v22: Boolean, v23: Boolean, v24: Boolean, v25: Boolean, v26: Boolean, v27: Boolean, v28: Boolean, v29: Boolean, v30: Boolean, v31: Boolean, v32: Boolean, v33: Boolean, v34: Boolean, v35: Boolean, v36: Boolean, v37: Boolean, v38: Boolean, v39: Boolean, v40: Boolean, v41: Boolean, v42: Boolean, v43: Boolean, v44: Boolean, v45: Boolean, v46: Boolean, v47: Boolean, v48: Boolean, v49: Boolean, v50: Boolean, v51: Boolean, v52: Boolean, v53: Boolean, v54: Boolean, v55: Boolean, v56: Boolean, v57: Boolean, v58: Boolean, v59: Boolean, v60: Boolean, v61: Boolean, v62: Boolean, v63: Boolean): Mask[N, T] =
+    Intrinsics.make[Mask[N, T], Boolean](v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, v16, v17, v18, v19, v20, v21, v22, v23, v24, v25, v26, v27, v28, v29, v30, v31, v32, v33, v34, v35, v36, v37, v38, v39, v40, v41, v42, v43, v44, v45, v46, v47, v48, v49, v50, v51, v52, v53, v54, v55, v56, v57, v58, v59, v60, v61, v62, v63)
+
   extension [N <: Lanes, T <: Lane](mask: Mask[N, T]) {
 
     /** Whether the lane is set. */
@@ -355,7 +481,7 @@ private[scalanative] trait MaskOps {
     inline def all: Boolean = Intrinsics.all[Mask[N, T]](mask)
 
     /** A number with a bit set for each set lane, the lowest one for lane 0. */
-    inline def toBitMask: Int = Intrinsics.toBitMask[Mask[N, T]](mask)
+    inline def toBitMask: Mask.Bits[N] = Intrinsics.toBitMask[Mask[N, T], Mask.Bits[N]](mask)
 
     inline def &(that: Mask[N, T]): Mask[N, T] = Intrinsics.and[Mask[N, T]](mask, that)
     inline def |(that: Mask[N, T]): Mask[N, T] = Intrinsics.or[Mask[N, T]](mask, that)
@@ -384,5 +510,21 @@ private[scalanative] trait MaskOps {
       Intrinsics.reinterpret[Mask[N, T], Simd[4, Int]](mask)
     inline def asInt64x2: Simd[2, Long] =
       Intrinsics.reinterpret[Mask[N, T], Simd[2, Long]](mask)
+    inline def asInt8x32: Simd[32, Byte] =
+      Intrinsics.reinterpret[Mask[N, T], Simd[32, Byte]](mask)
+    inline def asInt16x16: Simd[16, Short] =
+      Intrinsics.reinterpret[Mask[N, T], Simd[16, Short]](mask)
+    inline def asInt32x8: Simd[8, Int] =
+      Intrinsics.reinterpret[Mask[N, T], Simd[8, Int]](mask)
+    inline def asInt64x4: Simd[4, Long] =
+      Intrinsics.reinterpret[Mask[N, T], Simd[4, Long]](mask)
+    inline def asInt8x64: Simd[64, Byte] =
+      Intrinsics.reinterpret[Mask[N, T], Simd[64, Byte]](mask)
+    inline def asInt16x32: Simd[32, Short] =
+      Intrinsics.reinterpret[Mask[N, T], Simd[32, Short]](mask)
+    inline def asInt32x16: Simd[16, Int] =
+      Intrinsics.reinterpret[Mask[N, T], Simd[16, Int]](mask)
+    inline def asInt64x8: Simd[8, Long] =
+      Intrinsics.reinterpret[Mask[N, T], Simd[8, Long]](mask)
   }
 }

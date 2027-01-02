@@ -49,7 +49,7 @@ object GenericSimdIntrinsics {
   def select[M, R](mask: M, a: R, b: R): R = intrinsic
   def any[M](v: M): Boolean = intrinsic
   def all[M](v: M): Boolean = intrinsic
-  def toBitMask[M](v: M): Int = intrinsic
+  def toBitMask[M, B](v: M): B = intrinsic
   def sqrt[R](v: R): R = intrinsic
   def fma[R](a: R, b: R, c: R): R = intrinsic
   def saturatingAdd[R](a: R, b: R): R = intrinsic

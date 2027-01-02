@@ -1,12 +1,16 @@
 package scala.scalanative.runtime
 
 import org.junit.Assert._
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 
-import scala.scalanative.annotation.nooptimize
+import scala.scalanative.annotation.TargetFeature.X86
+import scala.scalanative.annotation.{nooptimize, targetFeatures}
+import scala.scalanative.meta.CpuFeatures
 import scala.scalanative.meta.LinktimeInfo.{
   isMultiShotContinuationsSupported, isMultithreadingEnabled, isWindows
 }
+import scala.scalanative.simd.{Int32x16, Int32x8}
 import scala.scalanative.unsafe.*
 
 import Continuations.multi._
@@ -61,6 +65,91 @@ class MultiShotContinuationsTest extends ContinuationsApiTest:
       thread.join()
       assertEquals(depth + 1, result)
       assertEquals(depth + 2, Continuations.single.boundary[Int](resume(2)))
+
+  @noinline @nooptimize
+  private def resumeAt(depth: Int, resume: Int => Int, arg: Int): Int =
+    if depth == 0 then resume(arg)
+    else resumeAt(depth - 1, resume, arg + 1) - 1
+
+  @noinline @nooptimize
+  private def inFrames(count: Int)(body: => Int): Int =
+    if count == 0 then body
+    else inFrames(count - 1)(body) + 1
+
+  /** Resumes with the stack pointer at different distances from the place where
+   *  the continuation was captured.
+   */
+  private def checkVectorsInFrames(
+      suspended: (scala.Array[Int], (Int => Int) => Unit) => BoundaryLabel[
+        Int
+      ] ?=> Int
+  ): Unit =
+    val values = scala.Array.tabulate(16)(_ * 3)
+    val expected = 2 * values.sum
+    def capture(frames: Int): Int => Int =
+      var resume: Int => Int = null
+      assertEquals(
+        -1,
+        boundary[Int](inFrames(frames)(suspended(values, resume = _)))
+      )
+      resume
+
+    val resume = capture(frames = 0)
+    for depth <- 0 until 8 do
+      assertEquals(expected + 5, resumeAt(depth, resume, 5))
+    if isMultithreadingEnabled then
+      assertEquals(
+        expected + 7,
+        onThread(512L * 1024)(resumeAt(3, resume, 7))
+      )
+      // At least 320 KB of frames do not fit on the stack of the thread, they
+      // are resumed in the heap. Windows refuses to resume them. Smaller stacks
+      // are not valid everywhere: glibc needs 128 KB on AArch64.
+      if !isWindows then
+        val frames = 20000
+        val large = onThread(64L * 1024 * 1024)(capture(frames))
+          .asInstanceOf[Int => Int]
+        for depth <- 0 until 8 do
+          assertEquals(
+            expected + frames + 7,
+            onThread(256L * 1024)(resumeAt(depth, large, 7))
+          )
+
+  // The frames that resumed the inner continuation are moved with the outer one
+  @Test def movesFramesOfResumedContinuations(): Unit =
+    if isMultiShotContinuationsSupported then
+      var outerLabel: Option[BoundaryLabel[Int]] = None
+      var inner, outer: Int => Int = null
+      boundary[Int] {
+        val x = suspend[Int, Int] { k => inner = k; 0 }
+        val y = suspend[Int, Int] { k => outer = k; -1 }(using outerLabel.get)
+        x + y
+      }
+      for innerDepth <- 0 until 4 do
+        val result = boundary[Int] { label ?=>
+          outerLabel = Some(label)
+          resumeAt(innerDepth, inner, 10) + 100
+        }
+        assertEquals(-1, result)
+        for depth <- 0 until 8 do assertEquals(115, resumeAt(depth, outer, 5))
+
+  // Functions that spill vectors align their frames to at most 64 bytes
+  @Test def keepsAlignmentOfFrames(): Unit =
+    if isMultiShotContinuationsSupported then
+      checkVectorsInFrames(MultiShotContinuationsTest.suspendAligned)
+
+  // Spilled vectors are read with instructions that need aligned addresses
+  @Test def keepsAlignmentOfFramesWithAvx2(): Unit =
+    if isMultiShotContinuationsSupported then
+      if CpuFeatures.has(X86.avx2) then
+        checkVectorsInFrames(MultiShotContinuationsTest.suspendWithAvx2)
+      else assumeTrue("needs an x86 CPU with AVX2", false)
+
+  @Test def keepsAlignmentOfFramesWithAvx512(): Unit =
+    if isMultiShotContinuationsSupported then
+      if CpuFeatures.has(X86.avx512f) then
+        checkVectorsInFrames(MultiShotContinuationsTest.suspendWithAvx512)
+      else assumeTrue("needs an x86 CPU with AVX-512", false)
 
   // At least 1.6 MB of frames, more than the default stack of a thread.
   // Only Windows checks the room left before copying the frames.
@@ -151,6 +240,32 @@ end MultiShotContinuationsTest
 object MultiShotContinuationsTest:
   var finallies = 0
 
+  @noinline def suspendAligned(
+      values: scala.Array[Int],
+      store: (Int => Int) => Unit
+  )(using BoundaryLabel[Int]): Int =
+    val offset = StackAddress.offsetIn64Bytes()
+    val arg = suspend[Int, Int] { k => store(k); -1 }
+    assertEquals(offset, StackAddress.offsetIn64Bytes())
+    2 * values.sum + arg
+
+  @targetFeatures(X86.avx2)
+  def suspendWithAvx2(values: scala.Array[Int], store: (Int => Int) => Unit)(
+      using BoundaryLabel[Int]
+  ): Int =
+    val a = Int32x8.load(values, 0)
+    val b = Int32x8.load(values, 8)
+    val arg = suspend[Int, Int] { k => store(k); -1 }
+    ((a + b) + (a + b)).sum + arg
+
+  @targetFeatures(X86.avx512f)
+  def suspendWithAvx512(values: scala.Array[Int], store: (Int => Int) => Unit)(
+      using BoundaryLabel[Int]
+  ): Int =
+    val a = Int32x16.load(values, 0)
+    val arg = suspend[Int, Int] { k => store(k); -1 }
+    (a + a).sum + arg
+
   @noinline def throwThrough(depth: Int): Unit =
     if depth == 0 then throw new IllegalStateException("escapes")
     else
@@ -161,6 +276,10 @@ object MultiShotContinuationsTest:
 
   val throwThroughFinallies: CFuncPtr0[Unit] =
     CFuncPtr0.fromScalaFunction(() => throwThrough(3))
+
+  @extern object StackAddress:
+    @name("scalanative_test_stack_offset_in_64_bytes")
+    def offsetIn64Bytes(): Int = extern
 
   @extern object NoUnwindInfo:
     @name("scalanative_test_call_without_unwind_info")

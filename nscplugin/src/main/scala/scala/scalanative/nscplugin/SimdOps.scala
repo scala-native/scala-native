@@ -21,7 +21,7 @@ private[nscplugin] object SimdOps {
       32 -> Type.Float,
       64 -> Type.Double
     )
-    width <- Seq(64, 128)
+    width <- Seq(64, 128, 256, 512)
     lanes = width / bits
     if lanes > 1
     kind <-
@@ -163,8 +163,7 @@ private[nscplugin] object SimdOps {
 
     /** Compares bits of a vector joined to a single value. */
     def compBits(join: Bin, op: Comp, value: Long): Val = {
-      val bits = longs(buf, args(0), unwind)
-        .reduce[Val](buf.bin(join, Type.Long, _, _, unwind))
+      val bits = joinBits(buf, args(0), join, unwind)
       buf.comp(op, Type.Long, bits, Val.Long(value), unwind)
     }
     def select(mask: Val, ifSet: Val, ifUnset: Val): Val = {
@@ -207,7 +206,8 @@ private[nscplugin] object SimdOps {
     }
 
     /** Joins the first half of lanes with the second one until one is left. */
-    def reduce(vec: Val)(join: (Val, Val) => Val): Val = {
+    def reduce(wide: Val)(join: (Val, Val) => Val): Val = {
+      val vec = joinHalves(buf, wide, unwind)(join)
       val lanes = lanesOf(vec)
       val result = Iterator
         .iterate(lanes / 2)(_ / 2)
@@ -267,10 +267,15 @@ private[nscplugin] object SimdOps {
             val indices = (0 until 8).map(_ min lanes)
             buf.vectorShuffle(isSet, Val.Zero(isSet.ty), indices, unwind)
           }
-        val bitsTy =
-          if (lanes == 16) Type.Short
-          else Type.Byte
-        buf.conv(Conv.Zext, retty, bitcast(padded, bitsTy), unwind)
+        val bitsTy = lanes match {
+          case 64 => Type.Long
+          case 32 => Type.Int
+          case 16 => Type.Short
+          case _  => Type.Byte
+        }
+        val bits = bitcast(padded, bitsTy)
+        if (bitsTy == retty) bits
+        else buf.conv(Conv.Zext, retty, bits, unwind)
       case "select" =>
         val Seq(mask, ifSet, ifUnset) = args: @unchecked
         select(mask, ifSet, ifUnset)
@@ -323,12 +328,10 @@ private[nscplugin] object SimdOps {
           }
       case "low" =>
         val Seq(vec) = args: @unchecked
-        val half = 0 until lanesOf(vec) / 2
-        buf.vectorShuffle(vec, vec, half, unwind)
+        lowHalf(buf, vec, unwind)
       case "high" =>
         val Seq(vec) = args: @unchecked
-        val half = lanesOf(vec) / 2 until lanesOf(vec)
-        buf.vectorShuffle(vec, vec, half, unwind)
+        highHalf(buf, vec, unwind)
       case "concat" =>
         val Seq(low, high) = args: @unchecked
         val all = 0 until 2 * lanesOf(low)
@@ -399,6 +402,50 @@ private[nscplugin] object SimdOps {
       (0 until n).map(i => buf.vectorExtract(bits, Val.Int(i), unwind))
   }
 
+  private def lowHalf(buf: nir.InstructionBuilder, vec: Val, unwind: nir.Next)(
+      implicit
+      pos: nir.SourcePosition,
+      scopeId: nir.ScopeId
+  ): Val =
+    buf.vectorShuffle(vec, vec, 0 until lanesOf(vec) / 2, unwind)
+
+  private def highHalf(buf: nir.InstructionBuilder, vec: Val, unwind: nir.Next)(
+      implicit
+      pos: nir.SourcePosition,
+      scopeId: nir.ScopeId
+  ): Val =
+    buf.vectorShuffle(vec, vec, lanesOf(vec) / 2 until lanesOf(vec), unwind)
+
+  /** Joins halves of a wide vector until 128 bits are left, a size for which
+   *  all CPUs with vector registers have instructions.
+   */
+  private def joinHalves(
+      buf: nir.InstructionBuilder,
+      vec: Val,
+      unwind: nir.Next
+  )(
+      join: (Val, Val) => Val
+  )(implicit pos: nir.SourcePosition, scopeId: nir.ScopeId): Val =
+    if (bitWidth(vec.ty) <= 128) vec
+    else {
+      val joined = join(lowHalf(buf, vec, unwind), highHalf(buf, vec, unwind))
+      joinHalves(buf, joined, unwind)(join)
+    }
+
+  /** Bits of a vector joined to a single value of type Long. */
+  private def joinBits(
+      buf: nir.InstructionBuilder,
+      vec: Val,
+      op: Bin,
+      unwind: nir.Next
+  )(implicit pos: nir.SourcePosition, scopeId: nir.ScopeId): Val = {
+    val joined = joinHalves(buf, vec, unwind) { (low, high) =>
+      buf.bin(op, low.ty, low, high, unwind)
+    }
+    longs(buf, joined, unwind)
+      .reduce[Val](buf.bin(op, Type.Long, _, _, unwind))
+  }
+
   /** Whether all bits of vectors are the same. */
   def genEquals(
       buf: nir.InstructionBuilder,
@@ -407,10 +454,10 @@ private[nscplugin] object SimdOps {
       negated: Boolean,
       unwind: nir.Next
   )(implicit pos: nir.SourcePosition, scopeId: nir.ScopeId): Val = {
-    val diff = longs(buf, l, unwind)
-      .zip(longs(buf, r, unwind))
-      .map { case (l, r) => buf.bin(Bin.Xor, Type.Long, l, r, unwind): Val }
-      .reduce[Val](buf.bin(Bin.Or, Type.Long, _, _, unwind))
+    val bits = bitsType(l.ty)
+    def bitsOf(vec: Val) = bitcast(buf, vec, bits, unwind)
+    val different = buf.bin(Bin.Xor, bits, bitsOf(l), bitsOf(r), unwind)
+    val diff = joinBits(buf, different, Bin.Or, unwind)
     val op =
       if (negated) Comp.Ine
       else Comp.Ieq

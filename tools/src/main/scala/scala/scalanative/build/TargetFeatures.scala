@@ -14,8 +14,8 @@ private[scalanative] object TargetFeatures {
    *  None are left if every method of the program has them all, the method is
    *  then like any other.
    */
-  def resolve(names: Seq[String])(implicit config: Config): Seq[String] =
-    names
+  def resolve(names: Seq[String])(implicit config: Config): Seq[String] = {
+    val features = names
       .flatMap {
         case Prefixed(arch, feature) =>
           if (targets(arch)) Some(feature) else None
@@ -23,6 +23,12 @@ private[scalanative] object TargetFeatures {
       }
       .distinct
       .filterNot(guaranteed)
+    // Added here, not in codegen, so that it is a part of the definition and
+    // incremental builds notice it
+    if (features.exists(_.startsWith("avx512")))
+      (features ++ config.wideRegistersFeatures.filterNot(guaranteed)).distinct
+    else features
+  }
 
   /** Whether CPUs of the target have the feature, one of the values in
    *  `LinktimeProperty.Presence`.
