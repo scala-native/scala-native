@@ -20,74 +20,17 @@
 #include "shared/jmx.h"
 #include "shared/MemoryPools.h"
 
-/*
-If in OSX, sem_open cannot create a semaphore whose name is longer than
-PSEMNAMLEN characters. Else, we stick to POSIX compliance:
-
-  The length of the name argument cannot exceed {_POSIX_PATH_MAX} on systems
-  that do not support the XSI option or exceed {_XOPEN_PATH_MAX} on XSI systems.
-  We restrict to _POSIX_PATH_MAX, since it is the most restrictive and
-  _XOPEN_PATH_MAX does not seem to be available in all Linux distros
-
-The +1 accounts for the null char at the end of the name
-*/
-#ifdef __APPLE__
-// PSEMNAMLEN from <sys/posix_sem.h>, the header is not a part of iOS SDK
-#define SEM_MAX_LENGTH 31 + 1
-#elif defined(_WIN32)
-#define SEM_MAX_LENGTH MAX_PATH + 1
-#define SEM_FAILED NULL
-#else
-#define SEM_MAX_LENGTH _POSIX_PATH_MAX + 1
-#endif
-
 void Phase_Init(Heap *heap, uint32_t initialBlockCount) {
-    pid_t pid = process_getid();
-    char startWorkersName[SEM_MAX_LENGTH];
-    char startMasterName[SEM_MAX_LENGTH];
-
-#if defined(__FreeBSD__) || defined(__NetBSD__)
-#define SEM_NAME_PREFIX "/" // BSD semaphore names must start with '/'
-#else
-#define SEM_NAME_PREFIX ""
-#endif
-
-    snprintf(startWorkersName, SEM_MAX_LENGTH, SEM_NAME_PREFIX "mt_%d_commix",
-             pid);
-    snprintf(startMasterName, SEM_MAX_LENGTH, SEM_NAME_PREFIX "wk_%d_commix",
-             pid);
-
-    // only reason for using named semaphores here is for compatibility with
-    // MacOs we do not share them across processes
-    // We open the semaphores and try to check the call succeeded,
-    // if not, we exit the process
-    if (!semaphore_open(&heap->gcThreads.startWorkers, startWorkersName, 0U)) {
-        GC_LOG_ERROR("Opening worker semaphore failed in commix Phase_Init: %d",
-                     errno);
+    if (!semaphore_init(&heap->gcThreads.startWorkers, 0U)) {
+        GC_LOG_ERROR(
+            "Creating worker semaphore failed in commix Phase_Init: %d", errno);
         exit(errno);
     }
-
-    if (!semaphore_open(&heap->gcThreads.startMaster, startMasterName, 0U)) {
-        GC_LOG_ERROR("Opening master semaphore failed in commix Phase_Init: %d",
-                     errno);
+    if (!semaphore_init(&heap->gcThreads.startMaster, 0U)) {
+        GC_LOG_ERROR(
+            "Creating master semaphore failed in commix Phase_Init: %d", errno);
         exit(errno);
     }
-    // clean up when process closes
-    // also prevents any other process from `sem_open`ing it
-    // On Windows we don't have equivalent of `sem_unlink` - semaphore would be
-    // removed automatically after all its handles would be closed. In our case
-    // it happens at process exit, since we do never explicitly close
-    // semaphores.
-#ifndef _WIN32
-    if (sem_unlink(startWorkersName) != 0) {
-        GC_LOG_ERROR("Unlinking worker semaphore failed in commix Phase_Init");
-        exit(errno);
-    }
-    if (sem_unlink(startMasterName) != 0) {
-        GC_LOG_ERROR("Unlinking master semaphore failed in commix Phase_Init");
-        exit(errno);
-    }
-#endif
 
     heap->sweep.cursor = initialBlockCount;
     BlockRange_Clear(&heap->lazySweep.inFlight);
