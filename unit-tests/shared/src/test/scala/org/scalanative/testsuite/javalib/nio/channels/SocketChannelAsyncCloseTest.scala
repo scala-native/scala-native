@@ -35,6 +35,17 @@ class SocketChannelAsyncCloseTest {
     runner.assertSucceeded()
   }
 
+  /* For a close or interrupt racing with the start of an operation: the JDK
+   * may miss the wakeup on NetBSD, then both threads are stuck in the kernel.
+   */
+  private def boundedRace(test: String)(body: => Unit): Unit = {
+    assumeFalse(
+      "JDK on NetBSD",
+      Platform.executingInJVM && Platform.isNetBSD
+    )
+    bounded(test)(body)
+  }
+
   private def connectPair(
       server: ServerSocketChannel,
       round: Int
@@ -168,7 +179,7 @@ class SocketChannelAsyncCloseTest {
 
   // Close racing with threads entering a blocking read or accept.
   @Test def closeRacingWithReadNeverHangs(): Unit =
-    bounded("closeRacingWithReadNeverHangs")(withServer { server =>
+    boundedRace("closeRacingWithReadNeverHangs")(withServer { server =>
       val rounds = 300
       var i = 0
       while (i < rounds) {
@@ -189,7 +200,7 @@ class SocketChannelAsyncCloseTest {
     })
 
   @Test def closeRacingWithAcceptNeverHangs(): Unit =
-    bounded("closeRacingWithAcceptNeverHangs") {
+    boundedRace("closeRacingWithAcceptNeverHangs") {
       var i = 0
       while (i < 300) {
         step = s"round $i, bind"
@@ -210,7 +221,7 @@ class SocketChannelAsyncCloseTest {
     }
 
   @Test def interruptRacingWithReadNeverHangs(): Unit =
-    bounded("interruptRacingWithReadNeverHangs")(withServer { server =>
+    boundedRace("interruptRacingWithReadNeverHangs")(withServer { server =>
       var i = 0
       while (i < 300) {
         val (a, b) = connectPair(server, i)
@@ -243,7 +254,7 @@ class SocketChannelAsyncCloseTest {
    * busy: the close it causes must not wait for the interrupted thread.
    */
   @Test def interruptWhileReaderAndWriterAreBusy(): Unit =
-    bounded("interruptWhileReaderAndWriterAreBusy") {
+    boundedRace("interruptWhileReaderAndWriterAreBusy") {
       var round = 0
       while (round < 100) {
         step = s"round $round, connect and accept"
@@ -294,13 +305,8 @@ class SocketChannelAsyncCloseTest {
   /* A thread starting to wait may queue for locks of the runtime; an interrupt
    * then must not deadlock with the close it causes.
    */
-  @Test def interruptsWhileManyAcceptsStart(): Unit = {
-    // Operations on descriptors fail there, and the test run hangs afterwards.
-    assumeFalse(
-      "JDK on NetBSD",
-      Platform.executingInJVM && Platform.isNetBSD
-    )
-    bounded("interruptsWhileManyAcceptsStart") {
+  @Test def interruptsWhileManyAcceptsStart(): Unit =
+    boundedRace("interruptsWhileManyAcceptsStart") {
       val rounds = 1000
       // Slow machines (QEMU) do fewer rounds, so that only a stuck worker
       // misses the limit of its join. Thousands of listeners can also take all
@@ -334,5 +340,4 @@ class SocketChannelAsyncCloseTest {
       if (failure.get() != null) throw failure.get()
       assertEquals("stuck acceptors", 0, stuck.get())
     }
-  }
 }
