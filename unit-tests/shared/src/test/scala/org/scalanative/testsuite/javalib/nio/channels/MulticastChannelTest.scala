@@ -12,9 +12,8 @@ import org.junit.Assert._
 import org.junit.Assume._
 import org.junit.Test
 
-import org.scalanative.testsuite.utils.Platform
-
 import org.scalanative.testsuite.utils.AssertThrows.assertThrows
+import org.scalanative.testsuite.utils.Platform
 
 /* MulticastChannel.join and MembershipKey on IPv4 DatagramChannels. Tests
  * that need a working interface skip when the host has none.

@@ -209,7 +209,14 @@ private[channels] final class DatagramChannelImpl private (
     import NetDatagram.MembershipOp._
     def apply(op: NetDatagram.MembershipOp, source: InetAddress): Unit =
       NetDatagram
-        .membership(next, family, op, key.group(), key.networkInterface(), source)
+        .membership(
+          next,
+          family,
+          op,
+          key.group(),
+          key.networkInterface(),
+          source
+        )
     val source = key.sourceAddress()
     apply(if (source == null) Join else JoinSource, source)
     key.blocked.forEach(apply(Block, _))
