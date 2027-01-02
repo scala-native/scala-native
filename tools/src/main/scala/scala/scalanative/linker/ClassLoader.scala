@@ -3,8 +3,6 @@ package linker
 
 import scala.collection.mutable
 
-import scala.scalanative.build.Logger
-import scalanative.io.VirtualDirectory
 import scalanative.util.Scope
 
 sealed abstract class ClassLoader {
@@ -21,7 +19,7 @@ object ClassLoader {
 
   def fromDisk(config: build.Config)(implicit in: Scope): ClassLoader = {
     val classpath = config.classPath.map { path =>
-      ClassPath(VirtualDirectory.real(path), config.logger)
+      ClassPath.fromPath(path, config.logger)
     }
     new FromDisk(classpath)
   }
