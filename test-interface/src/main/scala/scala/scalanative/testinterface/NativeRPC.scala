@@ -21,9 +21,14 @@ private[testinterface] class NativeRPC(clientSocket: Socket)(implicit
     clientSocket.getOutputStream
   )
 
+  // Tests can report from many threads, the length and the body of a message
+  // have to stay together on the stream.
   override def send(msg: String): Unit = {
-    outStream.writeInt(msg.length)
-    outStream.write(msg.getBytes(StandardCharsets.UTF_16BE))
+    val body = msg.getBytes(StandardCharsets.UTF_16BE)
+    outStream.synchronized {
+      outStream.writeInt(msg.length)
+      outStream.write(body)
+    }
   }
 
   @tailrec
