@@ -1,0 +1,7 @@
+# Default console application
+> checkApp
+
+# GUI application, still entered through main(argc, argv). Only changes the
+# executable on Windows.
+> set nativeConfig ~= { _.withWindowsSubsystem(scala.scalanative.build.WindowsSubsystem.windows) }
+> checkApp
